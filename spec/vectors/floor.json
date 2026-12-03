@@ -1,0 +1,735 @@
+{
+  "_comment": "Language-neutral floor-control state machine test vectors. Every expected state and effect sequence below was derived by hand from rules (a)-(h) in docs/PROTOCOL.md and ADR-010 in docs/DECISIONS.md, NOT dumped from the TypeScript reducer.",
+  "scenarios": [
+    {
+      "name": "rule_a_ptt_down_heartbeat_ptt_up",
+      "config": {
+        "roomId": 42,
+        "localShortIdHex": "0101010101010101",
+        "localPriority": 0,
+        "heartbeatIntervalMs": 500,
+        "watchdogMs": 1500,
+        "contentionWindowMs": 200,
+        "maxTalkMs": 60000
+      },
+      "steps": [
+        {
+          "atMs": 1000,
+          "event": { "type": "PTT_DOWN" },
+          "expectState": {
+            "status": "TALKING",
+            "holderHex": "0101010101010101",
+            "priority": 0,
+            "floorSeq": 1,
+            "startedMs": 1000,
+            "lastHeardMs": 1000
+          },
+          "expectEffects": [
+            { "type": "SEND_FLOOR", "action": 1, "priority": 0, "floorSeq": 1, "repeat": 3 },
+            { "type": "START_CAPTURE" }
+          ]
+        },
+        {
+          "atMs": 1499,
+          "event": { "type": "TICK" },
+          "expectState": {
+            "status": "TALKING",
+            "holderHex": "0101010101010101",
+            "priority": 0,
+            "floorSeq": 1,
+            "startedMs": 1000,
+            "lastHeardMs": 1000
+          },
+          "expectEffects": []
+        },
+        {
+          "atMs": 1500,
+          "event": { "type": "TICK" },
+          "expectState": {
+            "status": "TALKING",
+            "holderHex": "0101010101010101",
+            "priority": 0,
+            "floorSeq": 1,
+            "startedMs": 1000,
+            "lastHeardMs": 1500
+          },
+          "expectEffects": [
+            { "type": "SEND_FLOOR", "action": 2, "priority": 0, "floorSeq": 1, "repeat": 1 }
+          ]
+        },
+        {
+          "atMs": 2000,
+          "event": { "type": "TICK" },
+          "expectState": {
+            "status": "TALKING",
+            "holderHex": "0101010101010101",
+            "priority": 0,
+            "floorSeq": 1,
+            "startedMs": 1000,
+            "lastHeardMs": 2000
+          },
+          "expectEffects": [
+            { "type": "SEND_FLOOR", "action": 2, "priority": 0, "floorSeq": 1, "repeat": 1 }
+          ]
+        },
+        {
+          "atMs": 2200,
+          "event": { "type": "PTT_UP" },
+          "expectState": {
+            "status": "IDLE",
+            "holderHex": null
+          },
+          "expectEffects": [
+            { "type": "STOP_CAPTURE" },
+            { "type": "SEND_FLOOR", "action": 3, "priority": 0, "floorSeq": 1, "repeat": 3 },
+            { "type": "EMIT_IDLE" }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "rule_b_ptt_down_busy_and_higher_priority_preempt",
+      "config": {
+        "roomId": 42,
+        "localShortIdHex": "0202020202020202",
+        "localPriority": 0,
+        "heartbeatIntervalMs": 500,
+        "watchdogMs": 1500,
+        "contentionWindowMs": 200,
+        "maxTalkMs": 60000
+      },
+      "steps": [
+        {
+          "atMs": 100,
+          "event": {
+            "type": "RX_FLOOR",
+            "senderShortIdHex": "0101010101010101",
+            "roomId": 42,
+            "action": 1,
+            "priority": 1,
+            "floorSeq": 1,
+            "seq": 1
+          },
+          "expectState": {
+            "status": "RECEIVING",
+            "holderHex": "0101010101010101",
+            "priority": 1,
+            "floorSeq": 1,
+            "startedMs": 100,
+            "lastHeardMs": 100
+          },
+          "expectEffects": [{ "type": "START_PLAYBACK", "holderHex": "0101010101010101" }]
+        },
+        {
+          "atMs": 200,
+          "event": { "type": "PTT_DOWN", "priority": 1 },
+          "expectState": {
+            "status": "RECEIVING",
+            "holderHex": "0101010101010101",
+            "priority": 1,
+            "floorSeq": 1,
+            "startedMs": 100,
+            "lastHeardMs": 100
+          },
+          "expectEffects": [{ "type": "EMIT_BUSY", "holderHex": "0101010101010101" }]
+        },
+        {
+          "atMs": 250,
+          "event": { "type": "PTT_DOWN", "priority": 2 },
+          "expectState": {
+            "status": "TALKING",
+            "holderHex": "0202020202020202",
+            "priority": 2,
+            "floorSeq": 1,
+            "startedMs": 250,
+            "lastHeardMs": 250
+          },
+          "expectEffects": [
+            { "type": "STOP_PLAYBACK" },
+            { "type": "SEND_FLOOR", "action": 1, "priority": 2, "floorSeq": 1, "repeat": 3 },
+            { "type": "START_CAPTURE" }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "rule_c_contention_local_lower_shortid_wins",
+      "config": {
+        "roomId": 7,
+        "localShortIdHex": "000000000000000a",
+        "localPriority": 0,
+        "heartbeatIntervalMs": 500,
+        "watchdogMs": 1500,
+        "contentionWindowMs": 200,
+        "maxTalkMs": 60000
+      },
+      "steps": [
+        {
+          "atMs": 500,
+          "event": { "type": "PTT_DOWN" },
+          "expectState": {
+            "status": "TALKING",
+            "holderHex": "000000000000000a",
+            "priority": 0,
+            "floorSeq": 1,
+            "startedMs": 500,
+            "lastHeardMs": 500
+          },
+          "expectEffects": [
+            { "type": "SEND_FLOOR", "action": 1, "priority": 0, "floorSeq": 1, "repeat": 3 },
+            { "type": "START_CAPTURE" }
+          ]
+        },
+        {
+          "atMs": 650,
+          "event": {
+            "type": "RX_FLOOR",
+            "senderShortIdHex": "000000000000000b",
+            "roomId": 7,
+            "action": 1,
+            "priority": 0,
+            "floorSeq": 1,
+            "seq": 1
+          },
+          "expectState": {
+            "status": "TALKING",
+            "holderHex": "000000000000000a",
+            "priority": 0,
+            "floorSeq": 1,
+            "startedMs": 500,
+            "lastHeardMs": 500
+          },
+          "expectEffects": []
+        }
+      ]
+    },
+    {
+      "name": "rule_c_contention_remote_lower_shortid_wins",
+      "config": {
+        "roomId": 7,
+        "localShortIdHex": "000000000000000b",
+        "localPriority": 0,
+        "heartbeatIntervalMs": 500,
+        "watchdogMs": 1500,
+        "contentionWindowMs": 200,
+        "maxTalkMs": 60000
+      },
+      "steps": [
+        {
+          "atMs": 500,
+          "event": { "type": "PTT_DOWN" },
+          "expectState": {
+            "status": "TALKING",
+            "holderHex": "000000000000000b",
+            "priority": 0,
+            "floorSeq": 1,
+            "startedMs": 500,
+            "lastHeardMs": 500
+          },
+          "expectEffects": [
+            { "type": "SEND_FLOOR", "action": 1, "priority": 0, "floorSeq": 1, "repeat": 3 },
+            { "type": "START_CAPTURE" }
+          ]
+        },
+        {
+          "atMs": 700,
+          "event": {
+            "type": "RX_FLOOR",
+            "senderShortIdHex": "000000000000000a",
+            "roomId": 7,
+            "action": 1,
+            "priority": 0,
+            "floorSeq": 1,
+            "seq": 1
+          },
+          "expectState": {
+            "status": "RECEIVING",
+            "holderHex": "000000000000000a",
+            "priority": 0,
+            "floorSeq": 1,
+            "startedMs": 700,
+            "lastHeardMs": 700
+          },
+          "expectEffects": [
+            { "type": "STOP_CAPTURE" },
+            { "type": "EMIT_FLOOR_LOST", "winnerHex": "000000000000000a" },
+            { "type": "START_PLAYBACK", "holderHex": "000000000000000a" }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "rule_c_observer_convergence_order_a_then_b",
+      "config": {
+        "roomId": 7,
+        "localShortIdHex": "9999999999999999",
+        "localPriority": 0,
+        "heartbeatIntervalMs": 500,
+        "watchdogMs": 1500,
+        "contentionWindowMs": 200,
+        "maxTalkMs": 60000
+      },
+      "steps": [
+        {
+          "atMs": 100,
+          "event": {
+            "type": "RX_FLOOR",
+            "senderShortIdHex": "000000000000000a",
+            "roomId": 7,
+            "action": 1,
+            "priority": 0,
+            "floorSeq": 1,
+            "seq": 1
+          },
+          "expectState": {
+            "status": "RECEIVING",
+            "holderHex": "000000000000000a",
+            "priority": 0,
+            "floorSeq": 1,
+            "startedMs": 100,
+            "lastHeardMs": 100
+          },
+          "expectEffects": [{ "type": "START_PLAYBACK", "holderHex": "000000000000000a" }]
+        },
+        {
+          "atMs": 250,
+          "event": {
+            "type": "RX_FLOOR",
+            "senderShortIdHex": "000000000000000b",
+            "roomId": 7,
+            "action": 1,
+            "priority": 0,
+            "floorSeq": 1,
+            "seq": 1
+          },
+          "expectState": {
+            "status": "RECEIVING",
+            "holderHex": "000000000000000a",
+            "priority": 0,
+            "floorSeq": 1,
+            "startedMs": 100,
+            "lastHeardMs": 100
+          },
+          "expectEffects": []
+        }
+      ]
+    },
+    {
+      "name": "rule_c_observer_convergence_order_b_then_a",
+      "config": {
+        "roomId": 7,
+        "localShortIdHex": "9999999999999999",
+        "localPriority": 0,
+        "heartbeatIntervalMs": 500,
+        "watchdogMs": 1500,
+        "contentionWindowMs": 200,
+        "maxTalkMs": 60000
+      },
+      "steps": [
+        {
+          "atMs": 100,
+          "event": {
+            "type": "RX_FLOOR",
+            "senderShortIdHex": "000000000000000b",
+            "roomId": 7,
+            "action": 1,
+            "priority": 0,
+            "floorSeq": 1,
+            "seq": 1
+          },
+          "expectState": {
+            "status": "RECEIVING",
+            "holderHex": "000000000000000b",
+            "priority": 0,
+            "floorSeq": 1,
+            "startedMs": 100,
+            "lastHeardMs": 100
+          },
+          "expectEffects": [{ "type": "START_PLAYBACK", "holderHex": "000000000000000b" }]
+        },
+        {
+          "atMs": 250,
+          "event": {
+            "type": "RX_FLOOR",
+            "senderShortIdHex": "000000000000000a",
+            "roomId": 7,
+            "action": 1,
+            "priority": 0,
+            "floorSeq": 1,
+            "seq": 1
+          },
+          "expectState": {
+            "status": "RECEIVING",
+            "holderHex": "000000000000000a",
+            "priority": 0,
+            "floorSeq": 1,
+            "startedMs": 250,
+            "lastHeardMs": 250
+          },
+          "expectEffects": [
+            { "type": "STOP_PLAYBACK" },
+            { "type": "START_PLAYBACK", "holderHex": "000000000000000a" }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "rule_d_and_e_outside_window_preemption_vs_equal_ignored",
+      "config": {
+        "roomId": 7,
+        "localShortIdHex": "000000000000000b",
+        "localPriority": 0,
+        "heartbeatIntervalMs": 500,
+        "watchdogMs": 1500,
+        "contentionWindowMs": 200,
+        "maxTalkMs": 60000
+      },
+      "steps": [
+        {
+          "atMs": 100,
+          "event": { "type": "PTT_DOWN" },
+          "expectState": {
+            "status": "TALKING",
+            "holderHex": "000000000000000b",
+            "priority": 0,
+            "floorSeq": 1,
+            "startedMs": 100,
+            "lastHeardMs": 100
+          },
+          "expectEffects": [
+            { "type": "SEND_FLOOR", "action": 1, "priority": 0, "floorSeq": 1, "repeat": 3 },
+            { "type": "START_CAPTURE" }
+          ]
+        },
+        {
+          "atMs": 301,
+          "event": {
+            "type": "RX_FLOOR",
+            "senderShortIdHex": "000000000000000a",
+            "roomId": 7,
+            "action": 1,
+            "priority": 0,
+            "floorSeq": 1,
+            "seq": 1
+          },
+          "expectState": {
+            "status": "TALKING",
+            "holderHex": "000000000000000b",
+            "priority": 0,
+            "floorSeq": 1,
+            "startedMs": 100,
+            "lastHeardMs": 100
+          },
+          "expectEffects": []
+        },
+        {
+          "atMs": 400,
+          "event": {
+            "type": "RX_FLOOR",
+            "senderShortIdHex": "00000000000000ff",
+            "roomId": 7,
+            "action": 1,
+            "priority": 3,
+            "floorSeq": 5,
+            "seq": 10
+          },
+          "expectState": {
+            "status": "RECEIVING",
+            "holderHex": "00000000000000ff",
+            "priority": 3,
+            "floorSeq": 5,
+            "startedMs": 400,
+            "lastHeardMs": 400
+          },
+          "expectEffects": [
+            { "type": "STOP_CAPTURE" },
+            { "type": "EMIT_FLOOR_LOST", "winnerHex": "00000000000000ff" },
+            { "type": "START_PLAYBACK", "holderHex": "00000000000000ff" }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "rule_f_and_g_late_joiner_refresh_and_watchdog",
+      "config": {
+        "roomId": 1,
+        "localShortIdHex": "1111111111111111",
+        "localPriority": 0,
+        "heartbeatIntervalMs": 500,
+        "watchdogMs": 1500,
+        "contentionWindowMs": 200,
+        "maxTalkMs": 60000
+      },
+      "steps": [
+        {
+          "atMs": 1000,
+          "event": {
+            "type": "RX_VOICE",
+            "senderShortIdHex": "aaaaaaaaaaaaaaaa"
+          },
+          "expectState": {
+            "status": "RECEIVING",
+            "holderHex": "aaaaaaaaaaaaaaaa",
+            "priority": 0,
+            "floorSeq": null,
+            "startedMs": 1000,
+            "lastHeardMs": 1000
+          },
+          "expectEffects": [{ "type": "START_PLAYBACK", "holderHex": "aaaaaaaaaaaaaaaa" }]
+        },
+        {
+          "atMs": 1800,
+          "event": {
+            "type": "RX_FLOOR",
+            "senderShortIdHex": "aaaaaaaaaaaaaaaa",
+            "roomId": 1,
+            "action": 2,
+            "priority": 1,
+            "floorSeq": 4,
+            "seq": 12
+          },
+          "expectState": {
+            "status": "RECEIVING",
+            "holderHex": "aaaaaaaaaaaaaaaa",
+            "priority": 1,
+            "floorSeq": 4,
+            "startedMs": 1000,
+            "lastHeardMs": 1800
+          },
+          "expectEffects": []
+        },
+        {
+          "atMs": 3299,
+          "event": { "type": "TICK" },
+          "expectState": {
+            "status": "RECEIVING",
+            "holderHex": "aaaaaaaaaaaaaaaa",
+            "priority": 1,
+            "floorSeq": 4,
+            "startedMs": 1000,
+            "lastHeardMs": 1800
+          },
+          "expectEffects": []
+        },
+        {
+          "atMs": 3300,
+          "event": { "type": "TICK" },
+          "expectState": {
+            "status": "IDLE",
+            "holderHex": null
+          },
+          "expectEffects": [{ "type": "STOP_PLAYBACK" }, { "type": "EMIT_IDLE" }]
+        }
+      ]
+    },
+    {
+      "name": "rule_g_max_talk_forced_stop",
+      "config": {
+        "roomId": 1,
+        "localShortIdHex": "1111111111111111",
+        "localPriority": 0,
+        "heartbeatIntervalMs": 500,
+        "watchdogMs": 1500,
+        "contentionWindowMs": 200,
+        "maxTalkMs": 60000
+      },
+      "steps": [
+        {
+          "atMs": 1000,
+          "event": { "type": "PTT_DOWN" },
+          "expectState": {
+            "status": "TALKING",
+            "holderHex": "1111111111111111",
+            "priority": 0,
+            "floorSeq": 1,
+            "startedMs": 1000,
+            "lastHeardMs": 1000
+          },
+          "expectEffects": [
+            { "type": "SEND_FLOOR", "action": 1, "priority": 0, "floorSeq": 1, "repeat": 3 },
+            { "type": "START_CAPTURE" }
+          ]
+        },
+        {
+          "atMs": 61000,
+          "event": { "type": "TICK" },
+          "expectState": {
+            "status": "IDLE",
+            "holderHex": null
+          },
+          "expectEffects": [
+            { "type": "STOP_CAPTURE" },
+            { "type": "SEND_FLOOR", "action": 3, "priority": 0, "floorSeq": 1, "repeat": 3 },
+            { "type": "EMIT_IDLE" }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "rule_h_duplicate_start_self_nonholder_stop_and_stale_floorseq",
+      "config": {
+        "roomId": 5,
+        "localShortIdHex": "1111111111111111",
+        "localPriority": 0,
+        "heartbeatIntervalMs": 500,
+        "watchdogMs": 1500,
+        "contentionWindowMs": 200,
+        "maxTalkMs": 60000
+      },
+      "steps": [
+        {
+          "atMs": 100,
+          "event": {
+            "type": "RX_FLOOR",
+            "senderShortIdHex": "1111111111111111",
+            "roomId": 5,
+            "action": 1,
+            "priority": 0,
+            "floorSeq": 1,
+            "seq": 1
+          },
+          "expectState": {
+            "status": "IDLE",
+            "holderHex": null
+          },
+          "expectEffects": []
+        },
+        {
+          "atMs": 200,
+          "event": {
+            "type": "RX_FLOOR",
+            "senderShortIdHex": "2222222222222222",
+            "roomId": 5,
+            "action": 1,
+            "priority": 0,
+            "floorSeq": 5,
+            "seq": 1
+          },
+          "expectState": {
+            "status": "RECEIVING",
+            "holderHex": "2222222222222222",
+            "priority": 0,
+            "floorSeq": 5,
+            "startedMs": 200,
+            "lastHeardMs": 200
+          },
+          "expectEffects": [{ "type": "START_PLAYBACK", "holderHex": "2222222222222222" }]
+        },
+        {
+          "atMs": 210,
+          "event": {
+            "type": "RX_FLOOR",
+            "senderShortIdHex": "2222222222222222",
+            "roomId": 5,
+            "action": 1,
+            "priority": 0,
+            "floorSeq": 5,
+            "seq": 2
+          },
+          "expectState": {
+            "status": "RECEIVING",
+            "holderHex": "2222222222222222",
+            "priority": 0,
+            "floorSeq": 5,
+            "startedMs": 200,
+            "lastHeardMs": 210
+          },
+          "expectEffects": []
+        },
+        {
+          "atMs": 220,
+          "event": {
+            "type": "RX_FLOOR",
+            "senderShortIdHex": "3333333333333333",
+            "roomId": 5,
+            "action": 3,
+            "priority": 0,
+            "floorSeq": 5,
+            "seq": 1
+          },
+          "expectState": {
+            "status": "RECEIVING",
+            "holderHex": "2222222222222222",
+            "priority": 0,
+            "floorSeq": 5,
+            "startedMs": 200,
+            "lastHeardMs": 210
+          },
+          "expectEffects": []
+        },
+        {
+          "atMs": 300,
+          "event": {
+            "type": "RX_FLOOR",
+            "senderShortIdHex": "2222222222222222",
+            "roomId": 5,
+            "action": 3,
+            "priority": 0,
+            "floorSeq": 5,
+            "seq": 3
+          },
+          "expectState": {
+            "status": "IDLE",
+            "holderHex": null
+          },
+          "expectEffects": [{ "type": "STOP_PLAYBACK" }, { "type": "EMIT_IDLE" }]
+        },
+        {
+          "atMs": 310,
+          "event": {
+            "type": "RX_FLOOR",
+            "senderShortIdHex": "2222222222222222",
+            "roomId": 5,
+            "action": 1,
+            "priority": 0,
+            "floorSeq": 5,
+            "seq": 4
+          },
+          "expectState": {
+            "status": "IDLE",
+            "holderHex": null
+          },
+          "expectEffects": []
+        },
+        {
+          "atMs": 320,
+          "event": {
+            "type": "RX_FLOOR",
+            "senderShortIdHex": "2222222222222222",
+            "roomId": 5,
+            "action": 1,
+            "priority": 0,
+            "floorSeq": 4,
+            "seq": 5
+          },
+          "expectState": {
+            "status": "IDLE",
+            "holderHex": null
+          },
+          "expectEffects": []
+        },
+        {
+          "atMs": 330,
+          "event": {
+            "type": "RX_FLOOR",
+            "senderShortIdHex": "2222222222222222",
+            "roomId": 5,
+            "action": 1,
+            "priority": 0,
+            "floorSeq": 6,
+            "seq": 6
+          },
+          "expectState": {
+            "status": "RECEIVING",
+            "holderHex": "2222222222222222",
+            "priority": 0,
+            "floorSeq": 6,
+            "startedMs": 330,
+            "lastHeardMs": 330
+          },
+          "expectEffects": [{ "type": "START_PLAYBACK", "holderHex": "2222222222222222" }]
+        }
+      ]
+    }
+  ]
+}
