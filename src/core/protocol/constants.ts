@@ -9,13 +9,23 @@ export const SENDER_SHORT_ID_BYTES = 8;
 
 export const COMMON_HEADER_SIZE = 21;
 export const VOICE_HEADER_SIZE = 32;
+export const AEAD_TAG_SIZE = 16;
+export const AEAD_TAG_SIZE_RESERVED = AEAD_TAG_SIZE;
 export const MAX_VOICE_PAYLOAD_BYTES = MAX_UDP_PAYLOAD_BYTES - VOICE_HEADER_SIZE; // 1168
+export const MAX_SECURE_VOICE_PAYLOAD_BYTES =
+  MAX_UDP_PAYLOAD_BYTES - VOICE_HEADER_SIZE - AEAD_TAG_SIZE; // 1152
 export const FLOOR_PACKET_SIZE = 29;
-export const AEAD_TAG_SIZE_RESERVED = 16;
+export const SECURE_FLOOR_PACKET_SIZE = FLOOR_PACKET_SIZE + AEAD_TAG_SIZE; // 45
 
 export const VOICE_SAMPLE_RATE_HZ = 16000;
 export const VOICE_FRAME_DURATION_MS = 20;
 export const VOICE_SAMPLES_PER_FRAME = 320;
+
+export const PacketFlags = {
+  NONE: 0x00,
+  SECURE: 0x01,
+  RESERVED_MASK: 0xfe,
+} as const;
 
 export const PacketType = {
   VOICE: 1,

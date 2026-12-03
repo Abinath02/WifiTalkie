@@ -28,6 +28,8 @@ interface ValidVoiceVectorPacket {
   timestamp: number;
   codec: number;
   payloadHex: string;
+  secure?: boolean;
+  tagHex?: string;
 }
 
 interface ValidFloorVectorPacket {
@@ -37,6 +39,8 @@ interface ValidFloorVectorPacket {
   priority: number;
   floorSeq: number;
   seq: number;
+  secure?: boolean;
+  tagHex?: string;
 }
 
 interface PacketVectorsFile {
@@ -155,6 +159,8 @@ describe('spec/vectors/packets.json', () => {
           timestamp: vector.packet.timestamp,
           codec: vector.packet.codec as AudioCodecValue,
           payload: hexToBytes(vector.packet.payloadHex),
+          ...(vector.packet.secure !== undefined ? { secure: vector.packet.secure } : {}),
+          ...(vector.packet.tagHex !== undefined ? { tag: hexToBytes(vector.packet.tagHex) } : {}),
         };
       } else {
         packet = {
@@ -170,6 +176,8 @@ describe('spec/vectors/packets.json', () => {
           priority: vector.packet.priority as FloorPriorityValue,
           floorSeq: vector.packet.floorSeq,
           seq: vector.packet.seq,
+          ...(vector.packet.secure !== undefined ? { secure: vector.packet.secure } : {}),
+          ...(vector.packet.tagHex !== undefined ? { tag: hexToBytes(vector.packet.tagHex) } : {}),
         };
       }
 
@@ -199,6 +207,13 @@ describe('spec/vectors/packets.json', () => {
           expect(decoded.packet.timestamp).toBe(vector.packet.timestamp);
           expect(decoded.packet.codec).toBe(vector.packet.codec);
           expect(bytesToHex(decoded.packet.payload)).toBe(vector.packet.payloadHex);
+          expect(decoded.packet.secure).toBe(vector.packet.secure === true);
+          if (vector.packet.tagHex !== undefined) {
+            expect(decoded.packet.tag).toBeDefined();
+            expect(bytesToHex(decoded.packet.tag!)).toBe(vector.packet.tagHex);
+          } else {
+            expect(decoded.packet.tag).toBeUndefined();
+          }
         }
       } else {
         expect(decoded.packet.type).toBe(PacketType.FLOOR);
@@ -207,6 +222,13 @@ describe('spec/vectors/packets.json', () => {
           expect(decoded.packet.priority).toBe(vector.packet.priority);
           expect(decoded.packet.floorSeq).toBe(vector.packet.floorSeq);
           expect(decoded.packet.seq).toBe(vector.packet.seq);
+          expect(decoded.packet.secure).toBe(vector.packet.secure === true);
+          if (vector.packet.tagHex !== undefined) {
+            expect(decoded.packet.tag).toBeDefined();
+            expect(bytesToHex(decoded.packet.tag!)).toBe(vector.packet.tagHex);
+          } else {
+            expect(decoded.packet.tag).toBeUndefined();
+          }
         }
       }
     });

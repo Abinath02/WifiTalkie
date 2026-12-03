@@ -1,14 +1,18 @@
 import {
+  AEAD_TAG_SIZE,
   AudioCodec,
   COMMON_HEADER_SIZE,
   FLOOR_PACKET_SIZE,
   FloorAction,
   FloorPriority,
+  MAX_SECURE_VOICE_PAYLOAD_BYTES,
   MAX_UDP_PAYLOAD_BYTES,
   MAX_VOICE_PAYLOAD_BYTES,
   PROTOCOL_MAGIC,
   PROTOCOL_VERSION,
+  PacketFlags,
   PacketType,
+  SECURE_FLOOR_PACKET_SIZE,
   SENDER_SHORT_ID_BYTES,
   VOICE_HEADER_SIZE,
   type AudioCodecValue,
@@ -27,9 +31,15 @@ function writeCommonHeader(
   out: Uint8Array,
   view: DataView,
   type: number,
-  header: CommonHeader
+  header: CommonHeader,
+  flags: number
 ): void {
-  assertUintRange(header.flags, 0xff, 'header.flags');
+  assertUintRange(flags, 0xff, 'header.flags');
+  if ((flags & PacketFlags.RESERVED_MASK) !== 0) {
+    throw new RangeError(
+      `header.flags bits 1-7 are reserved and must be 0, got 0x${flags.toString(16)}`
+    );
+  }
   if (header.senderShortId.length !== SENDER_SHORT_ID_BYTES) {
     throw new RangeError(
       `header.senderShortId must be ${SENDER_SHORT_ID_BYTES} bytes, got ${header.senderShortId.length}`
@@ -42,7 +52,7 @@ function writeCommonHeader(
   view.setUint8(0, PROTOCOL_MAGIC);
   view.setUint8(1, PROTOCOL_VERSION);
   view.setUint8(2, type);
-  view.setUint8(3, header.flags);
+  view.setUint8(3, flags);
   out.set(header.senderShortId, 4);
   view.setUint32(12, header.roomId, false);
   view.setUint8(16, header.keyEpoch);
@@ -55,22 +65,35 @@ export function encodeVoice(packet: VoicePacket): Uint8Array {
   if (packet.codec !== AudioCodec.OPUS_16KHZ_MONO_20MS) {
     throw new RangeError(`Unsupported voice.codec: ${String(packet.codec)}`);
   }
-  if (packet.payload.length > MAX_VOICE_PAYLOAD_BYTES) {
-    throw new RangeError(
-      `voice.payload length ${packet.payload.length} exceeds max ${MAX_VOICE_PAYLOAD_BYTES}`
-    );
+
+  const isSecure = packet.secure === true || (packet.header.flags & PacketFlags.SECURE) !== 0;
+  const flags = isSecure ? packet.header.flags | PacketFlags.SECURE : packet.header.flags;
+  const maxPayload = isSecure ? MAX_SECURE_VOICE_PAYLOAD_BYTES : MAX_VOICE_PAYLOAD_BYTES;
+
+  if (packet.payload.length > maxPayload) {
+    throw new RangeError(`voice.payload length ${packet.payload.length} exceeds max ${maxPayload}`);
+  }
+  if (isSecure) {
+    if (!packet.tag || packet.tag.length !== AEAD_TAG_SIZE) {
+      throw new RangeError(`Secure VOICE packet requires a ${AEAD_TAG_SIZE}-byte tag`);
+    }
+  } else if (packet.tag !== undefined) {
+    throw new RangeError('Plaintext VOICE packet must not carry an AEAD tag');
   }
 
-  const totalLength = VOICE_HEADER_SIZE + packet.payload.length;
+  const totalLength = VOICE_HEADER_SIZE + packet.payload.length + (isSecure ? AEAD_TAG_SIZE : 0);
   const out = new Uint8Array(totalLength);
   const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
 
-  writeCommonHeader(out, view, PacketType.VOICE, packet.header);
+  writeCommonHeader(out, view, PacketType.VOICE, packet.header, flags);
   view.setUint32(21, packet.seq, false);
   view.setUint32(25, packet.timestamp, false);
   view.setUint8(29, packet.codec);
   view.setUint16(30, packet.payload.length, false);
   out.set(packet.payload, VOICE_HEADER_SIZE);
+  if (isSecure && packet.tag) {
+    out.set(packet.tag, VOICE_HEADER_SIZE + packet.payload.length);
+  }
 
   return out;
 }
@@ -94,14 +117,28 @@ export function encodeFloor(packet: FloorPacket): Uint8Array {
   assertUintRange(packet.floorSeq, 0xffff, 'floor.floorSeq');
   assertUintRange(packet.seq, 0xffffffff, 'floor.seq');
 
-  const out = new Uint8Array(FLOOR_PACKET_SIZE);
+  const isSecure = packet.secure === true || (packet.header.flags & PacketFlags.SECURE) !== 0;
+  const flags = isSecure ? packet.header.flags | PacketFlags.SECURE : packet.header.flags;
+
+  if (isSecure) {
+    if (!packet.tag || packet.tag.length !== AEAD_TAG_SIZE) {
+      throw new RangeError(`Secure FLOOR packet requires a ${AEAD_TAG_SIZE}-byte tag`);
+    }
+  } else if (packet.tag !== undefined) {
+    throw new RangeError('Plaintext FLOOR packet must not carry an AEAD tag');
+  }
+
+  const out = new Uint8Array(isSecure ? SECURE_FLOOR_PACKET_SIZE : FLOOR_PACKET_SIZE);
   const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
 
-  writeCommonHeader(out, view, PacketType.FLOOR, packet.header);
+  writeCommonHeader(out, view, PacketType.FLOOR, packet.header, flags);
   view.setUint8(21, packet.action);
   view.setUint8(22, packet.priority);
   view.setUint16(23, packet.floorSeq, false);
   view.setUint32(25, packet.seq, false);
+  if (isSecure && packet.tag) {
+    out.set(packet.tag, FLOOR_PACKET_SIZE);
+  }
 
   return out;
 }
@@ -133,7 +170,7 @@ function isFloorPriority(value: number): value is FloorPriorityValue {
 }
 
 /**
- * Decodes a wire-format v1 VOICE or FLOOR datagram.
+ * Decodes a wire-format v1 VOICE or FLOOR datagram (plaintext or SECURE envelope).
  * Never throws on untrusted/malformed input.
  */
 export function decode(bytes: Uint8Array): DecodeResult {
@@ -161,8 +198,14 @@ export function decode(bytes: Uint8Array): DecodeResult {
     return { ok: false, reason: 'INVALID_TYPE' };
   }
 
+  const flags = view.getUint8(3);
+  if ((flags & PacketFlags.RESERVED_MASK) !== 0) {
+    return { ok: false, reason: 'INVALID_FLAGS' };
+  }
+  const secure = (flags & PacketFlags.SECURE) !== 0;
+
   const header: CommonHeader = {
-    flags: view.getUint8(3),
+    flags,
     senderShortId: bytes.slice(4, 4 + SENDER_SHORT_ID_BYTES),
     roomId: view.getUint32(12, false),
     keyEpoch: view.getUint8(16),
@@ -182,11 +225,13 @@ export function decode(bytes: Uint8Array): DecodeResult {
     }
 
     const payloadLen = view.getUint16(30, false);
-    if (payloadLen > MAX_VOICE_PAYLOAD_BYTES) {
+    const maxPayload = secure ? MAX_SECURE_VOICE_PAYLOAD_BYTES : MAX_VOICE_PAYLOAD_BYTES;
+    if (payloadLen > maxPayload) {
       return { ok: false, reason: 'PAYLOAD_TOO_LARGE' };
     }
 
-    const expectedLength = VOICE_HEADER_SIZE + payloadLen;
+    const payloadEnd = VOICE_HEADER_SIZE + payloadLen;
+    const expectedLength = payloadEnd + (secure ? AEAD_TAG_SIZE : 0);
     if (bytes.byteLength < expectedLength) {
       return { ok: false, reason: 'TRUNCATED_VOICE_PAYLOAD' };
     }
@@ -194,7 +239,8 @@ export function decode(bytes: Uint8Array): DecodeResult {
       return { ok: false, reason: 'TRAILING_BYTES' };
     }
 
-    const payload = bytes.slice(VOICE_HEADER_SIZE, expectedLength);
+    const payload = bytes.slice(VOICE_HEADER_SIZE, payloadEnd);
+    const tag = secure ? bytes.slice(payloadEnd, expectedLength) : undefined;
 
     return {
       ok: true,
@@ -205,15 +251,18 @@ export function decode(bytes: Uint8Array): DecodeResult {
         timestamp,
         codec,
         payload,
+        secure,
+        ...(tag !== undefined ? { tag } : {}),
       },
     };
   }
 
   // PacketType.FLOOR
-  if (bytes.byteLength < FLOOR_PACKET_SIZE) {
+  const expectedFloorLength = secure ? SECURE_FLOOR_PACKET_SIZE : FLOOR_PACKET_SIZE;
+  if (bytes.byteLength < expectedFloorLength) {
     return { ok: false, reason: 'TRUNCATED_FLOOR_BODY' };
   }
-  if (bytes.byteLength > FLOOR_PACKET_SIZE) {
+  if (bytes.byteLength > expectedFloorLength) {
     return { ok: false, reason: 'TRAILING_BYTES' };
   }
 
@@ -229,6 +278,7 @@ export function decode(bytes: Uint8Array): DecodeResult {
 
   const floorSeq = view.getUint16(23, false);
   const seq = view.getUint32(25, false);
+  const tag = secure ? bytes.slice(FLOOR_PACKET_SIZE, SECURE_FLOOR_PACKET_SIZE) : undefined;
 
   return {
     ok: true,
@@ -239,6 +289,8 @@ export function decode(bytes: Uint8Array): DecodeResult {
       priority,
       floorSeq,
       seq,
+      secure,
+      ...(tag !== undefined ? { tag } : {}),
     },
   };
 }
