@@ -97,3 +97,20 @@ Running record of significant architectural, tooling, and platform decisions.
   5. **Non-holder `HEARTBEAT` and `RX_VOICE`**: Ignored while `TALKING` or `RECEIVING`; only `IDLE` adopts an unknown speaker (Rule f), and only `START` triggers contention/preemption (Rules c–e).
   6. **Room isolation & `PTT_DOWN` priority**: `RX_FLOOR` packets whose `header.roomId !== config.roomId` are ignored. `PTT_DOWN` accepts an optional `priority` override (e.g., for SOS/emergency), defaulting to `config.localPriority`.
   7. **Deterministic effect ordering**: Every state transition emits effects in a fixed canonical order (`STOP_CAPTURE` before `SEND_FLOOR(STOP)` or `EMIT_FLOOR_LOST`, `STOP_PLAYBACK` before `START_PLAYBACK`) so TypeScript, Kotlin, and Swift pass identical vector assertions.
+
+---
+
+## ADR-011: Crypto Core, Secure Packet Envelope on v1, and Identity Decisions
+
+- **Date**: 2026-12-03
+- **Status**: Accepted
+- **Decisions**:
+  1. **Keep protocol version 1 for Secure Envelope**: Because v1 has not been released yet, `flags` bit 0 (`0x01`) is assigned as `SECURE` and bits 1–7 (`0xFE`) are reserved and must be `0` (`INVALID_FLAGS` on decode). This supersedes ADR-009's temporary open-`flags` rule.
+  2. **AES-256-GCM for packet & KeyGrant/backup AEAD**: Chosen over ChaCha20-Poly1305 because both Android (`javax.crypto`) and iOS (`CryptoKit`) ship hardware-accelerated AES-GCM natively for hot-path voice encryption.
+  3. **Pure-JS `@noble/*` libraries in `src/core`**: Use `@noble/curves`, `@noble/hashes`, and `@noble/ciphers` with injected `RandomSource` and `nowSec`. ESLint enforces that `src/core` may only import `@noble/*` as external dependencies (blocking `react-native`, `expo-*`, Node `crypto`), and forbids `Math.random`, `Date.now`, and global `crypto`.
+  4. **Certificate name & expiration semantics**: `nameLen` must be `1..32` bytes of valid strict UTF-8 with no NUL (`0x00`) or ASCII control characters (`0x00..0x1F`, `0x7F`), returning `BAD_NAME` on violation. Certificates with `notAfter !== 0` are expired when `nowSec >= notAfter` (`EXPIRED`).
+  5. **FLOOR AEAD authenticates full 29-byte header+body as AAD**: Secure FLOOR packets have empty plaintext and append a 16-byte tag (`45` bytes total), superseding the earlier draft note in `PROTOCOL.md` that encrypted the 8-byte FLOOR body.
+  6. **Backup key derivation combines `scrypt` + HKDF `"WT1/backup"`**: Passphrase is NFKC-normalized UTF-8 (minimum 10 Unicode code points). `scrypt` produces 32 bytes from `(passphraseUtf8, salt, 2^log2N, r, p)`, which feeds `HKDF-SHA256(ikm=scryptOut, salt=salt, info="WT1/backup", len=32)` so every KDF uses a distinct domain label. `importBackup` rejects `log2N` outside `1..20`, `r` outside `1..64`, or `p` outside `1..16` before running scrypt to prevent DoS.
+  7. **Session rotation enforcement**: `MAX_SAFE_SESSION_SEQ = 0xFFFFFFF0` is exported alongside `needsSessionRotation(seq)`. Senders must rotate `sessionId` before reaching `0xFFFFFFF0`; `sealPacket` itself still accepts any `u32` `seq` so wraparound/boundary tests and vectors can exercise `0xFFFFFFF0..0xFFFFFFFF`.
+  8. **Ghost-holder prevention on `RX_VOICE`**: After an explicit `STOP` from peer X (`ended = true`), delayed `RX_VOICE` frames from X without a newer `floorSeq` are ignored instead of re-adopting X as holder.
+  9. **Keyring epoch rollover**: Each room retains at most two epochs (`current` and `previous`) wrapping modulo 256; adding a newer epoch evicts the oldest epoch and purges cached packet subkeys for that evicted `(roomId, keyEpoch)`.

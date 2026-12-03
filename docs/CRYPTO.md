@@ -1,0 +1,231 @@
+# WifiTalkie Cryptographic & Identity Specification (v1)
+
+This document defines the language-neutral cryptographic primitives, binary layouts, key derivations, packet AEAD envelope, replay protection, and admin backup format for WifiTalkie v1. It is the authoritative contract shared across the TypeScript reference (`src/core/crypto`, `src/core/identity`) and the native engines (Kotlin on Android, Swift on iOS).
+
+All multi-byte integers are **big-endian**. All structures use exact binary layouts with no implicit padding.
+
+---
+
+## 1. Primitives & Rationale
+
+| Purpose                  | Algorithm                           | Parameters                                                         |
+| ------------------------ | ----------------------------------- | ------------------------------------------------------------------ |
+| Digital signatures       | **Ed25519** (RFC 8032)              | 32-byte private seed, 32-byte public key, 64-byte signature        |
+| Key agreement            | **X25519** (RFC 7748)               | 32-byte private scalar, 32-byte public key, 32-byte shared secret  |
+| Cryptographic hash       | **SHA-256** (FIPS 180-4)            | 32-byte digest                                                     |
+| Key derivation           | **HKDF-SHA256** (RFC 5869)          | Extract-and-expand with domain-separated `info`                    |
+| Authenticated encryption | **AES-256-GCM** (NIST SP 800-38D)   | 32-byte key, 12-byte nonce, 16-byte authentication tag             |
+| Passphrase KDF (backup)  | **scrypt** (RFC 7914) + HKDF-SHA256 | Default `log2N = 15` (`N = 32768`), `r = 8`, `p = 1`, 16-byte salt |
+
+**Why AES-256-GCM**: Both Android (`javax.crypto.Cipher` / BoringSSL) and iOS (`CryptoKit.AES.GCM`) provide native hardware-accelerated AES-GCM implementations. Voice and floor packet AEAD runs inside the native engines on hot audio paths.
+
+### Domain Separation Labels (ASCII)
+
+Every Ed25519 signature and HKDF expansion uses a unique ASCII domain prefix:
+
+| Label            | Used For                                                        |
+| ---------------- | --------------------------------------------------------------- |
+| `"WT1/cert"`     | Ed25519 signature prefix for Member Certificates                |
+| `"WT1/revoke"`   | Ed25519 signature prefix for Revocation Records                 |
+| `"WT1/keygrant"` | Ed25519 signature prefix for KeyGrants                          |
+| `"WT1/keywrap"`  | HKDF `info` for X25519 KeyGrant wrapping key + nonce            |
+| `"WT1/pkt"`      | HKDF `info` prefix for per-tuple VOICE/FLOOR AEAD subkey        |
+| `"WT1/backup"`   | HKDF `info` for deriving the AES-256-GCM key from scrypt output |
+
+### Pure Core Requirements
+
+- `src/core` never calls Node `crypto`, global `crypto`, `Math.random()`, or `Date.now()`.
+- All randomness is injected via `RandomSource { bytes(n: number): Uint8Array }`.
+- All time checks accept an injected `nowSec: number` (Unix epoch seconds).
+- Constant-time byte comparison (`constantTimeEqual`) is used for MAC/ID/digest comparisons.
+- Base64url encoding/decoding (RFC 4648 Section 5, unpadded) is provided without Node `Buffer`.
+
+---
+
+## 2. Identities
+
+- **DeviceIdentity**: `{ signingPrivateKey (32B), signingPublicKey (32B), agreementPrivateKey (32B), agreementPublicKey (32B), peerId (32B), senderShortId (8B) }`.
+  - Generated from `RandomSource` (32 bytes for Ed25519 seed, 32 bytes for X25519 secret).
+  - `peerId = SHA-256(signingPublicKey)` (32 bytes).
+  - `senderShortId = peerId[0..7]` (8 bytes, matches `docs/PROTOCOL.md`).
+- **TeamRootIdentity**: Ed25519 keypair held by the team admin.
+  - `teamId = SHA-256(rootPublicKey)` (32 bytes).
+
+---
+
+## 3. Member Certificate (Binary Layout)
+
+Ed25519 signatures always cover the **exact serialized bytes** (never re-serialized from parsed fields).
+
+|          Offset | Size (bytes) | Field          | Type        | Description                                                    |
+| --------------: | -----------: | -------------- | ----------- | -------------------------------------------------------------- |
+|             `0` |          `1` | `version`      | `u8`        | Must be `1`                                                    |
+|             `1` |         `32` | `teamId`       | `bytes[32]` | `SHA-256(rootPublicKey)`                                       |
+|            `33` |         `32` | `signingPub`   | `bytes[32]` | Member Ed25519 public key                                      |
+|            `65` |         `32` | `agreementPub` | `bytes[32]` | Member X25519 public key                                       |
+|            `97` |          `1` | `role`         | `u8`        | `0` = member, `1` = supervisor, `2` = admin                    |
+|            `98` |          `4` | `issuedAt`     | `u32` (BE)  | Issue timestamp (Unix seconds)                                 |
+|           `102` |          `4` | `notAfter`     | `u32` (BE)  | Expiration timestamp (Unix seconds; `0` = never expires)       |
+|           `106` |          `1` | `nameLen`      | `u8`        | Display name UTF-8 byte length (`1..32`)                       |
+|           `107` |    `nameLen` | `name`         | `UTF-8`     | Valid UTF-8 display name (no NUL or ASCII control chars)       |
+| `107 + nameLen` |         `64` | `signature`    | `bytes[64]` | `Ed25519(rootPriv, "WT1/cert" \|\| bytes[0 .. 106 + nameLen])` |
+
+- **Fixed header before `name`**: `1 + 32 + 32 + 32 + 1 + 4 + 4 + 1 = 107` bytes.
+- **Total size**: `171 + nameLen` bytes (`172..203` bytes for valid `nameLen` in `1..32`).
+- **Verification (`verifyCert(bytes, rootPub, nowSec)`)**: Never throws. Validates in order:
+  1. Length bounds (`>= 171` and `bytes.length === 171 + nameLen`) -> `BAD_LENGTH`
+  2. `version === 1` -> `BAD_VERSION`
+  3. `constantTimeEqual(teamId, SHA-256(rootPub))` -> `TEAM_ID_MISMATCH`
+  4. `role in {0, 1, 2}` -> `BAD_ROLE`
+  5. `1 <= nameLen <= 32`, strict valid UTF-8, no control characters -> `BAD_NAME`
+  6. Ed25519 signature over `"WT1/cert" || bytes[0 .. 107 + nameLen - 1]` -> `BAD_SIGNATURE`
+  7. Expiration: if `notAfter !== 0 && nowSec >= notAfter` -> `EXPIRED`
+
+---
+
+## 4. Revocation Record (Binary Layout)
+
+Fixed **137 bytes**.
+
+| Offset | Size (bytes) | Field           | Type        | Description                                         |
+| -----: | -----------: | --------------- | ----------- | --------------------------------------------------- |
+|    `0` |          `1` | `version`       | `u8`        | Must be `1`                                         |
+|    `1` |         `32` | `teamId`        | `bytes[32]` | `SHA-256(rootPublicKey)`                            |
+|   `33` |         `32` | `revokedPeerId` | `bytes[32]` | `peerId` (`SHA-256(signingPub)`) of revoked member  |
+|   `65` |          `4` | `revSeq`        | `u32` (BE)  | Monotonic revocation sequence counter               |
+|   `69` |          `4` | `issuedAt`      | `u32` (BE)  | Issue timestamp (Unix seconds)                      |
+|   `73` |         `64` | `signature`     | `bytes[64]` | `Ed25519(rootPriv, "WT1/revoke" \|\| bytes[0..72])` |
+
+- **Signed prefix**: `73` bytes (`1 + 32 + 32 + 4 + 4`).
+- **Total size**: `73 + 64 = 137` bytes.
+- **`isRevoked(peerId, verifiedRecords)`**: Returns `true` if any verified revocation record has `constantTimeEqual(record.revokedPeerId, peerId)`. Peer admission rejects any revoked member's certificate (`REVOKED`).
+
+---
+
+## 5. Room Keys & Keyring
+
+- **`RoomKey`**: 32 random bytes per `(roomId, keyEpoch)`.
+- **Keyring**: Maps `(roomId: u32, keyEpoch: u8) -> RoomKey`.
+  - Retains at most **two** active epochs per room: `current` and `previous`, allowing zero-drop rollover during key rotation.
+  - **`keyEpoch` wraparound**: `keyEpoch` is an unsigned 8-bit integer (`0..255`) wrapping modulo 256 (`255 -> 0`). Epoch ordering uses 8-bit serial number arithmetic (`0 < ((a - b) & 0xff) < 0x80`).
+  - Evicting an epoch clears any cached packet subkeys derived for that `(roomId, keyEpoch)`.
+
+---
+
+## 6. KeyGrant (Binary Layout)
+
+Delivers one 32-byte `RoomKey` confidentially to one specific member, authenticated by the team root. Fixed **214 bytes**.
+
+| Offset | Size (bytes) | Field             | Type        | Description                                              |
+| -----: | -----------: | ----------------- | ----------- | -------------------------------------------------------- |
+|    `0` |          `1` | `version`         | `u8`        | Must be `1`                                              |
+|    `1` |         `32` | `teamId`          | `bytes[32]` | `SHA-256(rootPublicKey)`                                 |
+|   `33` |          `4` | `roomId`          | `u32` (BE)  | Target room identifier                                   |
+|   `37` |          `1` | `keyEpoch`        | `u8`        | Target room key epoch                                    |
+|   `38` |         `32` | `recipientPeerId` | `bytes[32]` | Recipient's `peerId`                                     |
+|   `70` |         `32` | `ephPub`          | `bytes[32]` | Sender's ephemeral X25519 public key                     |
+|  `102` |         `48` | `ciphertext`      | `bytes[48]` | AES-256-GCM ciphertext (32-byte `RoomKey`) + 16-byte tag |
+|  `150` |         `64` | `issuerSig`       | `bytes[64]` | `Ed25519(rootPriv, "WT1/keygrant" \|\| bytes[0..149])`   |
+
+- **Signed prefix**: `1 + 32 + 4 + 1 + 32 + 32 + 48 = 150` bytes.
+- **Total size**: `150 + 64 = 214` bytes.
+- **Key derivation & wrapping**:
+  1. Generate ephemeral X25519 keypair `(ephPriv, ephPub)`.
+  2. `shared = X25519(ephPriv, recipientAgreementPub)` (reject all-zero shared secret).
+  3. `salt = ephPub (32) || recipientAgreementPub (32)` (64 bytes).
+  4. `okm = HKDF-SHA256(ikm = shared, salt = salt, info = "WT1/keywrap", length = 44)`.
+  5. `wrapKey = okm[0..31]` (32 bytes), `nonce = okm[32..43]` (12 bytes).
+  6. `aad = teamId (32) || roomId (4 BE) || keyEpoch (1) || recipientPeerId (32)` (69 bytes, exact wire bytes `1..69`).
+  7. `ciphertext = AES-256-GCM(wrapKey, nonce, plaintext = roomKey, aad = aad)` -> 48 bytes (`ct32 || tag16`).
+  8. `issuerSig = Ed25519(rootPriv, "WT1/keygrant" || bytes[0..149])`.
+- **`openKeyGrant(bytes, myIdentity, rootPub)`**: Verifies length, version, `teamId`, `issuerSig`, and `recipientPeerId === myIdentity.peerId`, then performs X25519 + HKDF + AES-256-GCM open. Never throws.
+
+---
+
+## 7. Packet AEAD ("Secure Envelope")
+
+Defined on protocol version `1` using `header.flags`:
+
+- **Bit 0 (`0x01`)**: `SECURE` flag (`1` = AEAD protected, `0` = plaintext).
+- **Bits 1–7 (`0xFE`)**: Reserved; **must be `0`** in v1 (non-zero reserved flags are rejected by the decoder with `INVALID_FLAGS`).
+
+### Subkey & Nonce Derivation
+
+- **HKDF `info` (25 bytes)**:
+  `"WT1/pkt" (7) || type (u8, 1) || roomId (u32 BE, 4) || keyEpoch (u8, 1) || senderShortId (8) || sessionId (u32 BE, 4)`
+- **Subkey (32 bytes)**:
+  `subkey = HKDF-SHA256(ikm = roomKey, salt = empty (0 bytes), info = info, length = 32)`
+  - Cached per `(roomId, keyEpoch, type, senderShortId, sessionId)` tuple.
+- **Nonce (12 bytes)**:
+  `nonce = 0x0000000000000000 (8 zero bytes) || seq (u32 BE, 4)`
+  - `seq` is VOICE `seq` for VOICE packets and FLOOR control `seq` for FLOOR packets.
+  - Because `type` is bound into the HKDF `info`, VOICE and FLOOR always use distinct subkeys and never collide on `(subkey, nonce)`.
+- **Session Rotation Requirement**:
+  - A sender **must** generate a fresh random 32-bit `sessionId` and reset `seq` before `seq` reaches **`0xFFFFFFF0`** (`4294967280`), guaranteeing `(subkey, nonce)` is never reused within a key epoch.
+
+### Secure VOICE Packet (`type = 1`, `flags = 0x01`)
+
+|            Offset | Size (bytes) | Field        | Role      | Description                                               |
+| ----------------: | -----------: | ------------ | --------- | --------------------------------------------------------- |
+|               `0` |         `21` | `header`     | AAD       | Common header (`type = 1`, `flags = 0x01`)                |
+|              `21` |          `4` | `seq`        | AAD       | u32 BE audio sequence number (also forms nonce)           |
+|              `25` |          `4` | `timestamp`  | AAD       | u32 BE 16 kHz sample clock                                |
+|              `29` |          `1` | `codec`      | AAD       | `1` = Opus 16 kHz mono 20 ms                              |
+|              `30` |          `2` | `payloadLen` | AAD       | Ciphertext length in bytes (`0..1152`; excludes tag)      |
+|              `32` | `payloadLen` | `ciphertext` | Encrypted | AES-256-GCM ciphertext (same length as plaintext payload) |
+| `32 + payloadLen` |         `16` | `tag`        | Auth Tag  | AES-256-GCM 16-byte authentication tag                    |
+
+- **AAD**: Bytes `0..31` (32 bytes).
+- **Max `payloadLen` with `SECURE`**: `1200 - 32 - 16 = 1152` bytes.
+- **Total wire size**: `48 + payloadLen` bytes (`48..1200` bytes).
+
+### Secure FLOOR Packet (`type = 2`, `flags = 0x01`, 45 bytes fixed)
+
+| Offset | Size (bytes) | Field      | Role     | Description                                           |
+| -----: | -----------: | ---------- | -------- | ----------------------------------------------------- |
+|    `0` |         `21` | `header`   | AAD      | Common header (`type = 2`, `flags = 0x01`)            |
+|   `21` |          `1` | `action`   | AAD      | `1` START, `2` HEARTBEAT, `3` STOP                    |
+|   `22` |          `1` | `priority` | AAD      | `0..3`                                                |
+|   `23` |          `2` | `floorSeq` | AAD      | u16 BE burst counter                                  |
+|   `25` |          `4` | `seq`      | AAD      | u32 BE control counter (also forms nonce)             |
+|   `29` |         `16` | `tag`      | Auth Tag | AES-256-GCM tag over empty plaintext with 29-byte AAD |
+
+- **AAD**: Bytes `0..28` (29 bytes); plaintext is empty (`0` bytes).
+- **Total wire size**: `29 + 16 = 45` bytes fixed.
+
+### Receiver Pipeline & Replay Protection
+
+1. **Structural decode** (`decode(bytes)`): rejects malformed frames without throwing.
+2. **Plaintext gate**: if `!packet.secure`, drop (`PLAINTEXT_REJECTED`) unless `config.allowPlaintext === true` (default `false`; tests only).
+3. **Key lookup**: look up `RoomKey` in `Keyring` by `(roomId, keyEpoch)` -> `UNKNOWN_KEY` if missing.
+4. **AEAD open**: derive/fetch cached `subkey`, build 12-byte `nonce`, verify tag & decrypt (`AUTH_FAILED` on failure).
+5. **Replay check**: per-tuple `(senderShortId, sessionId, type)` 64-entry sliding `ReplayWindow` on `u32 seq` using wraparound-safe RFC 1982 comparison. Rejects duplicates (`REPLAY_DUPLICATE`) and packets older than `maxSeq - 63` (`REPLAY_TOO_OLD`). **The window is mutated ONLY after AEAD authentication succeeds.**
+6. **Deliver**: return authenticated plaintext packet.
+
+---
+
+## 8. Admin Root-Key Backup (Binary Layout)
+
+Encrypts the admin's 32-byte Ed25519 root private key seed with a user passphrase.
+
+|       Offset | Size (bytes) | Field        | Type           | Description                                                         |
+| -----------: | -----------: | ------------ | -------------- | ------------------------------------------------------------------- |
+|          `0` |          `4` | `magic`      | `bytes[4]`     | ASCII `"WTB1"` (`57 54 42 31`)                                      |
+|          `4` |          `1` | `kdfId`      | `u8`           | `1` = scrypt                                                        |
+|          `5` |          `1` | `log2N`      | `u8`           | Cost exponent (`N = 2^log2N`); default `15`, accepted range `1..20` |
+|          `6` |          `1` | `r`          | `u8`           | Block size parameter; default `8`, accepted range `1..64`           |
+|          `7` |          `1` | `p`          | `u8`           | Parallelization parameter; default `1`, accepted range `1..16`      |
+|          `8` |         `16` | `salt`       | `bytes[16]`    | Random 16-byte KDF salt                                             |
+|         `24` |         `12` | `nonce`      | `bytes[12]`    | Random 12-byte AES-256-GCM nonce                                    |
+|         `36` |      `ctLen` | `ciphertext` | `bytes[ctLen]` | Encrypted root private key (`ctLen = 32` for Ed25519 seed)          |
+| `36 + ctLen` |         `16` | `tag`        | `bytes[16]`    | AES-256-GCM authentication tag                                      |
+
+- **Header (`AAD`)**: Bytes `0..35` (`4 + 1 + 1 + 1 + 1 + 16 + 12 = 36` bytes).
+- **Total size for 32-byte root private key**: `36 + 32 + 16 = 84` bytes.
+- **Passphrase & KDF**:
+  1. Normalize passphrase using Unicode **NFKC**, then encode as UTF-8.
+  2. Enforce minimum passphrase length of **10 characters** (Unicode code points after NFKC normalization); reject shorter passphrases (`PASSPHRASE_TOO_SHORT`).
+  3. `scryptOut = scrypt(passphraseUtf8, salt, N = 2^log2N, r, p, dkLen = 32)`.
+  4. `encKey = HKDF-SHA256(ikm = scryptOut, salt = salt, info = "WT1/backup", length = 32)`.
+  5. Encrypt/decrypt with `AES-256-GCM(key = encKey, nonce = nonce, aad = header[0..35])`.
+- **Mobile performance note**: Pure-JS `scrypt` at `log2N = 15, r = 8, p = 1` is CPU-intensive on phones. Backup export/import is exposed as an **async** operation (`scryptAsync`) and must always run off the interactive UI path (and will be benchmarked on real Android hardware in a later milestone; native KDF offload is straightforward because parameters are stored in the file header).

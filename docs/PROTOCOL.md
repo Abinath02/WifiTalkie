@@ -15,18 +15,20 @@ This document defines the language-neutral binary wire protocol (version 1) for 
 
 ### Protocol Constants
 
-| Constant                  | Value          | Description                                            |
-| ------------------------- | -------------- | ------------------------------------------------------ |
-| `PROTOCOL_MAGIC`          | `0x57` (`'W'`) | 1-byte protocol identifier                             |
-| `PROTOCOL_VERSION`        | `1`            | Wire protocol version                                  |
-| `UDP_VOICE_FLOOR_PORT`    | `50005`        | Default UDP port for VOICE and FLOOR datagrams         |
-| `TCP_CONTROL_PORT`        | `50015`        | Default TCP port for control/sync/file transfer        |
-| `MAX_UDP_PAYLOAD_BYTES`   | `1200`         | Maximum total UDP datagram payload size                |
-| `COMMON_HEADER_SIZE`      | `21`           | Common header byte length                              |
-| `VOICE_HEADER_SIZE`       | `32`           | Total VOICE header bytes before audio payload          |
-| `MAX_VOICE_PAYLOAD_BYTES` | `1168`         | Maximum unencrypted v1 VOICE payload (`1200 - 32`)     |
-| `FLOOR_PACKET_SIZE`       | `29`           | Exact byte length of a v1 FLOOR packet                 |
-| `AEAD_TAG_SIZE_RESERVED`  | `16`           | Reserved tail bytes for future AEAD authentication tag |
+| Constant                   | Value          | Description                                               |
+| -------------------------- | -------------- | --------------------------------------------------------- |
+| `PROTOCOL_MAGIC`           | `0x57` (`'W'`) | 1-byte protocol identifier                                |
+| `PROTOCOL_VERSION`         | `1`            | Wire protocol version                                     |
+| `UDP_VOICE_FLOOR_PORT`     | `50005`        | Default UDP port for VOICE and FLOOR datagrams            |
+| `TCP_CONTROL_PORT`         | `50015`        | Default TCP port for control/sync/file transfer           |
+| `MAX_UDP_PAYLOAD_BYTES`    | `1200`         | Maximum total UDP datagram payload size                   |
+| `COMMON_HEADER_SIZE`       | `21`           | Common header byte length                                 |
+| `VOICE_HEADER_SIZE`        | `32`           | Total VOICE header bytes before audio payload             |
+| `MAX_VOICE_PAYLOAD_BYTES`  | `1168`         | Maximum plaintext v1 VOICE payload (`1200 - 32`)          |
+| `MAX_SECURE_VOICE_PAYLOAD` | `1152`         | Maximum `SECURE` v1 VOICE payload (`1200 - 32 - 16`)      |
+| `FLOOR_PACKET_SIZE`        | `29`           | Exact byte length of a plaintext v1 FLOOR packet          |
+| `SECURE_FLOOR_PACKET_SIZE` | `45`           | Exact byte length of a `SECURE` v1 FLOOR packet (`29+16`) |
+| `AEAD_TAG_SIZE`            | `16`           | AES-256-GCM authentication tag size                       |
 
 ### Packet Types (`type` u8)
 
@@ -61,7 +63,7 @@ Present at byte offset `0` of every UDP packet.
 |    `0` |          `1` | `magic`         | `u8`       | Must be `0x57` (`'W'`)                                                          |
 |    `1` |          `1` | `version`       | `u8`       | Must be `1`                                                                     |
 |    `2` |          `1` | `type`          | `u8`       | `1` = VOICE, `2` = FLOOR, `3` = reserved                                        |
-|    `3` |          `1` | `flags`         | `u8`       | Bitmask flags (`0x00` in v1; reserved for future crypto/feature bits)           |
+|    `3` |          `1` | `flags`         | `u8`       | Bit 0 (`0x01`) = `SECURE` (AEAD); bits 1–7 reserved and must be `0` in v1       |
 |    `4` |          `8` | `senderShortId` | `bytes[8]` | First 8 bytes of `SHA-256(ed25519PublicKey)`                                    |
 |   `12` |          `4` | `roomId`        | `u32` (BE) | Unsigned 32-bit room identifier                                                 |
 |   `16` |          `1` | `keyEpoch`      | `u8`       | Room encryption key rotation epoch (`0..255`)                                   |
@@ -124,15 +126,19 @@ Present at byte offset `0` of every UDP packet.
 
 ---
 
-## 4. AEAD Space Reservation (Future Crypto Milestone)
+## 4. Packet AEAD ("Secure Envelope")
 
-Cryptography is intentionally **not** active in v1 foundation packets, but the wire format reserves clean space for authenticated encryption (AEAD, e.g., XChaCha20-Poly1305 or AES-256-GCM with a 16-byte authentication tag):
+When `flags & 0x01` (`SECURE`) is set on a v1 packet (bits 1–7 must be `0`), AES-256-GCM protects the packet (full derivation details in [CRYPTO.md](CRYPTO.md)):
 
-- **AAD (Additional Authenticated Data)**:
-  - For VOICE packets: header bytes `0..31` (Common Header + VOICE metadata) will be authenticated as AAD; `payload` will be encrypted in place, followed by a 16-byte AEAD tag.
-  - For FLOOR packets: Common Header bytes `0..20` will be authenticated as AAD; the 8-byte FLOOR body (`21..28`) will be encrypted/authenticated with a 16-byte AEAD tag (`29 + 16 = 45` bytes total).
-- **Nonce uniqueness**: Combined `keyEpoch` (u8) + `sessionId` (u32, random per engine start) + per-sender `seq` (u32) + packet `type` ensure nonces never repeat across engine restarts within a key epoch.
-- **MTU budget**: Total UDP datagram must remain `<= 1200` bytes. Once the 16-byte AEAD tag is active, maximum VOICE plaintext payload becomes `1200 - 32 - 16 = 1152` bytes (leaving ample room for Opus 16 kHz mono 20 ms frames, which are typically 20–120 bytes).
+- **VOICE (`flags = 0x01`)**:
+  - **AAD**: Bytes `0..31` (Common Header + VOICE header fields).
+  - **Ciphertext**: Bytes `32..(32 + payloadLen - 1)`. `payloadLen` counts ciphertext bytes only (`0..1152`).
+  - **Tag**: 16-byte AES-256-GCM tag at `(32 + payloadLen)..(47 + payloadLen)`. Total size = `48 + payloadLen` bytes (`<= 1200`).
+- **FLOOR (`flags = 0x01`)**:
+  - **AAD**: Bytes `0..28` (Common Header + FLOOR body; empty plaintext).
+  - **Tag**: 16-byte AES-256-GCM tag at `29..44`. Total size = `45` bytes fixed.
+- **Nonce uniqueness**: Per-tuple HKDF-SHA256 subkey (`"WT1/pkt" || type || roomId || keyEpoch || senderShortId || sessionId`) + 12-byte nonce (`8 zero bytes || seq u32 BE`). Senders must start a new `sessionId` before `seq` reaches `0xFFFFFFF0`.
+- **Plaintext rejection**: Receivers drop plaintext packets (`flags = 0x00`) by default unless `allowPlaintext` is explicitly enabled (tests only).
 
 ---
 
@@ -160,15 +166,18 @@ Reject the packet if **any** of the following checks fail (evaluated in order):
 3. **Invalid magic**: `bytes[0] !== 0x57` (`INVALID_MAGIC`).
 4. **Unsupported version**: `bytes[1] !== 1` (`UNSUPPORTED_VERSION`).
 5. **Invalid packet type**: `bytes[2]` is not `1` (`VOICE`) or `2` (`FLOOR`) — including reserved type `3` (`INVALID_TYPE`).
-6. **For `VOICE` (`type = 1`)**:
+6. **Reserved flags**: `(bytes[3] & 0xfe) !== 0` (`INVALID_FLAGS`). `secure = (bytes[3] & 0x01) !== 0`.
+7. **For `VOICE` (`type = 1`)**:
    - `bytes.length < 32` -> `TRUNCATED_VOICE_HEADER`.
    - `codec !== 1` -> `INVALID_CODEC`.
-   - `payloadLen > 1168` (`MAX_VOICE_PAYLOAD_BYTES`) -> `PAYLOAD_TOO_LARGE`.
-   - `bytes.length < 32 + payloadLen` -> `TRUNCATED_VOICE_PAYLOAD`.
-   - `bytes.length > 32 + payloadLen` -> `TRAILING_BYTES`.
-7. **For `FLOOR` (`type = 2`)**:
-   - `bytes.length < 29` -> `TRUNCATED_FLOOR_BODY`.
-   - `bytes.length > 29` -> `TRAILING_BYTES`.
+   - `maxPayload = secure ? 1152 : 1168`; `payloadLen > maxPayload` -> `PAYLOAD_TOO_LARGE`.
+   - `expectedLen = 32 + payloadLen + (secure ? 16 : 0)`.
+   - `bytes.length < expectedLen` -> `TRUNCATED_VOICE_PAYLOAD`.
+   - `bytes.length > expectedLen` -> `TRAILING_BYTES`.
+8. **For `FLOOR` (`type = 2`)**:
+   - `expectedLen = secure ? 45 : 29`.
+   - `bytes.length < expectedLen` -> `TRUNCATED_FLOOR_BODY`.
+   - `bytes.length > expectedLen` -> `TRAILING_BYTES`.
    - `action` not in `{1, 2, 3}` -> `INVALID_FLOOR_ACTION`.
    - `priority` not in `{0, 1, 2, 3}` -> `INVALID_FLOOR_PRIORITY`.
 
