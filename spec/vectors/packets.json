@@ -96,6 +96,44 @@
         "seq": 4294967295
       },
       "hex": "57010200fedcba98765432100000ffff01000000000303ffffffffffff"
+    },
+    {
+      "name": "independent_floor_start",
+      "description": "Independent hand-computed FLOOR START vector (roomId=1, keyEpoch=1, sessionId=0xAABBCCDD, floorSeq=1, seq=1)",
+      "packet": {
+        "type": "FLOOR",
+        "header": {
+          "flags": 0,
+          "senderShortIdHex": "0102030405060708",
+          "roomId": 1,
+          "keyEpoch": 1,
+          "sessionId": 2864434397
+        },
+        "action": 1,
+        "priority": 0,
+        "floorSeq": 1,
+        "seq": 1
+      },
+      "hex": "5701020001020304050607080000000101aabbccdd0100000100000001"
+    },
+    {
+      "name": "independent_voice",
+      "description": "Independent hand-computed VOICE vector (roomId=1, keyEpoch=1, sessionId=0xAABBCCDD, seq=2, timestamp=640, payload=ABCD)",
+      "packet": {
+        "type": "VOICE",
+        "header": {
+          "flags": 0,
+          "senderShortIdHex": "0102030405060708",
+          "roomId": 1,
+          "keyEpoch": 1,
+          "sessionId": 2864434397
+        },
+        "seq": 2,
+        "timestamp": 640,
+        "codec": 1,
+        "payloadHex": "abcd"
+      },
+      "hex": "5701010001020304050607080000000101aabbccdd0000000200000280010002abcd"
     }
   ],
   "malformed": [

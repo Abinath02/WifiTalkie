@@ -730,6 +730,91 @@
           "expectEffects": [{ "type": "START_PLAYBACK", "holderHex": "2222222222222222" }]
         }
       ]
+    },
+    {
+      "name": "ghost_holder_delayed_rx_voice_after_stop_ignored",
+      "config": {
+        "roomId": 5,
+        "localShortIdHex": "1111111111111111",
+        "localPriority": 0,
+        "heartbeatIntervalMs": 500,
+        "watchdogMs": 1500,
+        "contentionWindowMs": 200,
+        "maxTalkMs": 60000
+      },
+      "steps": [
+        {
+          "atMs": 100,
+          "event": {
+            "type": "RX_FLOOR",
+            "senderShortIdHex": "2222222222222222",
+            "roomId": 5,
+            "action": 1,
+            "priority": 0,
+            "floorSeq": 1,
+            "seq": 1
+          },
+          "expectState": {
+            "status": "RECEIVING",
+            "holderHex": "2222222222222222",
+            "priority": 0,
+            "floorSeq": 1,
+            "startedMs": 100,
+            "lastHeardMs": 100
+          },
+          "expectEffects": [{ "type": "START_PLAYBACK", "holderHex": "2222222222222222" }]
+        },
+        {
+          "atMs": 200,
+          "event": {
+            "type": "RX_FLOOR",
+            "senderShortIdHex": "2222222222222222",
+            "roomId": 5,
+            "action": 3,
+            "priority": 0,
+            "floorSeq": 1,
+            "seq": 2
+          },
+          "expectState": {
+            "status": "IDLE",
+            "holderHex": null
+          },
+          "expectEffects": [{ "type": "STOP_PLAYBACK" }, { "type": "EMIT_IDLE" }]
+        },
+        {
+          "atMs": 220,
+          "event": {
+            "type": "RX_VOICE",
+            "senderShortIdHex": "2222222222222222"
+          },
+          "expectState": {
+            "status": "IDLE",
+            "holderHex": null
+          },
+          "expectEffects": []
+        },
+        {
+          "atMs": 300,
+          "event": {
+            "type": "RX_FLOOR",
+            "senderShortIdHex": "2222222222222222",
+            "roomId": 5,
+            "action": 1,
+            "priority": 0,
+            "floorSeq": 2,
+            "seq": 3
+          },
+          "expectState": {
+            "status": "RECEIVING",
+            "holderHex": "2222222222222222",
+            "priority": 0,
+            "floorSeq": 2,
+            "startedMs": 300,
+            "lastHeardMs": 300
+          },
+          "expectEffects": [{ "type": "START_PLAYBACK", "holderHex": "2222222222222222" }]
+        }
+      ]
     }
   ]
 }
