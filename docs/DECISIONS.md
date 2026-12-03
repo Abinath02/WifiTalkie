@@ -63,3 +63,37 @@ Running record of significant architectural, tooling, and platform decisions.
 - **Date**: 2026-12-02
 - **Status**: Accepted
 - **Decision**: Standardize on ESLint 9 flat config (`eslint-config-expo/flat` + `eslint-config-prettier`), Prettier, strict TypeScript (`tsc --noEmit`), and Jest (`jest-expo`) + `@testing-library/react-native` v14.
+
+---
+
+## ADR-009: Wire Protocol v1 Validation & Boundary Semantics
+
+- **Date**: 2026-12-03
+- **Status**: Accepted
+- **Decisions (resolving spec edge cases)**:
+  1. **Zero-length VOICE payload**: `payloadLen = 0` is permitted in v1 (valid for DTX/silence frames); `payloadLen` must satisfy `0 <= payloadLen <= 1168` (`1200 - 32`).
+  2. **Strict enum validation on decode**: v1 decoder rejects unknown `codec` values (only `1` allowed), reserved `type = 3`, unknown `FLOOR.action` (only `1..3`), and unknown `FLOOR.priority` (only `0..3`).
+  3. **`flags` byte forward-compatibility**: v1 decoder accepts and preserves any `u8` value in `flags` (encoders default to `0`) so future crypto/feature flags can be introduced cleanly.
+  4. **AEAD budget**: In v1 unencrypted packets, `MAX_VOICE_PAYLOAD_BYTES = 1168` (total UDP payload `<= 1200`). When the 16-byte AEAD tag is added in the crypto milestone, encrypted VOICE plaintext payload cap will be `1152` bytes (`1200 - 32 - 16`).
+  5. **Sequence wraparound**: `isNewer(a, b)` (u32) and `isNewerU16(a, b)` (u16) follow RFC 1982 serial number arithmetic (`0 < ((a - b) mod 2^N) < 2^(N-1)`). Exact half-space distance (`2^(N-1)`) returns `false`.
+
+## ADR-010: Floor-Control State Machine Edge-Case Semantics
+
+- **Date**: 2026-12-03
+- **Status**: Accepted
+- **Decisions (resolving spec edge cases)**:
+  1. **Contention symmetry in `RECEIVING`**: Rule (c) (within `contentionWindowMs`, inclusive `<=`, higher priority wins, then lower bytewise `senderShortId`) applies in **both** `TALKING` (local vs. remote) and `RECEIVING` (remote holder vs. remote challenger). This guarantees that passive observers and contending speakers all converge to the same winner regardless of UDP arrival order.
+  2. **Boundary inclusivity**:
+     - Contention window: `nowMs - holder.startedMs <= contentionWindowMs` is inside the window.
+     - Heartbeat cadence: `nowMs - lastHeartbeatSentMs >= heartbeatIntervalMs` triggers a heartbeat.
+     - Watchdog timeout: `nowMs - holder.lastHeardMs >= watchdogMs` releases `RECEIVING -> IDLE`.
+     - Max talk duration: `nowMs - holder.startedMs >= maxTalkMs` forces `TALKING -> IDLE` (checked before heartbeat on the same tick so a forced `STOP` never also emits a `HEARTBEAT`).
+  3. **Stale `floorSeq` tracking across `IDLE`**: The reducer maintains a per-peer map `peerLastFloorSeq[shortIdHex] = { floorSeq, ended }`.
+     - Packets with `floorSeq` strictly older than the last seen `floorSeq` for that peer (u16 wraparound) are always ignored.
+     - Explicit `STOP` marks `ended = true`, so any delayed UDP duplicate `START`/`HEARTBEAT`/`STOP`/`RX_VOICE` carrying that same finished `floorSeq` is rejected as stale.
+     - Watchdog expiration leaves `ended = false` so a peer briefly interrupted mid-burst can be re-adopted cleanly if its `HEARTBEAT`/`RX_VOICE` resumes.
+     - Local `floorSeq` starts at `0` and pre-increments modulo 65536 on each new `PTT_DOWN` talk burst (first burst uses `floorSeq = 1`).
+  4. **Late-joiner `RX_VOICE` without `floorSeq`**: Because VOICE wire headers do not carry `floorSeq`, adopting a speaker via `RX_VOICE` without `floorSeq` sets `priority = NORMAL (0)` and `floorSeq = null` (unknown). When a subsequent `HEARTBEAT` from that holder arrives, `priority` and `floorSeq` are upgraded to the authoritative values.
+  5. **Non-holder `HEARTBEAT` and `RX_VOICE`**: Ignored while `TALKING` or `RECEIVING`; only `IDLE` adopts an unknown speaker (Rule f), and only `START` triggers contention/preemption (Rules c–e).
+  6. **Room isolation & `PTT_DOWN` priority**: `RX_FLOOR` packets whose `header.roomId !== config.roomId` are ignored. `PTT_DOWN` accepts an optional `priority` override (e.g., for SOS/emergency), defaulting to `config.localPriority`.
+  7. **Deterministic effect ordering**: Every state transition emits effects in a fixed canonical order (`STOP_CAPTURE` before `SEND_FLOOR(STOP)` or `EMIT_FLOOR_LOST`, `STOP_PLAYBACK` before `START_PLAYBACK`) so TypeScript, Kotlin, and Swift pass identical vector assertions.
