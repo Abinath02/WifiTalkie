@@ -5,9 +5,11 @@ import {
   X25519_KEY_SIZE,
   constantTimeEqual,
   exportBackup,
+  exportBackupWithRecoveryCode,
   generateRoomKey,
   importBackup,
   type BackupScryptParams,
+  type BackupSecret,
   type RandomSource,
 } from '../crypto';
 import { createLogger, type Logger } from '../logger';
@@ -98,6 +100,18 @@ export interface RotatedRoomKeyResult {
   roomId: number;
   keyEpoch: number;
   grants: Uint8Array[];
+}
+
+/** How exportRootBackup protects the file: scrypt passphrase (kdfId 1) or recovery code (kdfId 2). */
+export type RootBackupExportMode =
+  | { kind: 'passphrase'; passphrase: string; params?: Partial<BackupScryptParams> }
+  | { kind: 'recoveryCode' };
+
+export interface ExportedRootBackup {
+  /** WTB1 file bytes. */
+  file: Uint8Array;
+  /** Formatted 28-char recovery code (7 groups of 4). Present only for mode 'recoveryCode'. */
+  recoveryCode?: string;
 }
 
 export interface ImportedRootBackupResult {
@@ -1019,12 +1033,14 @@ export class IdentityService {
   }
 
   /**
-   * Admin-only async root-key backup export via scrypt + HKDF + AES-256-GCM.
+   * Admin-only root-key backup export.
+   * - mode 'passphrase': kdfId 1, scrypt + HKDF + AES-256-GCM.
+   * - mode 'recoveryCode': kdfId 2, fresh 128-bit recovery code + HKDF + AES-256-GCM; the
+   *   formatted code is returned once and never stored or logged.
    */
   public async exportRootBackup(
-    passphrase: string,
-    params?: Partial<BackupScryptParams>
-  ): Promise<IdentityResult<Uint8Array>> {
+    mode: RootBackupExportMode
+  ): Promise<IdentityResult<ExportedRootBackup>> {
     const rootSeedRes = await this.readRootSeed();
     if (!rootSeedRes.ok) {
       return rootSeedRes;
@@ -1033,33 +1049,55 @@ export class IdentityService {
       return err('NOT_ADMIN', 'Admin root seed is not present on this device');
     }
 
-    const exported = await exportBackup(rootSeedRes.value, passphrase, this.rng, params);
+    if (mode.kind === 'recoveryCode') {
+      const exportedRc = exportBackupWithRecoveryCode(rootSeedRes.value, this.rng);
+      if (!exportedRc.ok) {
+        return err('BACKUP_FAILED', 'Failed to export root backup', exportedRc.reason);
+      }
+      exportedRc.recoveryCode.fill(0);
+      this.logger.info('Exported encrypted admin root backup', {
+        byteLength: exportedRc.data.byteLength,
+        kdfId: 2,
+      });
+      return {
+        ok: true,
+        value: { file: exportedRc.data, recoveryCode: exportedRc.recoveryCodeText },
+      };
+    }
+
+    const exported = await exportBackup(rootSeedRes.value, mode.passphrase, this.rng, mode.params);
     if (!exported.ok) {
       return err('BACKUP_FAILED', 'Failed to export root backup', exported.reason);
     }
 
     this.logger.info('Exported encrypted admin root backup', {
       byteLength: exported.data.byteLength,
+      kdfId: 1,
     });
-    return { ok: true, value: exported.data };
+    return { ok: true, value: { file: exported.data } };
   }
 
   /**
-   * Async root-key backup import. If a team root is already pinned, verifies it matches
-   * before storing the root seed.
+   * Async root-key backup import. Accepts either secret type: a passphrase (kdfId 1) or a
+   * recovery code (kdfId 2). A bare string is interpreted according to the file's kdfId.
+   * If a team root is already pinned, verifies it matches before storing the root seed.
    */
   public async importRootBackup(
     file: Uint8Array,
-    passphrase: string
+    secret: string | BackupSecret
   ): Promise<IdentityResult<ImportedRootBackupResult>> {
     const pinnedRes = await this.readPinnedInvite();
     if (!pinnedRes.ok) {
       return pinnedRes;
     }
 
-    const imported = await importBackup(file, passphrase);
+    const imported = await importBackup(file, secret);
     if (!imported.ok) {
-      return err('BACKUP_FAILED', 'Failed to decrypt or verify root backup', imported.reason);
+      const detail =
+        imported.codeError !== undefined
+          ? `${imported.reason}:${imported.codeError}`
+          : imported.reason;
+      return err('BACKUP_FAILED', 'Failed to decrypt or verify root backup', detail);
     }
     if (imported.rootPrivateKey.byteLength !== ED25519_KEY_SIZE) {
       return err('BACKUP_FAILED', 'Decrypted backup payload has unexpected key length');

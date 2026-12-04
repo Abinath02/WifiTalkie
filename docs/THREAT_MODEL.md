@@ -28,8 +28,10 @@ This document defines the security boundaries, assets, guarantees, and explicit 
 - **Revoked members (after room key rotation)**:
   - Signed revocation records (`WT1/revoke`) cause peers to reject a revoked member's certificate on future handshakes/sync.
   - Rotating the room key to a new `keyEpoch` and omitting KeyGrants for revoked members cuts off their ability to decrypt or authenticate traffic under the new epoch (and once the previous epoch is evicted, completely excludes them).
-- **Offline admin backup exposure (given a strong passphrase)**:
-  - Admin root-key backups (`WTB1`) are encrypted with AES-256-GCM using a key derived via `scrypt` (`log2N = 15, r = 8, p = 1`) + HKDF (`WT1/backup`), with all KDF parameters and header fields authenticated as AAD.
+- **Offline admin backup exposure (given a strong passphrase or a recovery code)**:
+  - Admin root-key backups (`WTB1`) are encrypted with AES-256-GCM, with all header fields authenticated as AAD, using either:
+    - `kdfId = 1`: a key derived via `scrypt` (`log2N = 15, r = 8, p = 1`) + HKDF (`WT1/backup`) from a user passphrase, or
+    - `kdfId = 2` (recommended, ADR-013): a key derived via HKDF (`WT1/backup || 0x02`) from a device-generated 128-bit recovery code. Offline brute force of a stolen file requires ~2^127 guesses.
 
 ---
 
@@ -44,8 +46,39 @@ This document defines the security boundaries, assets, guarantees, and explicit 
   - Because `ReplayWindow` state is tracked per `(senderShortId, sessionId, type)` in volatile memory without persistent cross-restart session tracking, an attacker who recorded an entire past session's packets could replay them if the same `(roomId, keyEpoch)` is still active and the receiver has forgotten that `sessionId`. Rotating `keyEpoch` invalidates old recordings.
 - **Stolen admin root key or weak backup passphrase**:
   - Compromise of the team root private key allows issuing arbitrary certificates, revocations, and KeyGrants.
-  - A weak or guessable backup passphrase (even meeting the 10-character minimum) can be brute-forced offline if the backup file is stolen.
+  - A weak or guessable backup passphrase (even meeting the 10-character minimum) can be brute-forced offline if a `kdfId = 1` backup file is stolen.
+  - Anyone who obtains both a `kdfId = 2` backup file and its written-down recovery code can restore the team root key. The recovery code must be stored like the key itself (offline, separate from the file).
 - **Compromised endpoint device**:
   - Malware or physical root access on a member's phone can extract keys, audio, or messages directly from memory/storage.
 - **RF jamming, Wi-Fi deauthentication, or UDP flooding (Denial of Service)**:
   - Local wireless jamming, AP disruption, or packet flooding can disrupt voice delivery. Structural checks and fast AEAD rejection limit CPU amplification, but cannot prevent wireless channel saturation.
+
+---
+
+## 4. Signed Chat Log, Member Directory & Delta Sync (step 4)
+
+Spec: [LOG_AND_SYNC.md](LOG_AND_SYNC.md).
+
+### 4.1 Assets
+
+- **Chat log integrity and authorship**: each entry is bound to its author (`authorPeerId = SHA-256(signingPub)`, Ed25519 signature with `"WT1/entry"`) and to its predecessor (`prevHash`).
+- **Member directory**: the set of root-signed member certificates and revocations a device trusts.
+
+### 4.2 What this layer protects against
+
+- **Forged or altered entries (anyone without the author's signing key, including other room members)**: altering any byte of any entry either breaks the structural decoder, breaks the hash chain (`BROKEN_LINK`), or fails the run's Ed25519 signature check (`BAD_SIGNATURE`). Chain verification verifies one signature per contiguous run; altering an earlier entry of a run requires a SHA-256 second preimage.
+- **Entries from non-members**: an author without a root-verified, non-revoked cert in the directory is rejected (`NEEDS_CERT`, nothing stored).
+- **Forged certs / revocations**: rejected by Ed25519 verification against the pinned `rootPub` before entering the directory.
+- **Silent history rewriting by an author (equivocation)**: a second, differently-hashed entry at the same `(room, author, seq)` never overwrites the first; it is recorded as a `Conflict` (with both hashes) once its signature is verified, so the fork is evidence rather than a silent change.
+- **Resource exhaustion by a malicious sync peer**: frames are capped at 64 KiB, every count is checked against protocol caps and the remaining bytes before allocation, SUMMARY accumulation is capped at 64 pages, and each session has a frame/byte/entry budget that aborts with a typed reason. Decoders never throw.
+- **Cross-team confusion**: a SUMMARY with a different `teamId` aborts the session immediately.
+
+### 4.3 What this layer does NOT protect against (explicit, step 4)
+
+- **Frame confidentiality and peer authentication**: sync frames are plaintext and unauthenticated **at this layer**. The transport step must wrap every frame in a room-key AEAD; until then any peer that can reach the session can read summaries and entries and can request any stream it learns about. Access control (who may pull which room) is the transport's job.
+- **Withholding / partial sync**: a peer can omit entries or certs, or serve stale summaries. The protocol only guarantees that what is accepted is authentic; completeness comes from syncing with multiple peers.
+- **Forged summary claims**: SUMMARY stream heads and `headHash` values are unauthenticated hints. A lying peer can trigger a summary-level `CONFLICT` event (the stream is simply not requested from that peer in that session); such claims are never written to the conflict store.
+- **Revocation cutoff**: v1 revocations carry no "last valid seq". Entries of a revoked author already stored on a device remain; entries not yet stored are rejected from the moment the device learns of the revocation. Different devices may therefore keep different subsets of a revoked author's history, and messages a compromised key signed before revocation propagated are indistinguishable from legitimate ones.
+- **`claimedAt` honesty**: the timestamp is the author's claim, used only for display ordering; an author can backdate or postdate entries and thereby influence timeline position (never validity).
+- **Local storage tampering**: certs and revocations loaded from local storage are trusted without re-verification (performance: 45 ms per cert). An attacker who can modify app storage is equivalent to a compromised endpoint.
+- **Metadata**: stream lists (`roomId`, author `peerId`s, heads) are visible to the sync peer.

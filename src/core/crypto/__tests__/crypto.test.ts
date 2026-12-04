@@ -421,8 +421,17 @@ describe('core/crypto primitives, keyring, envelope, replay, and backup', () => 
       reason: 'BAD_MAGIC',
     });
 
+    // kdfId 2 (recovery code) is now a defined KDF; a kdfId-1 header relabelled as kdfId 2 has
+    // non-zero reserved bytes (log2N/r/p) and is rejected as BAD_PARAMS. kdfId 3 is unsupported.
+    const relabelledKdf2 = exported.data.slice();
+    relabelledKdf2[4] = 2;
+    expect(await importBackup(relabelledKdf2, 'correct-horse-123')).toEqual({
+      ok: false,
+      reason: 'BAD_PARAMS',
+    });
+
     const badKdf = exported.data.slice();
-    badKdf[4] = 2;
+    badKdf[4] = 3;
     expect(await importBackup(badKdf, 'correct-horse-123')).toEqual({
       ok: false,
       reason: 'UNSUPPORTED_KDF',

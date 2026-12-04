@@ -130,3 +130,51 @@ Running record of significant architectural, tooling, and platform decisions.
   5. **Fingerprint and text copy/paste formatting**: Team fingerprints render the first 12 bytes of `teamId` as 6 uppercase 4-hex-character groups separated by spaces (`XXXX XXXX XXXX XXXX XXXX XXXX`) for clear out-of-band voice comparison. Text decoders (`WTREQ1:`, `WTINV1:`, `WTWEL1:`) trim leading/trailing ASCII whitespace before validating the exact prefix and unpadded base64url payload so accidental clipboard newlines do not fail manual onboarding.
   6. **Atomic welcome acceptance and strict corruption handling**: `acceptWelcome` validates the cert against the pinned `rootPub`, checks key ownership against the local device keys, and opens every KeyGrant before persisting anything. Any corrupted or undecryptable SecureStore entry is treated as absent with a typed `STORAGE_CORRUPTED` error rather than crashing or partially loading state.
   7. **Dev debug screen vs. release self-test access & Metro JSON resolution**: The manual onboarding debug console (`IdentityDebugScreen`) is rendered strictly when `__DEV__` is true. In release builds (`!__DEV__`), `SettingsScreen` exposes only the read-only `SelfTestPanel` benchmark modal so release-mode Hermes timings can be measured without exposing debug key-management controls. Metro resolves `spec/vectors/{crypto,packets,floor}.json` via standard relative ES JSON imports (`../../spec/vectors/*.json`) with no custom Metro config required because `spec/` lives inside the project root watched by Metro.
+
+---
+
+## ADR-013: Backup Recovery Code (WTB1 kdfId 2) Instead of Slow scrypt
+
+- **Date**: 2026-12-04
+- **Status**: Accepted
+- **Measurements (Galaxy A16, Hermes release build, pure-JS `@noble/hashes` scrypt, `r = 8, p = 1`)**:
+  - `log2N = 15`: **24 s** per export or import.
+  - `log2N = 14`: **11 s** per export or import.
+- **Problem**: 24 s is too slow for a normal admin flow, and dropping to `log2N = 14` (still 11 s) makes a human passphrase meaningfully weaker against offline brute force.
+- **Decision**:
+  1. Add `kdfId = 2` ("recovery code") to the WTB1 format in `src/core/crypto/backup.ts`. `kdfId = 1` (scrypt passphrase) stays valid and byte-for-byte unchanged for both export and import.
+  2. `recoveryCode` = 16 bytes from `RandomSource` (128 bits). `encKey = HKDF-SHA256(ikm = recoveryCode, salt = file salt (16), info = "WT1/backup" || 0x02, length = 32)`. No work factor: with 128 bits of entropy an offline search is infeasible regardless of KDF cost (reasoning in `CRYPTO.md` section 8.2).
+  3. Same 36-byte header as kdfId 1: `"WTB1" | kdfId 2 | 3 reserved zero bytes | salt 16 | nonce 12`, header is the AES-GCM AAD; non-zero reserved bytes are `BAD_PARAMS`.
+  4. Text form: 26 Crockford base32 chars + 2 CRC-10/ATM check chars = 28 chars, 7 groups of 4 joined by `-`. Parsing is case-insensitive, maps `O -> 0`, `I/L -> 1`, ignores spaces and dashes, and reports typos (`CHECKSUM_MISMATCH` / `NON_CANONICAL` / `BAD_CHAR` / `BAD_LENGTH`) before any decryption.
+  5. `IdentityService.exportRootBackup(mode)` takes `{ kind: 'passphrase', passphrase, params? }` or `{ kind: 'recoveryCode' }` and returns `{ file, recoveryCode? }` (formatted code returned once, never stored or logged). `importRootBackup(file, secret)` accepts a bare string (interpreted by the file's kdfId) or a tagged `BackupSecret`.
+- **Choices made where the request was open**:
+  - **CRC-10 variant**: CRC-10/ATM (poly `0x233`, init 0, no reflection, xorout 0; check `0x199`) because it is the catalogued "CRC-10" and detects every burst of length <= 10 bits (= any single symbol or adjacent pair).
+  - **Base32 pad bits**: the 2 trailing pad bits of the 26th char must be zero (`NON_CANONICAL` otherwise) so each code has exactly one text form.
+  - **Group separator**: `-` (spaces are accepted on input).
+  - **Debug UI untouched**: the existing passphrase export/import in `IdentityDebugScreen` keeps working; `src/state/useIdentityStore.ts` was minimally adapted to the new `exportRootBackup({ kind: 'passphrase', ... })` signature (no UI change). A bare-string import of a kdfId 2 file is parsed as a recovery code, so the existing import box also accepts a recovery code.
+  - **Existing test adjusted (not weakened)**: `crypto.test.ts` previously asserted that `kdfId = 2` is `UNSUPPORTED_KDF`. Since kdfId 2 is now defined, that assertion now uses `kdfId = 3`, and a new assertion checks that a kdfId-1 header relabelled as kdfId 2 is rejected (`BAD_PARAMS`).
+
+---
+
+## ADR-014: Signed Chat Log, Member Directory and Delta Sync (step 4)
+
+- **Date**: 2026-12-04
+- **Status**: Accepted
+- **Context**: Ed25519 verify costs 44 ms on a Galaxy A16 (Hermes release), so one verification per synced message (22 s / 500 messages) is unacceptable. Spec: `docs/LOG_AND_SYNC.md`.
+- **Decisions (choices made where the request left room; simplest option taken)**:
+  1. **Entry hash excludes the signature**: `entryHash = SHA-256(unsigned bytes)` exactly as requested; the chain links content, and the signature of the last entry of a run authenticates the whole run.
+  2. **A broken hash link inside a contiguous-seq run rejects the whole run**: runs are split only on `seq` gaps; if two consecutive-`seq` entries do not link, the entire run is rejected (`BROKEN_LINK`) without any signature verification. This makes "a tampered middle entry rejects the whole run" hold and costs zero Ed25519 operations for corrupted input. A peer that receives a corrupted batch simply re-requests it from someone else.
+  3. **Equivocation detected inside a run stores nothing from that run**: the first stored entry is kept, one `Conflict` (lowest diverging `seq`, first recorded wins) is written only after the run's signature is verified, and the rest of the run (which chains off the fork) is not stored. A forward-link mismatch (stored `seq + 1` does not chain to the run's last entry) is `BROKEN_LINK`.
+  4. **Revoked authors**: status `REVOKED` (checked before `NEEDS_CERT`). Already-stored entries stay; nothing new is accepted. No last-valid-seq cutoff in v1 (documented limitation, `THREAT_MODEL.md` 4.3).
+  5. **Directory: revocation deletes the cert** and later certs for that peer are rejected, so revocation-before-cert and cert-before-revocation converge to the same state (revocation present, no cert). Multiple revocations for one peer: highest `revSeq` kept.
+  6. **Directory: cert replacement** only on strictly greater `issuedAt` (checked on the decoded cert before the 45 ms signature check). Equal `issuedAt` with different bytes keeps the first cert (two different certs for one device in the same second can therefore diverge across peers; `IdentityService` never issues those). Sync requests a cert when we lack it **or** hold a different `certHash`, so newer certs propagate.
+  7. **Verified-cert cache** keyed by `certHash`; verification failures are cached (bounded, 1,024 entries) so a repeated forged cert costs one verification.
+  8. **Directory pagination and DIR framing**: WANT caps dir wants at 256 and rev wants at 64 so the answering DIR always fits one 64 KiB frame; DIR therefore needs no `more` flag.
+  9. **Session robustness model**: no retransmission and no timers. Duplicates are idempotent, late SUMMARY pages are ignored, out-of-phase DIR/ENTRIES are still validated and ingested. A lossy session may stall; convergence is guaranteed after a loss-free session (the simulation's final round runs over a loss-free loopback).
+  10. **Summary-level fork claims** emit a `CONFLICT` event and skip the stream but are not stored as conflicts (they are unauthenticated).
+  11. **`getRange` skips gaps** and returns up to `limit` stored entries with `seq >= fromSeq`; requests always use `fromSeq = head + 1`, so entries past a gap may be re-sent (deduplicated on ingest with no signature cost when fully stored).
+  12. **Timeline** is newest-first with keyset pagination on `(claimedAt, authorPeerId, seq)`; `beforeKey` is exclusive.
+  13. **`appendLocal`** lives on `LogWriter` (store + signer) with an async mutex per stream; `seq = maxSeq + 1`.
+  14. **Local rooms** are passed as `{ has(roomId): boolean }` (a `ReadonlySet<number>` works); building it from the keyring is the caller's job.
+  15. **Budget accounting** counts frames and bytes in both directions and entries sent plus received.
+  16. **Time**: `SyncSession` takes a `Clock` (`nowSec`) used only for cert expiry during directory ingestion.
