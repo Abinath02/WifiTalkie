@@ -10,6 +10,7 @@ export interface RandomSource {
 
 export const DOMAIN_LABELS = {
   CERT: 'WT1/cert',
+  JOINREQ: 'WT1/joinreq',
   REVOKE: 'WT1/revoke',
   KEYGRANT: 'WT1/keygrant',
   PKT: 'WT1/pkt',
