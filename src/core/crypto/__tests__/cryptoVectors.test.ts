@@ -1,7 +1,11 @@
 import cryptoVectors from '../../../../spec/vectors/crypto.json';
 import {
   createKeyGrant,
+  decodeJoinRequest,
+  decodeJoinRequestText,
   deviceIdentityFromSeeds,
+  encodeJoinRequest,
+  encodeJoinRequestText,
   issueCert,
   issueRevocation,
   openKeyGrant,
@@ -239,6 +243,32 @@ describe('spec/vectors/crypto.json (independent Node crypto cross-implementation
     if (imported.ok) {
       expect(bytesToHex(imported.rootPrivateKey)).toBe(bVec.rootPrivateKeyHex);
       expect(imported.params).toEqual(bVec.params);
+    }
+  });
+
+  it('reproduces and verifies the JoinRequest (binary and WTREQ1 text) byte-for-byte', () => {
+    const jrVec = cryptoVectors.joinRequest;
+    const encoded = encodeJoinRequest(member, jrVec.name);
+    expect(bytesToHex(encoded)).toBe(jrVec.wireHex);
+    expect(encodeJoinRequestText(encoded)).toBe(jrVec.text);
+
+    const decoded = decodeJoinRequest(hexToBytes(jrVec.wireHex));
+    expect(decoded.ok).toBe(true);
+    if (decoded.ok) {
+      expect(decoded.request.name).toBe(jrVec.name);
+      expect(bytesToHex(decoded.request.signingPub)).toBe(
+        cryptoVectors.identities.memberSigningPubHex
+      );
+      expect(bytesToHex(decoded.request.agreementPub)).toBe(
+        cryptoVectors.identities.memberAgreementPubHex
+      );
+      expect(bytesToHex(decoded.request.signature)).toBe(jrVec.signatureHex);
+    }
+
+    const decodedText = decodeJoinRequestText(jrVec.text);
+    expect(decodedText.ok).toBe(true);
+    if (decodedText.ok) {
+      expect(decodedText.request.name).toBe(jrVec.name);
     }
   });
 });

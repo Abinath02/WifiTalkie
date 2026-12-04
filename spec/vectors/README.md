@@ -23,6 +23,7 @@ All expected hex encodings and state/effect transitions were derived independent
   - `revocation`: Signed binary Revocation Record (Ed25519 with `"WT1/revoke"` domain prefix).
   - `keyGrant`: Signed and X25519/HKDF/AES-256-GCM wrapped `KeyGrant` with a fixed ephemeral X25519 private key.
   - `backup`: `WTB1` admin root-key backup using tiny scrypt parameters (`log2N = 10, r = 8, p = 1`) for fast cross-platform test verification.
+  - `joinRequest`: Proof-of-possession signed `JoinRequest` (Ed25519 with `"WT1/joinreq"` domain prefix) and its `WTREQ1:` base64url text form.
 
 ---
 

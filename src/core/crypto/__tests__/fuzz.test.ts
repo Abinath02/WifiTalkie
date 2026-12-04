@@ -1,11 +1,23 @@
 import {
   decodeCert,
+  decodeInvite,
+  decodeInviteText,
+  decodeJoinRequest,
+  decodeJoinRequestText,
   decodeRevocation,
+  decodeWelcome,
+  decodeWelcomeText,
   generateDeviceIdentity,
   generateTeamRoot,
   openKeyGrant,
 } from '../../identity';
-import { RoomKeyring, importBackup, openPacket, type RandomSource } from '../index';
+import {
+  RoomKeyring,
+  base64UrlEncode,
+  importBackup,
+  openPacket,
+  type RandomSource,
+} from '../index';
 
 function makeFuzzPrng(initialSeed: number): {
   nextU32: () => number;
@@ -119,6 +131,103 @@ describe('core/crypto & identity fuzzing (10,000 random inputs each, never throw
         buf[7] = 1;
       }
       const res = await importBackup(buf, passphrase);
+      expect(typeof res.ok).toBe('boolean');
+    }
+  });
+
+  it('decodeJoinRequest never throws on 10,000 random inputs', () => {
+    const { nextU32, randomBytes } = makeFuzzPrng(0x66666666);
+    for (let i = 0; i < ITERATIONS; i += 1) {
+      const len = i % 3 === 0 ? 130 + (nextU32() % 40) : nextU32() % 220;
+      const buf = randomBytes(len);
+      if (i % 4 === 0 && len >= 130) {
+        buf[0] = 1;
+        buf[65] = len - 130;
+      }
+      const res = decodeJoinRequest(buf);
+      expect(typeof res.ok).toBe('boolean');
+    }
+  });
+
+  it('decodeInvite never throws on 10,000 random inputs', () => {
+    const { nextU32, randomBytes } = makeFuzzPrng(0x77777777);
+    for (let i = 0; i < ITERATIONS; i += 1) {
+      const len = i % 3 === 0 ? 34 + (nextU32() % 40) : nextU32() % 120;
+      const buf = randomBytes(len);
+      if (i % 4 === 0 && len >= 34) {
+        buf[0] = 1;
+        buf[33] = len - 34;
+      }
+      const res = decodeInvite(buf);
+      expect(typeof res.ok).toBe('boolean');
+    }
+  });
+
+  it('decodeWelcome never throws on 10,000 random inputs', () => {
+    const { nextU32, randomBytes } = makeFuzzPrng(0x88888888);
+    for (let i = 0; i < ITERATIONS; i += 1) {
+      const len = nextU32() % 400;
+      const buf = randomBytes(len);
+      if (i % 3 === 0 && len >= 7) {
+        buf[0] = 0x57;
+        buf[1] = 0x54;
+        buf[2] = 0x57;
+        buf[3] = 0x31;
+      }
+      const res = decodeWelcome(buf);
+      expect(typeof res.ok).toBe('boolean');
+    }
+  });
+
+  function randomFuzzString(
+    i: number,
+    prefix: string,
+    nextU32: () => number,
+    randomBytes: (len: number) => Uint8Array
+  ): string {
+    const mode = i % 4;
+    if (mode === 0) {
+      return `${prefix}${base64UrlEncode(randomBytes(nextU32() % 200))}`;
+    }
+    if (mode === 1) {
+      const len = nextU32() % 180;
+      let s = prefix;
+      for (let j = 0; j < len; j += 1) {
+        s += String.fromCharCode(nextU32() % 128);
+      }
+      return s;
+    }
+    const len = nextU32() % 160;
+    let s = '';
+    for (let j = 0; j < len; j += 1) {
+      s += String.fromCharCode(nextU32() % 0x200);
+    }
+    return s;
+  }
+
+  it('decodeJoinRequestText never throws on 10,000 random inputs', () => {
+    const { nextU32, randomBytes } = makeFuzzPrng(0x99999999);
+    for (let i = 0; i < ITERATIONS; i += 1) {
+      const str = randomFuzzString(i, 'WTREQ1:', nextU32, randomBytes);
+      const res = decodeJoinRequestText(str);
+      expect(typeof res.ok).toBe('boolean');
+    }
+  });
+
+  it('decodeInviteText never throws on 10,000 random inputs', () => {
+    const { nextU32, randomBytes } = makeFuzzPrng(0xaaaaaaaa);
+    for (let i = 0; i < ITERATIONS; i += 1) {
+      const str = randomFuzzString(i, 'WTINV1:', nextU32, randomBytes);
+      const res = decodeInviteText(str);
+      expect(typeof res.ok).toBe('boolean');
+    }
+  });
+
+  it('decodeWelcomeText never throws on 10,000 random inputs', () => {
+    const { nextU32, randomBytes } = makeFuzzPrng(0xbbbbbbbb);
+    for (let i = 0; i < ITERATIONS; i += 1) {
+      const str = randomFuzzString(i, 'WTWEL1:', nextU32, randomBytes);
+      const res = decodeWelcomeText(str);
       expect(typeof res.ok).toBe('boolean');
     }
   });

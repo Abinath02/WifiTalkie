@@ -261,6 +261,22 @@ const backupSealed = aes256GcmSeal(backupEncKey, backupNonce, rootSeed, backupHe
 const backupWire = Buffer.concat([backupHeader, backupSealed.combined]);
 
 // ---------------------------------------------------------------------------
+// 7. JoinRequest (proof of possession signed by member's Ed25519 key)
+// ---------------------------------------------------------------------------
+const joinReqName = 'Alpha-1';
+const joinReqNameBytes = Buffer.from(joinReqName, 'utf8');
+const joinReqPrefix = Buffer.concat([
+  Buffer.from([1]), // version
+  memberSign.rawPub,
+  memberAgree.rawPub,
+  Buffer.from([joinReqNameBytes.length]),
+  joinReqNameBytes,
+]);
+const joinReqSig = ed25519SignDomain(memberSign.privKey, 'WT1/joinreq', joinReqPrefix);
+const joinReqWire = Buffer.concat([joinReqPrefix, joinReqSig]);
+const joinReqText = `WTREQ1:${joinReqWire.toString('base64url')}`;
+
+// ---------------------------------------------------------------------------
 // Emit spec/vectors/crypto.json
 // ---------------------------------------------------------------------------
 const output = {
@@ -353,6 +369,12 @@ const output = {
     encKeyHex: backupEncKey.toString('hex'),
     headerHex: backupHeader.toString('hex'),
     wireHex: backupWire.toString('hex'),
+  },
+  joinRequest: {
+    name: joinReqName,
+    signatureHex: joinReqSig.toString('hex'),
+    wireHex: joinReqWire.toString('hex'),
+    text: joinReqText,
   },
 };
 

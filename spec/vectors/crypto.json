@@ -87,5 +87,11 @@
     "encKeyHex": "1719eca459259072c1b5e8c28b2b3b8d683931bb7e4dca3a89ec68368b136355",
     "headerHex": "57544231010a0801a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babb",
     "wireHex": "57544231010a0801a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babb82822c89ed05b817da4335812ecaefcf7549e33051404a094756058b625ff08f278bf0f34e782ffed400b1f3bd2fcc83"
+  },
+  "joinRequest": {
+    "name": "Alpha-1",
+    "signatureHex": "cc96d2b4ad3fe5b36d1fa49efb6ba7455accb7d2f1fc6be48f7a29b5233974cfdc54edbd0b36e660a8d288fa84d511e83a17cf22a4af59cf2271800932f9910d",
+    "wireHex": "0129acbae141bccaf0b22e1a94d34d0bc7361e526d0bfe12c89794bc9322966dd779a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51a07416c7068612d31cc96d2b4ad3fe5b36d1fa49efb6ba7455accb7d2f1fc6be48f7a29b5233974cfdc54edbd0b36e660a8d288fa84d511e83a17cf22a4af59cf2271800932f9910d",
+    "text": "WTREQ1:ASmsuuFBvMrwsi4alNNNC8c2HlJtC_4SyJeUvJMilm3XeaYx7t4b-cmPEgMs3q3Q56B5OY_HhriMyEbsia-FpRoHQWxwaGEtMcyW0rStP-WzbR-knvtrp0VazLfS8fxr5I96KbUjOXTP3FTtvQs25mCo0oj6hNUR6DoXzyKkr1nPInGACTL5kQ0"
   }
 }
