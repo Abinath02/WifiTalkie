@@ -23,6 +23,7 @@ All expected hex encodings and state/effect transitions were derived independent
   - `revocation`: Signed binary Revocation Record (Ed25519 with `"WT1/revoke"` domain prefix).
   - `keyGrant`: Signed and X25519/HKDF/AES-256-GCM wrapped `KeyGrant` with a fixed ephemeral X25519 private key.
   - `backup`: `WTB1` admin root-key backup using tiny scrypt parameters (`log2N = 10, r = 8, p = 1`) for fast cross-platform test verification.
+  - `backupRecoveryCode`: `WTB1` kdfId 2 backup under a fixed 16-byte recovery code: CRC-10/ATM check value, the 28-char Crockford text form, a one-symbol typo that must fail with `CHECKSUM_MISMATCH`, HKDF info/key, header, and full wire bytes. The script re-implements base32 (BigInt) and CRC-10 (bitwise long division) independently of `src/core`.
   - `joinRequest`: Proof-of-possession signed `JoinRequest` (Ed25519 with `"WT1/joinreq"` domain prefix) and its `WTREQ1:` base64url text form.
 
 ---

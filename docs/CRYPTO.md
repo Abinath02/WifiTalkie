@@ -23,15 +23,16 @@ All multi-byte integers are **big-endian**. All structures use exact binary layo
 
 Every Ed25519 signature and HKDF expansion uses a unique ASCII domain prefix:
 
-| Label            | Used For                                                        |
-| ---------------- | --------------------------------------------------------------- |
-| `"WT1/cert"`     | Ed25519 signature prefix for Member Certificates                |
-| `"WT1/joinreq"`  | Ed25519 signature prefix for JoinRequests (proof of possession) |
-| `"WT1/revoke"`   | Ed25519 signature prefix for Revocation Records                 |
-| `"WT1/keygrant"` | Ed25519 signature prefix for KeyGrants                          |
-| `"WT1/keywrap"`  | HKDF `info` for X25519 KeyGrant wrapping key + nonce            |
-| `"WT1/pkt"`      | HKDF `info` prefix for per-tuple VOICE/FLOOR AEAD subkey        |
-| `"WT1/backup"`   | HKDF `info` for deriving the AES-256-GCM key from scrypt output |
+| Label                    | Used For                                                        |
+| ------------------------ | --------------------------------------------------------------- |
+| `"WT1/cert"`             | Ed25519 signature prefix for Member Certificates                |
+| `"WT1/joinreq"`          | Ed25519 signature prefix for JoinRequests (proof of possession) |
+| `"WT1/revoke"`           | Ed25519 signature prefix for Revocation Records                 |
+| `"WT1/keygrant"`         | Ed25519 signature prefix for KeyGrants                          |
+| `"WT1/keywrap"`          | HKDF `info` for X25519 KeyGrant wrapping key + nonce            |
+| `"WT1/pkt"`              | HKDF `info` prefix for per-tuple VOICE/FLOOR AEAD subkey        |
+| `"WT1/backup"`           | HKDF `info` for deriving the AES-256-GCM key from scrypt output |
+| `"WT1/backup" \|\| 0x02` | HKDF `info` (11 bytes) for the WTB1 kdfId 2 recovery-code key   |
 
 ### Pure Core Requirements
 
@@ -207,7 +208,14 @@ Defined on protocol version `1` using `header.flags`:
 
 ## 8. Admin Root-Key Backup (Binary Layout)
 
-Encrypts the admin's 32-byte Ed25519 root private key seed with a user passphrase.
+Encrypts the admin's 32-byte Ed25519 root private key seed. Two key-derivation modes share the same 36-byte header and AEAD framing:
+
+- `kdfId = 1`: user passphrase + scrypt (section 8.1, unchanged).
+- `kdfId = 2`: machine-generated 128-bit **recovery code** + HKDF, no work factor (section 8.2).
+
+`importBackup` dispatches on `kdfId`; any other value is `UNSUPPORTED_KDF`.
+
+### 8.1 kdfId 1: scrypt passphrase
 
 |       Offset | Size (bytes) | Field        | Type           | Description                                                         |
 | -----------: | -----------: | ------------ | -------------- | ------------------------------------------------------------------- |
@@ -230,6 +238,39 @@ Encrypts the admin's 32-byte Ed25519 root private key seed with a user passphras
   4. `encKey = HKDF-SHA256(ikm = scryptOut, salt = salt, info = "WT1/backup", length = 32)`.
   5. Encrypt/decrypt with `AES-256-GCM(key = encKey, nonce = nonce, aad = header[0..35])`.
 - **Mobile performance note**: Pure-JS `scrypt` at `log2N = 15, r = 8, p = 1` is CPU-intensive on phones. Backup export/import is exposed as an **async** operation (`scryptAsync`) and must always run off the interactive UI path (and will be benchmarked on real Android hardware in a later milestone; native KDF offload is straightforward because parameters are stored in the file header).
+- **Measured (Galaxy A16, Hermes release)**: `log2N = 15` takes **24 s**, `log2N = 14` takes **11 s**. This is too slow for a normal flow, and `log2N = 14` is weak for a human-chosen passphrase. kdfId 1 stays valid (import and export), but the recommended mode is kdfId 2 (ADR-013).
+
+### 8.2 kdfId 2: recovery code
+
+|       Offset | Size (bytes) | Field        | Type           | Description                                                |
+| -----------: | -----------: | ------------ | -------------- | ---------------------------------------------------------- |
+|          `0` |          `4` | `magic`      | `bytes[4]`     | ASCII `"WTB1"` (`57 54 42 31`)                             |
+|          `4` |          `1` | `kdfId`      | `u8`           | `2` = recovery code                                        |
+|          `5` |          `3` | `reserved`   | `bytes[3]`     | Must be `00 00 00` (else `BAD_PARAMS`)                     |
+|          `8` |         `16` | `salt`       | `bytes[16]`    | Random 16-byte HKDF salt                                   |
+|         `24` |         `12` | `nonce`      | `bytes[12]`    | Random 12-byte AES-256-GCM nonce                           |
+|         `36` |      `ctLen` | `ciphertext` | `bytes[ctLen]` | Encrypted root private key (`ctLen = 32` for Ed25519 seed) |
+| `36 + ctLen` |         `16` | `tag`        | `bytes[16]`    | AES-256-GCM authentication tag                             |
+
+- **Header (`AAD`)**: Bytes `0..35` (`4 + 1 + 3 + 16 + 12 = 36` bytes), identical size and position to kdfId 1.
+- **Total size for 32-byte root private key**: `36 + 32 + 16 = 84` bytes.
+- **Secret**: `recoveryCode` = 16 bytes from the injected `RandomSource`. Export draws, in order: `recoveryCode (16)`, `salt (16)`, `nonce (12)`.
+- **Key**: `encKey = HKDF-SHA256(ikm = recoveryCode (16), salt = salt (16), info = "WT1/backup" || 0x02 (11 bytes), length = 32)`.
+- **AEAD**: `AES-256-GCM(key = encKey, nonce = nonce, aad = header[0..35])`.
+- **Why no work factor**: A KDF work factor (scrypt/Argon2) only helps when the secret has low entropy, by multiplying the cost of each guess. The recovery code is 128 uniformly random bits generated by the device, so an offline attacker holding the file must search 2^128 codes (2^127 on average); each guess costs at least one HKDF + one AES-GCM tag check, and even at 2^40 guesses per second that is ~10^19 years. Adding scrypt would cost 11–24 s per legitimate use on a Galaxy A16 and add nothing meaningful to a 128-bit search. HKDF is still used (rather than the raw code as the key) for domain separation (`info` binds `kdfId = 2`) and to bind the key to the per-file salt.
+
+#### Recovery code text form
+
+| Chars | Content                                                                                       |
+| ----: | --------------------------------------------------------------------------------------------- |
+|  `26` | Crockford base32 of the 16 bytes, MSB-first; `128` data bits + `2` zero pad bits = `130` bits |
+|   `2` | Check: CRC-10/ATM over the 16 bytes (10 bits, MSB-first, `crc >> 5` then `crc & 31`)          |
+
+- Alphabet: `0123456789ABCDEFGHJKMNPQRSTVWXYZ` (no `I`, `L`, `O`, `U`). Total `28` characters, displayed as **7 groups of 4** separated by `-`, e.g. `R30W-5GY4-RQ3C-FJ69-SB5W-SKEE-SWS2`.
+- CRC-10/ATM: polynomial `0x233` (`x^10 + x^9 + x^5 + x^4 + x + 1`), init `0`, no reflection, xorout `0`; check value for ASCII `"123456789"` is `0x199`.
+- **Parsing (`parseRecoveryCode`, returns a Result, never throws)**: trim surrounding whitespace; ignore spaces and `-`; ASCII case-insensitive; map `O -> 0` and `I`/`L -> 1`; any other character (including `U` and non-ASCII) -> `BAD_CHAR`; symbol count `!= 28` -> `BAD_LENGTH`; non-zero pad bits -> `NON_CANONICAL`; CRC mismatch -> `CHECKSUM_MISMATCH`. This runs **before** any key derivation or decryption, so typos are reported as typos, not as a wrong code.
+- **Error detection**: one symbol is 5 contiguous bits and two adjacent symbols are 10 contiguous bits; a degree-10 CRC detects every burst of length `<= 10`, so every single-symbol substitution and every adjacent transposition in the data part is detected (tested exhaustively for one code). Errors in the check characters themselves always mismatch.
+- **Secret-type dispatch**: `importBackup(file, secret)` accepts a bare string (passphrase for kdfId 1, recovery-code text for kdfId 2) or a tagged `BackupSecret` (`{ kind: 'passphrase' }` / `{ kind: 'recoveryCode', code: string | 16 bytes }`); a tagged secret of the wrong kind is `WRONG_SECRET_KIND`.
 
 ---
 

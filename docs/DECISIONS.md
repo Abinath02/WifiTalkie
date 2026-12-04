@@ -130,3 +130,26 @@ Running record of significant architectural, tooling, and platform decisions.
   5. **Fingerprint and text copy/paste formatting**: Team fingerprints render the first 12 bytes of `teamId` as 6 uppercase 4-hex-character groups separated by spaces (`XXXX XXXX XXXX XXXX XXXX XXXX`) for clear out-of-band voice comparison. Text decoders (`WTREQ1:`, `WTINV1:`, `WTWEL1:`) trim leading/trailing ASCII whitespace before validating the exact prefix and unpadded base64url payload so accidental clipboard newlines do not fail manual onboarding.
   6. **Atomic welcome acceptance and strict corruption handling**: `acceptWelcome` validates the cert against the pinned `rootPub`, checks key ownership against the local device keys, and opens every KeyGrant before persisting anything. Any corrupted or undecryptable SecureStore entry is treated as absent with a typed `STORAGE_CORRUPTED` error rather than crashing or partially loading state.
   7. **Dev debug screen vs. release self-test access & Metro JSON resolution**: The manual onboarding debug console (`IdentityDebugScreen`) is rendered strictly when `__DEV__` is true. In release builds (`!__DEV__`), `SettingsScreen` exposes only the read-only `SelfTestPanel` benchmark modal so release-mode Hermes timings can be measured without exposing debug key-management controls. Metro resolves `spec/vectors/{crypto,packets,floor}.json` via standard relative ES JSON imports (`../../spec/vectors/*.json`) with no custom Metro config required because `spec/` lives inside the project root watched by Metro.
+
+---
+
+## ADR-013: Backup Recovery Code (WTB1 kdfId 2) Instead of Slow scrypt
+
+- **Date**: 2026-12-04
+- **Status**: Accepted
+- **Measurements (Galaxy A16, Hermes release build, pure-JS `@noble/hashes` scrypt, `r = 8, p = 1`)**:
+  - `log2N = 15`: **24 s** per export or import.
+  - `log2N = 14`: **11 s** per export or import.
+- **Problem**: 24 s is too slow for a normal admin flow, and dropping to `log2N = 14` (still 11 s) makes a human passphrase meaningfully weaker against offline brute force.
+- **Decision**:
+  1. Add `kdfId = 2` ("recovery code") to the WTB1 format in `src/core/crypto/backup.ts`. `kdfId = 1` (scrypt passphrase) stays valid and byte-for-byte unchanged for both export and import.
+  2. `recoveryCode` = 16 bytes from `RandomSource` (128 bits). `encKey = HKDF-SHA256(ikm = recoveryCode, salt = file salt (16), info = "WT1/backup" || 0x02, length = 32)`. No work factor: with 128 bits of entropy an offline search is infeasible regardless of KDF cost (reasoning in `CRYPTO.md` section 8.2).
+  3. Same 36-byte header as kdfId 1: `"WTB1" | kdfId 2 | 3 reserved zero bytes | salt 16 | nonce 12`, header is the AES-GCM AAD; non-zero reserved bytes are `BAD_PARAMS`.
+  4. Text form: 26 Crockford base32 chars + 2 CRC-10/ATM check chars = 28 chars, 7 groups of 4 joined by `-`. Parsing is case-insensitive, maps `O -> 0`, `I/L -> 1`, ignores spaces and dashes, and reports typos (`CHECKSUM_MISMATCH` / `NON_CANONICAL` / `BAD_CHAR` / `BAD_LENGTH`) before any decryption.
+  5. `IdentityService.exportRootBackup(mode)` takes `{ kind: 'passphrase', passphrase, params? }` or `{ kind: 'recoveryCode' }` and returns `{ file, recoveryCode? }` (formatted code returned once, never stored or logged). `importRootBackup(file, secret)` accepts a bare string (interpreted by the file's kdfId) or a tagged `BackupSecret`.
+- **Choices made where the request was open**:
+  - **CRC-10 variant**: CRC-10/ATM (poly `0x233`, init 0, no reflection, xorout 0; check `0x199`) because it is the catalogued "CRC-10" and detects every burst of length <= 10 bits (= any single symbol or adjacent pair).
+  - **Base32 pad bits**: the 2 trailing pad bits of the 26th char must be zero (`NON_CANONICAL` otherwise) so each code has exactly one text form.
+  - **Group separator**: `-` (spaces are accepted on input).
+  - **Debug UI untouched**: the existing passphrase export/import in `IdentityDebugScreen` keeps working; `src/state/useIdentityStore.ts` was minimally adapted to the new `exportRootBackup({ kind: 'passphrase', ... })` signature (no UI change). A bare-string import of a kdfId 2 file is parsed as a recovery code, so the existing import box also accepts a recovery code.
+  - **Existing test adjusted (not weakened)**: `crypto.test.ts` previously asserted that `kdfId = 2` is `UNSUPPORTED_KDF`. Since kdfId 2 is now defined, that assertion now uses `kdfId = 3`, and a new assertion checks that a kdfId-1 header relabelled as kdfId 2 is rejected (`BAD_PARAMS`).

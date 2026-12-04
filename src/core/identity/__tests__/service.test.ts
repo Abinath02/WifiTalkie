@@ -180,10 +180,10 @@ describe('core/identity/service (IdentityService end-to-end, negative, and hygie
     }
 
     // 8. Admin backup export/import roundtrip (tiny params for unit test speed)
-    const exported = await admin.exportRootBackup('field-admin-passphrase-99', {
-      log2N: 10,
-      r: 8,
-      p: 1,
+    const exported = await admin.exportRootBackup({
+      kind: 'passphrase',
+      passphrase: 'field-admin-passphrase-99',
+      params: { log2N: 10, r: 8, p: 1 },
     });
     expect(exported.ok).toBe(true);
     if (exported.ok) {
@@ -192,7 +192,10 @@ describe('core/identity/service (IdentityService end-to-end, negative, and hygie
       const stateWithoutRoot = await admin.getPublicState();
       expect(stateWithoutRoot.ok && stateWithoutRoot.value.status).toBe('member');
 
-      const restored = await admin.importRootBackup(exported.value, 'field-admin-passphrase-99');
+      const restored = await admin.importRootBackup(
+        exported.value.file,
+        'field-admin-passphrase-99'
+      );
       expect(restored.ok).toBe(true);
       const stateRestored = await admin.getPublicState();
       expect(stateRestored.ok && stateRestored.value.status).toBe('admin');
@@ -324,7 +327,10 @@ describe('core/identity/service (IdentityService end-to-end, negative, and hygie
     if (!nonAdminRotate.ok) {
       expect(nonAdminRotate.error.code).toBe('NOT_ADMIN');
     }
-    const nonAdminExport = await member.exportRootBackup('some-long-passphrase-123');
+    const nonAdminExport = await member.exportRootBackup({
+      kind: 'passphrase',
+      passphrase: 'some-long-passphrase-123',
+    });
     expect(nonAdminExport.ok).toBe(false);
     if (!nonAdminExport.ok) {
       expect(nonAdminExport.error.code).toBe('NOT_ADMIN');
@@ -594,10 +600,27 @@ describe('core/identity/service (IdentityService end-to-end, negative, and hygie
       }
       const roomKeyEp2 = await admin.getRoomKey(DEFAULT_ROOM_ID, 2);
 
-      const backup = await admin.exportRootBackup(passphrase, { log2N: 10, r: 8, p: 1 });
+      const backup = await admin.exportRootBackup({
+        kind: 'passphrase',
+        passphrase,
+        params: { log2N: 10, r: 8, p: 1 },
+      });
       expect(backup.ok).toBe(true);
       if (backup.ok) {
-        expect((await admin.importRootBackup(backup.value, passphrase)).ok).toBe(true);
+        expect((await admin.importRootBackup(backup.value.file, passphrase)).ok).toBe(true);
+      }
+      const rcBackup = await admin.exportRootBackup({ kind: 'recoveryCode' });
+      expect(rcBackup.ok && rcBackup.value.recoveryCode !== undefined).toBe(true);
+      const recoveryCodeText = rcBackup.ok ? (rcBackup.value.recoveryCode ?? '') : '';
+      if (rcBackup.ok) {
+        expect(
+          (
+            await admin.importRootBackup(rcBackup.value.file, {
+              kind: 'recoveryCode',
+              code: recoveryCodeText,
+            })
+          ).ok
+        ).toBe(true);
       }
 
       // Collect all secret byte blobs BEFORE wiping
@@ -631,6 +654,9 @@ describe('core/identity/service (IdentityService end-to-end, negative, and hygie
       const allLogsLower = loggedStrings.join('\n').toLowerCase();
       const allLogsRaw = loggedStrings.join('\n');
       expect(allLogsRaw).not.toContain(passphrase);
+      expect(recoveryCodeText.length).toBe(34);
+      expect(allLogsRaw.toUpperCase()).not.toContain(recoveryCodeText);
+      expect(allLogsRaw.toUpperCase()).not.toContain(recoveryCodeText.replace(/-/g, ''));
 
       for (const secret of secrets) {
         expect(allLogsLower).not.toContain(bytesToHex(secret).toLowerCase());

@@ -261,6 +261,75 @@ const backupSealed = aes256GcmSeal(backupEncKey, backupNonce, rootSeed, backupHe
 const backupWire = Buffer.concat([backupHeader, backupSealed.combined]);
 
 // ---------------------------------------------------------------------------
+// 6b. Admin Root-Key Backup, kdfId 2 (recovery code)
+//     Independent re-implementation: Crockford base32 via BigInt and CRC-10/ATM via
+//     polynomial long division over a bit array (no shared code with src/core).
+// ---------------------------------------------------------------------------
+const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+
+function crc10AtmLongDivision(buf) {
+  const bits = [];
+  for (const byte of buf) {
+    for (let i = 7; i >= 0; i -= 1) {
+      bits.push((byte >> i) & 1);
+    }
+  }
+  for (let i = 0; i < 10; i += 1) {
+    bits.push(0);
+  }
+  // x^10 + x^9 + x^5 + x^4 + x + 1 (CRC-10/ATM, 0x233 with implicit x^10)
+  const poly = [1, 1, 0, 0, 0, 1, 1, 0, 0, 1, 1];
+  for (let i = 0; i + poly.length <= bits.length; i += 1) {
+    if (bits[i] === 1) {
+      for (let j = 0; j < poly.length; j += 1) {
+        bits[i + j] ^= poly[j];
+      }
+    }
+  }
+  let rem = 0;
+  for (let i = bits.length - 10; i < bits.length; i += 1) {
+    rem = (rem << 1) | bits[i];
+  }
+  return rem;
+}
+
+function recoveryCodeText(buf16) {
+  const n = BigInt(`0x${buf16.toString('hex')}`) << 2n; // 128 bits + 2 zero pad bits = 130 bits
+  let chars = '';
+  for (let i = 25; i >= 0; i -= 1) {
+    chars += CROCKFORD[Number((n >> BigInt(5 * i)) & 31n)];
+  }
+  const crc = crc10AtmLongDivision(buf16);
+  chars += CROCKFORD[(crc >> 5) & 31] + CROCKFORD[crc & 31];
+  return chars.match(/.{4}/g).join('-');
+}
+
+const crc10Check = crc10AtmLongDivision(Buffer.from('123456789', 'ascii'));
+if (crc10Check !== 0x199) {
+  throw new Error(`CRC-10/ATM self-check failed: ${crc10Check.toString(16)}`);
+}
+
+const rcCode = Buffer.from('c0c1c2c3c4c5c6c7c8c9cacbcccdcecf', 'hex');
+const rcSalt = Buffer.from('d0d1d2d3d4d5d6d7d8d9dadbdcdddedf', 'hex');
+const rcNonce = Buffer.from('e0e1e2e3e4e5e6e7e8e9eaeb', 'hex');
+const rcText = recoveryCodeText(rcCode);
+const rcCrc = crc10AtmLongDivision(rcCode);
+const rcInfo = Buffer.concat([Buffer.from('WT1/backup', 'ascii'), Buffer.from([2])]);
+const rcEncKey = Buffer.from(crypto.hkdfSync('sha256', rcCode, rcSalt, rcInfo, 32));
+const rcHeader = Buffer.concat([
+  Buffer.from('WTB1', 'ascii'),
+  Buffer.from([2, 0, 0, 0]),
+  rcSalt,
+  rcNonce,
+]);
+const rcSealed = aes256GcmSeal(rcEncKey, rcNonce, rootSeed, rcHeader);
+const rcWire = Buffer.concat([rcHeader, rcSealed.combined]);
+// Single-character typo: replace the 6th symbol (index 6 in the dashed text) with the next symbol.
+const rcTypoChars = rcText.split('');
+rcTypoChars[6] = CROCKFORD[(CROCKFORD.indexOf(rcTypoChars[6]) + 1) % 32];
+const rcTypoText = rcTypoChars.join('');
+
+// ---------------------------------------------------------------------------
 // 7. JoinRequest (proof of possession signed by member's Ed25519 key)
 // ---------------------------------------------------------------------------
 const joinReqName = 'Alpha-1';
@@ -369,6 +438,20 @@ const output = {
     encKeyHex: backupEncKey.toString('hex'),
     headerHex: backupHeader.toString('hex'),
     wireHex: backupWire.toString('hex'),
+  },
+  backupRecoveryCode: {
+    rootPrivateKeyHex: rootSeed.toString('hex'),
+    crc10AtmCheck123456789: crc10Check,
+    recoveryCodeHex: rcCode.toString('hex'),
+    crc10: rcCrc,
+    recoveryCodeText: rcText,
+    typoText: rcTypoText,
+    saltHex: rcSalt.toString('hex'),
+    nonceHex: rcNonce.toString('hex'),
+    hkdfInfoHex: rcInfo.toString('hex'),
+    encKeyHex: rcEncKey.toString('hex'),
+    headerHex: rcHeader.toString('hex'),
+    wireHex: rcWire.toString('hex'),
   },
   joinRequest: {
     name: joinReqName,

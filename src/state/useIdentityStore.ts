@@ -161,13 +161,13 @@ export const useIdentityStore = create<IdentityStoreState>((set) => ({
 
   exportRootBackupText: async (passphrase) => {
     set({ loading: true, error: null });
-    const res = await identityService.exportRootBackup(passphrase);
+    const res = await identityService.exportRootBackup({ kind: 'passphrase', passphrase });
     set({ loading: false, error: res.ok ? null : res.error });
     if (!res.ok) {
       return res;
     }
     // Encrypted backup blob is returned to caller only (not persisted in Zustand state).
-    return { ok: true, value: `${BACKUP_TEXT_PREFIX}${base64UrlEncode(res.value)}` };
+    return { ok: true, value: `${BACKUP_TEXT_PREFIX}${base64UrlEncode(res.value.file)}` };
   },
 
   importRootBackupText: async (text, passphrase) => {

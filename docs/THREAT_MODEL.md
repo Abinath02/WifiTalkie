@@ -28,8 +28,10 @@ This document defines the security boundaries, assets, guarantees, and explicit 
 - **Revoked members (after room key rotation)**:
   - Signed revocation records (`WT1/revoke`) cause peers to reject a revoked member's certificate on future handshakes/sync.
   - Rotating the room key to a new `keyEpoch` and omitting KeyGrants for revoked members cuts off their ability to decrypt or authenticate traffic under the new epoch (and once the previous epoch is evicted, completely excludes them).
-- **Offline admin backup exposure (given a strong passphrase)**:
-  - Admin root-key backups (`WTB1`) are encrypted with AES-256-GCM using a key derived via `scrypt` (`log2N = 15, r = 8, p = 1`) + HKDF (`WT1/backup`), with all KDF parameters and header fields authenticated as AAD.
+- **Offline admin backup exposure (given a strong passphrase or a recovery code)**:
+  - Admin root-key backups (`WTB1`) are encrypted with AES-256-GCM, with all header fields authenticated as AAD, using either:
+    - `kdfId = 1`: a key derived via `scrypt` (`log2N = 15, r = 8, p = 1`) + HKDF (`WT1/backup`) from a user passphrase, or
+    - `kdfId = 2` (recommended, ADR-013): a key derived via HKDF (`WT1/backup || 0x02`) from a device-generated 128-bit recovery code. Offline brute force of a stolen file requires ~2^127 guesses.
 
 ---
 
@@ -44,7 +46,8 @@ This document defines the security boundaries, assets, guarantees, and explicit 
   - Because `ReplayWindow` state is tracked per `(senderShortId, sessionId, type)` in volatile memory without persistent cross-restart session tracking, an attacker who recorded an entire past session's packets could replay them if the same `(roomId, keyEpoch)` is still active and the receiver has forgotten that `sessionId`. Rotating `keyEpoch` invalidates old recordings.
 - **Stolen admin root key or weak backup passphrase**:
   - Compromise of the team root private key allows issuing arbitrary certificates, revocations, and KeyGrants.
-  - A weak or guessable backup passphrase (even meeting the 10-character minimum) can be brute-forced offline if the backup file is stolen.
+  - A weak or guessable backup passphrase (even meeting the 10-character minimum) can be brute-forced offline if a `kdfId = 1` backup file is stolen.
+  - Anyone who obtains both a `kdfId = 2` backup file and its written-down recovery code can restore the team root key. The recovery code must be stored like the key itself (offline, separate from the file).
 - **Compromised endpoint device**:
   - Malware or physical root access on a member's phone can extract keys, audio, or messages directly from memory/storage.
 - **RF jamming, Wi-Fi deauthentication, or UDP flooding (Denial of Service)**:

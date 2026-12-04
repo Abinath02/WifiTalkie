@@ -88,6 +88,20 @@
     "headerHex": "57544231010a0801a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babb",
     "wireHex": "57544231010a0801a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babb82822c89ed05b817da4335812ecaefcf7549e33051404a094756058b625ff08f278bf0f34e782ffed400b1f3bd2fcc83"
   },
+  "backupRecoveryCode": {
+    "rootPrivateKeyHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "crc10AtmCheck123456789": 409,
+    "recoveryCodeHex": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+    "crc10": 802,
+    "recoveryCodeText": "R30W-5GY4-RQ3C-FJ69-SB5W-SKEE-SWS2",
+    "typoText": "R30W-5HY4-RQ3C-FJ69-SB5W-SKEE-SWS2",
+    "saltHex": "d0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
+    "nonceHex": "e0e1e2e3e4e5e6e7e8e9eaeb",
+    "hkdfInfoHex": "5754312f6261636b757002",
+    "encKeyHex": "d383da71e92ce62f0bb36ac1c8b2028443cb58c6fc1c6d99df69d2c525ae3c95",
+    "headerHex": "5754423102000000d0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaeb",
+    "wireHex": "5754423102000000d0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaeb8082ea6aaf5aabf9d3f13549f4515adddbfa07b7ee76475d0ebf37587fde1f02163b21f18d571fb5a9856ab4eae8f748"
+  },
   "joinRequest": {
     "name": "Alpha-1",
     "signatureHex": "cc96d2b4ad3fe5b36d1fa49efb6ba7455accb7d2f1fc6be48f7a29b5233974cfdc54edbd0b36e660a8d288fa84d511e83a17cf22a4af59cf2271800932f9910d",
