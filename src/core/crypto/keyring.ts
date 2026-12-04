@@ -150,4 +150,8 @@ export class RoomKeyring {
       ? [existing.current.keyEpoch, existing.previous.keyEpoch]
       : [existing.current.keyEpoch];
   }
+
+  public listRoomIds(): number[] {
+    return Array.from(this.rooms.keys()).sort((a, b) => a - b);
+  }
 }
