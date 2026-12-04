@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 
-import { base64UrlDecode, base64UrlEncode } from '../core/crypto';
+import { base64UrlDecode, base64UrlEncode, type BackupSecret } from '../core/crypto';
 import type {
   IdentityError,
   IdentityResult,
@@ -8,9 +8,15 @@ import type {
   ParsedInvitePreview,
   PublicIdentityState,
 } from '../core/identity';
+import { chatService } from '../services/chat';
 import { identityService } from '../services/identity';
 
 const BACKUP_TEXT_PREFIX = 'WTB1:';
+
+export interface ExportedRecoveryBackupText {
+  backupText: string;
+  recoveryCode: string;
+}
 
 interface IdentityStoreState {
   publicState: PublicIdentityState | null;
@@ -29,8 +35,9 @@ interface IdentityStoreState {
   createJoinRequest: (name: string) => Promise<boolean>;
   issueWelcome: (joinRequestText: string, role: MemberRoleValue) => Promise<boolean>;
   acceptWelcome: (text: string) => Promise<boolean>;
+  exportRootBackupRecoveryCode: () => Promise<IdentityResult<ExportedRecoveryBackupText>>;
   exportRootBackupText: (passphrase: string) => Promise<IdentityResult<string>>;
-  importRootBackupText: (text: string, passphrase: string) => Promise<boolean>;
+  importRootBackupText: (text: string, secret: string | BackupSecret) => Promise<boolean>;
   wipe: () => Promise<void>;
 }
 
@@ -72,6 +79,7 @@ export const useIdentityStore = create<IdentityStoreState>((set) => ({
       set({ loading: false, error: res.error });
       return false;
     }
+    await chatService.markIdentityBornWithDb();
     const stateRes = await identityService.getPublicState();
     set({
       loading: false,
@@ -149,6 +157,7 @@ export const useIdentityStore = create<IdentityStoreState>((set) => ({
       set({ loading: false, error: res.error });
       return false;
     }
+    await chatService.markIdentityBornWithDb();
     const inviteRes = await identityService.getCurrentInvite();
     set({
       loading: false,
@@ -157,6 +166,23 @@ export const useIdentityStore = create<IdentityStoreState>((set) => ({
       error: null,
     });
     return true;
+  },
+
+  exportRootBackupRecoveryCode: async () => {
+    set({ loading: true, error: null });
+    const res = await identityService.exportRootBackup({ kind: 'recoveryCode' });
+    set({ loading: false, error: res.ok ? null : res.error });
+    if (!res.ok) {
+      return res;
+    }
+    // Backup blob and one-time recovery code are returned to caller only (never persisted in Zustand).
+    return {
+      ok: true,
+      value: {
+        backupText: `${BACKUP_TEXT_PREFIX}${base64UrlEncode(res.value.file)}`,
+        recoveryCode: res.value.recoveryCode ?? '',
+      },
+    };
   },
 
   exportRootBackupText: async (passphrase) => {
@@ -170,7 +196,7 @@ export const useIdentityStore = create<IdentityStoreState>((set) => ({
     return { ok: true, value: `${BACKUP_TEXT_PREFIX}${base64UrlEncode(res.value.file)}` };
   },
 
-  importRootBackupText: async (text, passphrase) => {
+  importRootBackupText: async (text, secret) => {
     const trimmed = text.trim();
     const rawEncoded = trimmed.startsWith(BACKUP_TEXT_PREFIX)
       ? trimmed.slice(BACKUP_TEXT_PREFIX.length)
@@ -187,7 +213,7 @@ export const useIdentityStore = create<IdentityStoreState>((set) => ({
     }
 
     set({ loading: true, error: null });
-    const res = await identityService.importRootBackup(decoded, passphrase);
+    const res = await identityService.importRootBackup(decoded, secret);
     if (!res.ok) {
       set({ loading: false, error: res.error });
       return false;
@@ -203,7 +229,7 @@ export const useIdentityStore = create<IdentityStoreState>((set) => ({
 
   wipe: async () => {
     set({ loading: true, error: null });
-    await identityService.wipe();
+    await chatService.wipe();
     const stateRes = await identityService.getPublicState();
     set({
       loading: false,
