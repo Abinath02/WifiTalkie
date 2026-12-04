@@ -16,6 +16,7 @@ export const DOMAIN_LABELS = {
   PKT: 'WT1/pkt',
   KEYWRAP: 'WT1/keywrap',
   BACKUP: 'WT1/backup',
+  ENTRY: 'WT1/entry',
 } as const;
 
 export const AES_256_KEY_SIZE = 32;
@@ -397,5 +398,23 @@ export function x25519SharedSecret(
     return shared;
   } catch {
     return null;
+  }
+}
+
+/**
+ * Raw Ed25519 verification over an already domain-prefixed message. Never throws.
+ */
+export function ed25519Verify(
+  signature: Uint8Array,
+  message: Uint8Array,
+  publicKey: Uint8Array
+): boolean {
+  if (publicKey.byteLength !== ED25519_KEY_SIZE || signature.byteLength !== ED25519_SIG_SIZE) {
+    return false;
+  }
+  try {
+    return ed25519.verify(signature, message, publicKey);
+  } catch {
+    return false;
   }
 }

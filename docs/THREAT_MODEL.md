@@ -52,3 +52,33 @@ This document defines the security boundaries, assets, guarantees, and explicit 
   - Malware or physical root access on a member's phone can extract keys, audio, or messages directly from memory/storage.
 - **RF jamming, Wi-Fi deauthentication, or UDP flooding (Denial of Service)**:
   - Local wireless jamming, AP disruption, or packet flooding can disrupt voice delivery. Structural checks and fast AEAD rejection limit CPU amplification, but cannot prevent wireless channel saturation.
+
+---
+
+## 4. Signed Chat Log, Member Directory & Delta Sync (step 4)
+
+Spec: [LOG_AND_SYNC.md](LOG_AND_SYNC.md).
+
+### 4.1 Assets
+
+- **Chat log integrity and authorship**: each entry is bound to its author (`authorPeerId = SHA-256(signingPub)`, Ed25519 signature with `"WT1/entry"`) and to its predecessor (`prevHash`).
+- **Member directory**: the set of root-signed member certificates and revocations a device trusts.
+
+### 4.2 What this layer protects against
+
+- **Forged or altered entries (anyone without the author's signing key, including other room members)**: altering any byte of any entry either breaks the structural decoder, breaks the hash chain (`BROKEN_LINK`), or fails the run's Ed25519 signature check (`BAD_SIGNATURE`). Chain verification verifies one signature per contiguous run; altering an earlier entry of a run requires a SHA-256 second preimage.
+- **Entries from non-members**: an author without a root-verified, non-revoked cert in the directory is rejected (`NEEDS_CERT`, nothing stored).
+- **Forged certs / revocations**: rejected by Ed25519 verification against the pinned `rootPub` before entering the directory.
+- **Silent history rewriting by an author (equivocation)**: a second, differently-hashed entry at the same `(room, author, seq)` never overwrites the first; it is recorded as a `Conflict` (with both hashes) once its signature is verified, so the fork is evidence rather than a silent change.
+- **Resource exhaustion by a malicious sync peer**: frames are capped at 64 KiB, every count is checked against protocol caps and the remaining bytes before allocation, SUMMARY accumulation is capped at 64 pages, and each session has a frame/byte/entry budget that aborts with a typed reason. Decoders never throw.
+- **Cross-team confusion**: a SUMMARY with a different `teamId` aborts the session immediately.
+
+### 4.3 What this layer does NOT protect against (explicit, step 4)
+
+- **Frame confidentiality and peer authentication**: sync frames are plaintext and unauthenticated **at this layer**. The transport step must wrap every frame in a room-key AEAD; until then any peer that can reach the session can read summaries and entries and can request any stream it learns about. Access control (who may pull which room) is the transport's job.
+- **Withholding / partial sync**: a peer can omit entries or certs, or serve stale summaries. The protocol only guarantees that what is accepted is authentic; completeness comes from syncing with multiple peers.
+- **Forged summary claims**: SUMMARY stream heads and `headHash` values are unauthenticated hints. A lying peer can trigger a summary-level `CONFLICT` event (the stream is simply not requested from that peer in that session); such claims are never written to the conflict store.
+- **Revocation cutoff**: v1 revocations carry no "last valid seq". Entries of a revoked author already stored on a device remain; entries not yet stored are rejected from the moment the device learns of the revocation. Different devices may therefore keep different subsets of a revoked author's history, and messages a compromised key signed before revocation propagated are indistinguishable from legitimate ones.
+- **`claimedAt` honesty**: the timestamp is the author's claim, used only for display ordering; an author can backdate or postdate entries and thereby influence timeline position (never validity).
+- **Local storage tampering**: certs and revocations loaded from local storage are trusted without re-verification (performance: 45 ms per cert). An attacker who can modify app storage is equivalent to a compromised endpoint.
+- **Metadata**: stream lists (`roomId`, author `peerId`s, heads) are visible to the sync peer.

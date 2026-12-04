@@ -153,3 +153,28 @@ Running record of significant architectural, tooling, and platform decisions.
   - **Group separator**: `-` (spaces are accepted on input).
   - **Debug UI untouched**: the existing passphrase export/import in `IdentityDebugScreen` keeps working; `src/state/useIdentityStore.ts` was minimally adapted to the new `exportRootBackup({ kind: 'passphrase', ... })` signature (no UI change). A bare-string import of a kdfId 2 file is parsed as a recovery code, so the existing import box also accepts a recovery code.
   - **Existing test adjusted (not weakened)**: `crypto.test.ts` previously asserted that `kdfId = 2` is `UNSUPPORTED_KDF`. Since kdfId 2 is now defined, that assertion now uses `kdfId = 3`, and a new assertion checks that a kdfId-1 header relabelled as kdfId 2 is rejected (`BAD_PARAMS`).
+
+---
+
+## ADR-014: Signed Chat Log, Member Directory and Delta Sync (step 4)
+
+- **Date**: 2026-12-04
+- **Status**: Accepted
+- **Context**: Ed25519 verify costs 44 ms on a Galaxy A16 (Hermes release), so one verification per synced message (22 s / 500 messages) is unacceptable. Spec: `docs/LOG_AND_SYNC.md`.
+- **Decisions (choices made where the request left room; simplest option taken)**:
+  1. **Entry hash excludes the signature**: `entryHash = SHA-256(unsigned bytes)` exactly as requested; the chain links content, and the signature of the last entry of a run authenticates the whole run.
+  2. **A broken hash link inside a contiguous-seq run rejects the whole run**: runs are split only on `seq` gaps; if two consecutive-`seq` entries do not link, the entire run is rejected (`BROKEN_LINK`) without any signature verification. This makes "a tampered middle entry rejects the whole run" hold and costs zero Ed25519 operations for corrupted input. A peer that receives a corrupted batch simply re-requests it from someone else.
+  3. **Equivocation detected inside a run stores nothing from that run**: the first stored entry is kept, one `Conflict` (lowest diverging `seq`, first recorded wins) is written only after the run's signature is verified, and the rest of the run (which chains off the fork) is not stored. A forward-link mismatch (stored `seq + 1` does not chain to the run's last entry) is `BROKEN_LINK`.
+  4. **Revoked authors**: status `REVOKED` (checked before `NEEDS_CERT`). Already-stored entries stay; nothing new is accepted. No last-valid-seq cutoff in v1 (documented limitation, `THREAT_MODEL.md` 4.3).
+  5. **Directory: revocation deletes the cert** and later certs for that peer are rejected, so revocation-before-cert and cert-before-revocation converge to the same state (revocation present, no cert). Multiple revocations for one peer: highest `revSeq` kept.
+  6. **Directory: cert replacement** only on strictly greater `issuedAt` (checked on the decoded cert before the 45 ms signature check). Equal `issuedAt` with different bytes keeps the first cert (two different certs for one device in the same second can therefore diverge across peers; `IdentityService` never issues those). Sync requests a cert when we lack it **or** hold a different `certHash`, so newer certs propagate.
+  7. **Verified-cert cache** keyed by `certHash`; verification failures are cached (bounded, 1,024 entries) so a repeated forged cert costs one verification.
+  8. **Directory pagination and DIR framing**: WANT caps dir wants at 256 and rev wants at 64 so the answering DIR always fits one 64 KiB frame; DIR therefore needs no `more` flag.
+  9. **Session robustness model**: no retransmission and no timers. Duplicates are idempotent, late SUMMARY pages are ignored, out-of-phase DIR/ENTRIES are still validated and ingested. A lossy session may stall; convergence is guaranteed after a loss-free session (the simulation's final round runs over a loss-free loopback).
+  10. **Summary-level fork claims** emit a `CONFLICT` event and skip the stream but are not stored as conflicts (they are unauthenticated).
+  11. **`getRange` skips gaps** and returns up to `limit` stored entries with `seq >= fromSeq`; requests always use `fromSeq = head + 1`, so entries past a gap may be re-sent (deduplicated on ingest with no signature cost when fully stored).
+  12. **Timeline** is newest-first with keyset pagination on `(claimedAt, authorPeerId, seq)`; `beforeKey` is exclusive.
+  13. **`appendLocal`** lives on `LogWriter` (store + signer) with an async mutex per stream; `seq = maxSeq + 1`.
+  14. **Local rooms** are passed as `{ has(roomId): boolean }` (a `ReadonlySet<number>` works); building it from the keyring is the caller's job.
+  15. **Budget accounting** counts frames and bytes in both directions and entries sent plus received.
+  16. **Time**: `SyncSession` takes a `Clock` (`nowSec`) used only for cert expiry during directory ingestion.
