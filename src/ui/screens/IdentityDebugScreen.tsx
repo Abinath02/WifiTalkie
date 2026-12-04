@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { MemberRole, inspectJoinRequestText, type MemberRoleValue } from '../../core/identity';
 import { bytesToHex } from '../../core/protocol';
@@ -182,7 +183,7 @@ export function IdentityDebugScreen({ onClose }: IdentityDebugScreenProps) {
   };
 
   return (
-    <View style={styles.root}>
+    <SafeAreaView style={styles.root} edges={['top', 'bottom']}>
       <View style={styles.topBar}>
         <Text style={styles.topBarTitle}>Identity Debug Console (DEV)</Text>
         <Pressable
@@ -567,7 +568,7 @@ export function IdentityDebugScreen({ onClose }: IdentityDebugScreenProps) {
         {/* 7. On-Device Self-Test */}
         <SelfTestPanel />
       </ScrollView>
-    </View>
+    </SafeAreaView>
   );
 }
 

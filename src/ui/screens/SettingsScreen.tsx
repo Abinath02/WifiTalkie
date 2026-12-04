@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { EmptyState } from '../components/EmptyState';
 import { theme } from '../theme';
@@ -71,7 +72,7 @@ export function SettingsScreen() {
           animationType="slide"
           onRequestClose={() => setReleaseSelfTestOpen(false)}
         >
-          <View style={styles.modalRoot}>
+          <SafeAreaView style={styles.modalRoot} edges={['top', 'bottom']}>
             <View style={styles.modalTopBar}>
               <Text style={styles.modalTitle}>Crypto Self-Test (Release)</Text>
               <Pressable
@@ -85,7 +86,7 @@ export function SettingsScreen() {
             <ScrollView contentContainerStyle={styles.modalScroll}>
               <SelfTestPanel />
             </ScrollView>
-          </View>
+          </SafeAreaView>
         </Modal>
       )}
     </View>
