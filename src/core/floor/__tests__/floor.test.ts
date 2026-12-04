@@ -370,4 +370,38 @@ describe('core/floor state machine', () => {
     expect(newerBurst.state.status).toBe('RECEIVING');
     expect(newerBurst.state.holder?.floorSeq).toBe(11);
   });
+
+  it('ghost-holder prevention: delayed RX_VOICE without floorSeq after explicit STOP does not re-adopt peer', () => {
+    let state = createInitialFloorState({ roomId: ROOM_ID, localShortId: PEER_A });
+
+    // Peer B starts burst 1 then explicitly STOPs
+    state = reduce(
+      state,
+      { type: 'RX_FLOOR', packet: makeFloorPacket(PEER_B, FloorAction.START, { floorSeq: 1 }) },
+      100
+    ).state;
+    expect(state.status).toBe('RECEIVING');
+
+    state = reduce(
+      state,
+      { type: 'RX_FLOOR', packet: makeFloorPacket(PEER_B, FloorAction.STOP, { floorSeq: 1 }) },
+      200
+    ).state;
+    expect(state.status).toBe('IDLE');
+
+    // Delayed UDP voice frame (no floorSeq) from Peer B must NOT re-adopt Peer B
+    const delayedVoice = reduce(state, { type: 'RX_VOICE', senderShortId: PEER_B }, 220);
+    expect(delayedVoice.state.status).toBe('IDLE');
+    expect(delayedVoice.state.holder).toBeNull();
+    expect(delayedVoice.effects).toEqual([]);
+
+    // Another unknown peer C can still be late-adopted via RX_VOICE
+    const unknownVoice = reduce(
+      delayedVoice.state,
+      { type: 'RX_VOICE', senderShortId: PEER_C },
+      240
+    );
+    expect(unknownVoice.state.status).toBe('RECEIVING');
+    expect(bytesEqual(unknownVoice.state.holder!.shortId, PEER_C)).toBe(true);
+  });
 });

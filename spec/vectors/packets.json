@@ -23,11 +23,11 @@
     },
     {
       "name": "voice_empty_payload_max_u32_fields",
-      "description": "VOICE packet with 0-byte payload, non-zero flags=1, and maximum u32/u8 field values",
+      "description": "VOICE packet with 0-byte payload, flags=0 (plaintext), and maximum u32/u8 field values",
       "packet": {
         "type": "VOICE",
         "header": {
-          "flags": 1,
+          "flags": 0,
           "senderShortIdHex": "aabbccddeeff0011",
           "roomId": 4294967295,
           "keyEpoch": 255,
@@ -38,7 +38,7 @@
         "codec": 1,
         "payloadHex": ""
       },
-      "hex": "57010101aabbccddeeff0011ffffffffffffffffffffffffffffffffff010000"
+      "hex": "57010100aabbccddeeff0011ffffffffffffffffffffffffffffffffff010000"
     },
     {
       "name": "floor_start_normal",
@@ -96,6 +96,86 @@
         "seq": 4294967295
       },
       "hex": "57010200fedcba98765432100000ffff01000000000303ffffffffffff"
+    },
+    {
+      "name": "independent_floor_start",
+      "description": "Independent hand-computed FLOOR START vector (roomId=1, keyEpoch=1, sessionId=0xAABBCCDD, floorSeq=1, seq=1)",
+      "packet": {
+        "type": "FLOOR",
+        "header": {
+          "flags": 0,
+          "senderShortIdHex": "0102030405060708",
+          "roomId": 1,
+          "keyEpoch": 1,
+          "sessionId": 2864434397
+        },
+        "action": 1,
+        "priority": 0,
+        "floorSeq": 1,
+        "seq": 1
+      },
+      "hex": "5701020001020304050607080000000101aabbccdd0100000100000001"
+    },
+    {
+      "name": "independent_voice",
+      "description": "Independent hand-computed VOICE vector (roomId=1, keyEpoch=1, sessionId=0xAABBCCDD, seq=2, timestamp=640, payload=ABCD)",
+      "packet": {
+        "type": "VOICE",
+        "header": {
+          "flags": 0,
+          "senderShortIdHex": "0102030405060708",
+          "roomId": 1,
+          "keyEpoch": 1,
+          "sessionId": 2864434397
+        },
+        "seq": 2,
+        "timestamp": 640,
+        "codec": 1,
+        "payloadHex": "abcd"
+      },
+      "hex": "5701010001020304050607080000000101aabbccdd0000000200000280010002abcd"
+    },
+    {
+      "name": "voice_secure_envelope_structural",
+      "description": "SECURE VOICE packet (flags=1) with 4-byte ciphertext payload and 16-byte AEAD tag (52 bytes total)",
+      "packet": {
+        "type": "VOICE",
+        "header": {
+          "flags": 1,
+          "senderShortIdHex": "0102030405060708",
+          "roomId": 1,
+          "keyEpoch": 1,
+          "sessionId": 2864434397
+        },
+        "seq": 2,
+        "timestamp": 640,
+        "codec": 1,
+        "payloadHex": "deadbeef",
+        "secure": true,
+        "tagHex": "00112233445566778899aabbccddeeff"
+      },
+      "hex": "5701010101020304050607080000000101aabbccdd0000000200000280010004deadbeef00112233445566778899aabbccddeeff"
+    },
+    {
+      "name": "floor_secure_envelope_structural",
+      "description": "SECURE FLOOR START packet (flags=1) with 16-byte AEAD tag (45 bytes total)",
+      "packet": {
+        "type": "FLOOR",
+        "header": {
+          "flags": 1,
+          "senderShortIdHex": "0102030405060708",
+          "roomId": 1,
+          "keyEpoch": 1,
+          "sessionId": 2864434397
+        },
+        "action": 1,
+        "priority": 0,
+        "floorSeq": 1,
+        "seq": 1,
+        "secure": true,
+        "tagHex": "00112233445566778899aabbccddeeff"
+      },
+      "hex": "5701020101020304050607080000000101aabbccdd010000010000000100112233445566778899aabbccddeeff"
     }
   ],
   "malformed": [
@@ -183,6 +263,31 @@
       "name": "invalid_floor_priority_4",
       "hex": "5701020010203040506070800000006400abcdef010104000100000001",
       "expectReason": "INVALID_FLOOR_PRIORITY"
+    },
+    {
+      "name": "reserved_flags_bit_1_set",
+      "hex": "5701020210203040506070800000006400abcdef010100000100000001",
+      "expectReason": "INVALID_FLAGS"
+    },
+    {
+      "name": "voice_secure_payload_len_1153_exceeds_max",
+      "hex": "5701010101020304050607080000002a031122334400000007000008c0010481",
+      "expectReason": "PAYLOAD_TOO_LARGE"
+    },
+    {
+      "name": "voice_secure_missing_tag",
+      "hex": "5701010101020304050607080000000101aabbccdd0000000200000280010004deadbeef",
+      "expectReason": "TRUNCATED_VOICE_PAYLOAD"
+    },
+    {
+      "name": "floor_secure_truncated_44_bytes",
+      "hex": "5701020101020304050607080000000101aabbccdd010000010000000100112233445566778899aabbccddee",
+      "expectReason": "TRUNCATED_FLOOR_BODY"
+    },
+    {
+      "name": "floor_secure_trailing_byte_46_bytes",
+      "hex": "5701020101020304050607080000000101aabbccdd010000010000000100112233445566778899aabbccddeeffaa",
+      "expectReason": "TRAILING_BYTES"
     }
   ]
 }

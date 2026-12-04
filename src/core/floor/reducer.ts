@@ -512,6 +512,12 @@ function handleRxVoice(
 
   // Rule (f): Unknown holder heard while IDLE -> adopt as RECEIVING (late joiner).
   if (state.status === 'IDLE' || state.holder === null) {
+    // Prevent ghost-holder re-adoption: if this peer's last known burst ended via explicit STOP
+    // and RX_VOICE carries no newer floorSeq, ignore the delayed voice packet.
+    if (floorSeq === undefined && state.peerLastFloorSeq[senderHex]?.ended === true) {
+      return { state, effects: [] };
+    }
+
     const holderId = senderShortId.slice();
     const nextPeerSeq =
       floorSeq !== undefined

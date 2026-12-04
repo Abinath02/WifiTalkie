@@ -19,7 +19,12 @@ export interface VoicePacket {
   seq: number;
   timestamp: number;
   codec: AudioCodecValue;
+  /** Plaintext audio bytes when !secure, or AES-256-GCM ciphertext bytes when secure. */
   payload: Uint8Array;
+  /** True when header.flags bit 0 (SECURE) is set. */
+  secure?: boolean;
+  /** 16-byte AES-256-GCM authentication tag when secure is true. */
+  tag?: Uint8Array;
 }
 
 export interface FloorPacket {
@@ -29,6 +34,10 @@ export interface FloorPacket {
   priority: FloorPriorityValue;
   floorSeq: number;
   seq: number;
+  /** True when header.flags bit 0 (SECURE) is set. */
+  secure?: boolean;
+  /** 16-byte AES-256-GCM authentication tag when secure is true. */
+  tag?: Uint8Array;
 }
 
 export type ProtocolPacket = VoicePacket | FloorPacket;
@@ -39,6 +48,7 @@ export type DecodeErrorReason =
   | 'INVALID_MAGIC'
   | 'UNSUPPORTED_VERSION'
   | 'INVALID_TYPE'
+  | 'INVALID_FLAGS'
   | 'TRUNCATED_VOICE_HEADER'
   | 'INVALID_CODEC'
   | 'PAYLOAD_TOO_LARGE'
