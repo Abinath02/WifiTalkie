@@ -178,3 +178,19 @@ Running record of significant architectural, tooling, and platform decisions.
   14. **Local rooms** are passed as `{ has(roomId): boolean }` (a `ReadonlySet<number>` works); building it from the keyring is the caller's job.
   15. **Budget accounting** counts frames and bytes in both directions and entries sent plus received.
   16. **Time**: `SyncSession` takes a `Clock` (`nowSec`) used only for cert expiry during directory ingestion.
+
+---
+
+## ADR-015: SQLite Persistence Layer, Jest Adapter, Own-Stream Safety & Benchmarks (step 4b)
+
+- **Date**: 2026-12-04
+- **Status**: Accepted
+- **Decisions**:
+  1. **`expo-sqlite` + `expo-asset`**: Installed `expo-sqlite` (`~58.0.18`). Because `expo-sqlite`'s top-level `build/index.js` unconditionally re-exports `build/hooks.js` which imports `expo-asset`, `expo-asset` (`~58.0.21`) was also installed via `npx expo install expo-asset`. `src/services/expoSql.ts` is the only file importing `expo-sqlite`.
+  2. **Jest SQLite adapter (`node:sqlite`)**: Node v24.13.1 ships built-in `node:sqlite` (`DatabaseSync`), requiring zero native compilation or extra npm devDependencies on Windows. `src/data/testing/nodeSqliteAdapter.ts` wraps `DatabaseSync` behind the exact same `SqlDatabase` interface and serialized FIFO transaction queue as `src/services/expoSql.ts`.
+  3. **Native `BLOB` binding via `Uint8Array`**: Binary IDs, hashes, payloads, and raw wire blobs are stored in SQLite `BLOB` columns and bound directly as tightly backed `Uint8Array` views (`toTightUint8Array`). SQLite orders `BLOB` columns by unsigned `memcmp`, matching `compareBytes()`. Verified on-device (Galaxy A16, Hermes + `expo-sqlite`).
+  4. **Transaction serialization**: `expoSql.ts` serializes `transaction()` calls through an in-process FIFO queue on top of `withExclusiveTransactionAsync` (plus `PRAGMA busy_timeout = 5000`), avoiding `SQLITE_BUSY` under concurrent writers (100 concurrent `appendLocal` calls).
+  5. **LogWriter wiring (no `src/core` edits)**: Per user confirmation, `src/core` remains untouched; `ChatService` calls `identityService.ensureDeviceIdentity()` and passes `DeviceIdentity` into the existing `LogWriter(store, identity)`. `LogWriter` remains private inside `ChatService`, is never exposed to `useChatStore` or UI, and is cleared on `wipe()`.
+  6. **Own-stream safety (`meta.own_stream_ok`)**: Set to `'1'` when `createTeam` or `acceptWelcome` completes (`markIdentityBornWithDb()`). If an identity exists in SecureStore without `meta.own_stream_ok = '1'` (e.g., DB cleared while keystore survived), `ChatService.sendText` refuses with typed error `OWN_HEAD_UNKNOWN` until either a `SyncSession` completes (`completeSyncSession()`) or the user explicitly calls `overrideOwnStreamUnknown()`.
+  7. **Synthetic late-join benchmark root key**: `runChatBenchmarks()` (benchmark 6a) generates an ephemeral team root keypair in memory to issue the 3 synthetic author certificates rather than extracting `team.root_seed` from `IdentityService`, preserving secret isolation while exercising identical Ed25519 cert/entry verification and SQLite persistence on temporary DBs that are closed and deleted afterward.
+  8. **20,000-entry timeline query benchmark (6b)**: Inserts 20,000 structurally valid entries with zeroed 64-byte signatures directly through `SqliteLogStore.putEntries` (skipping ~260 s of Ed25519 signing) and labels the timing strictly as query timing only.

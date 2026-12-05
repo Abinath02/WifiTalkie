@@ -10,7 +10,7 @@ import {
   type SecretStore,
 } from '../../core/identity';
 import type { SyncSession } from '../../core/sync';
-import { openNodeSqlDatabase } from '../../data/__tests__/nodeSqliteAdapter';
+import { openNodeSqlDatabase } from '../../data/testing/nodeSqliteAdapter';
 import { ChatService } from '../chat';
 
 function makeRng(seed: number): RandomSource {

@@ -24,8 +24,8 @@ import {
   SqliteMetaStorage,
   migrateDatabase,
 } from '../index';
-import { runLogStoreContract } from './logStoreContract';
-import { openNodeSqlDatabase } from './nodeSqliteAdapter';
+import { runLogStoreContract } from '../testing/logStoreContract';
+import { openNodeSqlDatabase } from '../testing/nodeSqliteAdapter';
 
 function makeRng(seed: number): RandomSource {
   let state = seed >>> 0 || 1;

@@ -4,11 +4,13 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { EmptyState } from '../components/EmptyState';
 import { theme } from '../theme';
+import { ChatDebugScreen } from './ChatDebugScreen';
 import { IdentityDebugScreen } from './IdentityDebugScreen';
 import { SelfTestPanel } from './SelfTestPanel';
 
 export function SettingsScreen() {
   const [debugOpen, setDebugOpen] = useState(false);
+  const [chatDebugOpen, setChatDebugOpen] = useState(false);
   const [releaseSelfTestOpen, setReleaseSelfTestOpen] = useState(false);
 
   return (
@@ -39,6 +41,13 @@ export function SettingsScreen() {
             >
               <Text style={styles.primaryBtnText}>Open Identity Debug Screen</Text>
             </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => setChatDebugOpen(true)}
+              style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}
+            >
+              <Text style={styles.secondaryBtnText}>Open Chat & Persistence Debug</Text>
+            </Pressable>
           </View>
         ) : (
           <View style={styles.card}>
@@ -63,6 +72,16 @@ export function SettingsScreen() {
       {__DEV__ && (
         <Modal visible={debugOpen} animationType="slide" onRequestClose={() => setDebugOpen(false)}>
           <IdentityDebugScreen onClose={() => setDebugOpen(false)} />
+        </Modal>
+      )}
+
+      {__DEV__ && (
+        <Modal
+          visible={chatDebugOpen}
+          animationType="slide"
+          onRequestClose={() => setChatDebugOpen(false)}
+        >
+          <ChatDebugScreen onClose={() => setChatDebugOpen(false)} />
         </Modal>
       )}
 
@@ -151,6 +170,19 @@ const styles = StyleSheet.create({
   primaryBtnText: {
     ...theme.typography.caption,
     color: theme.colors.textInverse,
+    fontWeight: '700',
+  },
+  secondaryBtn: {
+    backgroundColor: theme.colors.surfaceElevated,
+    borderColor: theme.colors.border,
+    borderWidth: 1,
+    borderRadius: theme.radii.md,
+    paddingVertical: theme.spacing.sm,
+    alignItems: 'center',
+  },
+  secondaryBtnText: {
+    ...theme.typography.caption,
+    color: theme.colors.accentCyan,
     fontWeight: '700',
   },
   pressed: {
