@@ -49,6 +49,7 @@ export function IdentityDebugScreen({ onClose }: IdentityDebugScreenProps) {
     createJoinRequest,
     issueWelcome,
     acceptWelcome,
+    exportRootBackupRecoveryCode,
     exportRootBackupText,
     importRootBackupText,
     wipe,
@@ -61,8 +62,10 @@ export function IdentityDebugScreen({ onClose }: IdentityDebugScreenProps) {
   const [joinReqPasteInput, setJoinReqPasteInput] = useState('');
   const [selectedRole, setSelectedRole] = useState<MemberRoleValue>(MemberRole.MEMBER);
   const [welcomePasteInput, setWelcomePasteInput] = useState('');
-  const [backupPassphrase, setBackupPassphrase] = useState('');
+  const [backupMode, setBackupMode] = useState<'recoveryCode' | 'passphrase'>('recoveryCode');
+  const [backupSecretInput, setBackupSecretInput] = useState('');
   const [exportedBackupText, setExportedBackupText] = useState<string | null>(null);
+  const [exportedRecoveryCode, setExportedRecoveryCode] = useState<string | null>(null);
   const [importBackupInput, setImportBackupInput] = useState('');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
@@ -144,21 +147,39 @@ export function IdentityDebugScreen({ onClose }: IdentityDebugScreenProps) {
     }
   };
 
-  const handleExportBackup = async () => {
+  const handleExportRecoveryBackup = async () => {
     setStatusMessage(null);
     setExportedBackupText(null);
-    const res = await exportRootBackupText(backupPassphrase);
+    setExportedRecoveryCode(null);
+    const res = await exportRootBackupRecoveryCode();
+    if (res.ok) {
+      setExportedBackupText(res.value.backupText);
+      setExportedRecoveryCode(res.value.recoveryCode);
+      notify('Recovery-code backup created. Save the recovery code now — it is shown once.');
+    }
+  };
+
+  const handleExportPassphraseBackup = async () => {
+    setStatusMessage(null);
+    setExportedBackupText(null);
+    setExportedRecoveryCode(null);
+    const res = await exportRootBackupText(backupSecretInput);
     if (res.ok) {
       setExportedBackupText(res.value);
-      notify('Encrypted root backup created.');
+      notify('Passphrase root backup created.');
     }
   };
 
   const handleImportBackup = async () => {
     setStatusMessage(null);
-    const ok = await importRootBackupText(importBackupInput, backupPassphrase);
+    const ok = await importRootBackupText(
+      importBackupInput,
+      backupMode === 'recoveryCode'
+        ? { kind: 'recoveryCode', code: backupSecretInput }
+        : { kind: 'passphrase', passphrase: backupSecretInput }
+    );
     if (ok) {
-      setBackupPassphrase('');
+      setBackupSecretInput('');
       notify('Admin root backup restored.');
     }
   };
@@ -174,8 +195,9 @@ export function IdentityDebugScreen({ onClose }: IdentityDebugScreenProps) {
           style: 'destructive',
           onPress: () => {
             setExportedBackupText(null);
-            setBackupPassphrase('');
-            void wipe().then(() => notify('All identity secrets wiped.'));
+            setExportedRecoveryCode(null);
+            setBackupSecretInput('');
+            void wipe().then(() => notify('All identity secrets & chat DB wiped.'));
           },
         },
       ]
@@ -503,23 +525,96 @@ export function IdentityDebugScreen({ onClose }: IdentityDebugScreenProps) {
 
         {/* 6. Admin Root Backup Export / Import */}
         <View style={styles.card}>
-          <Text style={styles.sectionTitle}>6. Admin Root Backup (Async scrypt)</Text>
-          <TextInput
-            style={styles.input}
-            placeholder="Passphrase (min 10 chars)"
-            placeholderTextColor={theme.colors.textMuted}
-            secureTextEntry
-            value={backupPassphrase}
-            onChangeText={setBackupPassphrase}
-          />
-          <Pressable
-            accessibilityRole="button"
-            disabled={loading}
-            onPress={() => void handleExportBackup()}
-            style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}
-          >
-            <Text style={styles.secondaryBtnText}>Export Root Backup</Text>
-          </Pressable>
+          <Text style={styles.sectionTitle}>6. Admin Root Backup (WTB1)</Text>
+          <View style={styles.rowGap}>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                setBackupMode('recoveryCode');
+                setBackupSecretInput('');
+              }}
+              style={[
+                styles.smallBtn,
+                styles.flex1,
+                backupMode === 'recoveryCode' && styles.primaryBtn,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.smallBtnText,
+                  backupMode === 'recoveryCode' && styles.primaryBtnText,
+                ]}
+              >
+                Recovery Code (Fast)
+              </Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                setBackupMode('passphrase');
+                setBackupSecretInput('');
+              }}
+              style={[
+                styles.smallBtn,
+                styles.flex1,
+                backupMode === 'passphrase' && styles.primaryBtn,
+              ]}
+            >
+              <Text
+                style={[styles.smallBtnText, backupMode === 'passphrase' && styles.primaryBtnText]}
+              >
+                Passphrase (slow)
+              </Text>
+            </Pressable>
+          </View>
+
+          {backupMode === 'recoveryCode' ? (
+            <Pressable
+              accessibilityRole="button"
+              disabled={loading}
+              onPress={() => void handleExportRecoveryBackup()}
+              style={({ pressed }) => [styles.primaryBtn, pressed && styles.pressed]}
+            >
+              <Text style={styles.primaryBtnText}>Export Backup (Recovery Code)</Text>
+            </Pressable>
+          ) : (
+            <>
+              <TextInput
+                style={styles.input}
+                placeholder="Passphrase (min 10 chars, slow ~24s on phone)"
+                placeholderTextColor={theme.colors.textMuted}
+                secureTextEntry
+                value={backupSecretInput}
+                onChangeText={setBackupSecretInput}
+              />
+              <Pressable
+                accessibilityRole="button"
+                disabled={loading}
+                onPress={() => void handleExportPassphraseBackup()}
+                style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}
+              >
+                <Text style={styles.secondaryBtnText}>Export Backup (Passphrase — slow)</Text>
+              </Pressable>
+            </>
+          )}
+
+          {exportedRecoveryCode !== null && (
+            <View style={styles.outputBox}>
+              <Text style={styles.outputLabel}>
+                One-Time Recovery Code (shown once, never stored)
+              </Text>
+              <Text style={styles.mono} selectable>
+                {exportedRecoveryCode}
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => void handleCopy(exportedRecoveryCode, 'recovery code')}
+                style={({ pressed }) => [styles.primaryBtn, pressed && styles.pressed]}
+              >
+                <Text style={styles.primaryBtnText}>Copy Recovery Code</Text>
+              </Pressable>
+            </View>
+          )}
 
           {exportedBackupText !== null && (
             <View style={styles.outputBox}>
@@ -555,13 +650,37 @@ export function IdentityDebugScreen({ onClose }: IdentityDebugScreenProps) {
               <Text style={styles.smallBtnText}>Paste</Text>
             </Pressable>
           </View>
+          {backupMode === 'recoveryCode' && (
+            <View style={styles.rowGap}>
+              <TextInput
+                style={[styles.input, styles.flex1]}
+                placeholder="Paste 28-char recovery code (XXXX-XXXX-...)"
+                placeholderTextColor={theme.colors.textMuted}
+                value={backupSecretInput}
+                onChangeText={setBackupSecretInput}
+                autoCapitalize="characters"
+                autoCorrect={false}
+              />
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => void handlePasteInto(setBackupSecretInput)}
+                style={({ pressed }) => [styles.smallBtn, pressed && styles.pressed]}
+              >
+                <Text style={styles.smallBtnText}>Paste</Text>
+              </Pressable>
+            </View>
+          )}
           <Pressable
             accessibilityRole="button"
             disabled={loading}
             onPress={() => void handleImportBackup()}
             style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}
           >
-            <Text style={styles.secondaryBtnText}>Import Root Backup</Text>
+            <Text style={styles.secondaryBtnText}>
+              {backupMode === 'recoveryCode'
+                ? 'Import Root Backup (Recovery Code)'
+                : 'Import Root Backup (Passphrase — slow)'}
+            </Text>
           </Pressable>
         </View>
 

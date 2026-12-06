@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 
 import { copyTextToClipboard } from '../../services/clipboard';
 import {
@@ -11,6 +11,7 @@ import { theme } from '../theme';
 
 export function SelfTestPanel() {
   const [running, setRunning] = useState(false);
+  const [includeSlow, setIncludeSlow] = useState(false);
   const [stage, setStage] = useState<string>('Idle');
   const [ticks, setTicks] = useState(0);
   const tickRef = useRef(0);
@@ -33,7 +34,7 @@ export function SelfTestPanel() {
     setCopiedNotice(null);
     try {
       const result = await runOnDeviceSelfTest({
-        includeHeavyScrypt: true,
+        includeHeavyScrypt: includeSlow,
         onProgress: (nextStage) => setStage(nextStage),
         getTickCount: () => tickRef.current,
       });
@@ -67,9 +68,20 @@ export function SelfTestPanel() {
       </View>
 
       <Text style={styles.subtitle}>
-        Runs all crypto.json, packets.json, and floor.json vectors plus Hermes checks and timed
-        benchmarks (including async scrypt log2N=14 & 15).
+        Runs all crypto.json, packets.json, and floor.json vectors plus Hermes checks and fast
+        benchmarks. Enable the switch below to include slow scrypt (log2N=14 & 15) benchmarks.
       </Text>
+
+      <View style={styles.switchRow}>
+        <Text style={styles.switchLabel}>Include slow benchmarks (scrypt ~35s)</Text>
+        <Switch
+          value={includeSlow}
+          onValueChange={setIncludeSlow}
+          disabled={running}
+          trackColor={{ false: theme.colors.border, true: theme.colors.accentCyanDim }}
+          thumbColor={includeSlow ? theme.colors.accentCyan : theme.colors.textMuted}
+        />
+      </View>
 
       <View style={styles.buttonRow}>
         <Pressable
@@ -188,6 +200,17 @@ const styles = StyleSheet.create({
   subtitle: {
     ...theme.typography.caption,
     color: theme.colors.textSecondary,
+  },
+  switchRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: theme.spacing.sm,
+  },
+  switchLabel: {
+    ...theme.typography.caption,
+    color: theme.colors.textPrimary,
+    flex: 1,
   },
   buttonRow: {
     flexDirection: 'row',
