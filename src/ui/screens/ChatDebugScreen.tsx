@@ -8,6 +8,7 @@ import {
   type ChatBenchmarksReport,
 } from '../../services/chatBenchmarks';
 import { copyTextToClipboard } from '../../services/clipboard';
+import { deleteExpoSqlDatabase, openExpoSqlDatabase } from '../../services/expoSql';
 import { useChatStore } from '../../state/useChatStore';
 import { theme } from '../theme';
 
@@ -89,6 +90,8 @@ export function ChatDebugScreen({ onClose }: ChatDebugScreenProps) {
     setNotice(null);
     try {
       const report = await runChatBenchmarks({
+        openDatabase: openExpoSqlDatabase,
+        deleteDatabase: deleteExpoSqlDatabase,
         onProgress: (stage) => setBenchStage(stage),
         getTickCount: () => tickRef.current,
       });
