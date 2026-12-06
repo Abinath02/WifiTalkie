@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { openNodeSqlDatabase } from '../../data/testing/nodeSqliteAdapter';
+import { formatBlobProbeReport, runBlobProbe } from '../blobProbe';
 import { formatChatBenchmarksReport, runChatBenchmarks } from '../chatBenchmarks';
 
 describe('services/chatBenchmarks (injected SqlDatabase smoke tests)', () => {
@@ -69,6 +70,29 @@ describe('services/chatBenchmarks (injected SqlDatabase smoke tests)', () => {
       expect(text).toContain('60 entries, 3 authors');
       expect(text).toContain('200 entries');
       expect(text).toContain('Temp DBs deleted: YES');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('C1 BLOB probe roundtrips 0, 1, 32 (with 0x00), and 4096 bytes cleanly via node:sqlite', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wt-blob-probe-'));
+    try {
+      const report = await runBlobProbe({
+        openDatabase: async (name) => openNodeSqlDatabase(path.join(tmpDir, name)),
+        deleteDatabase: async (name) => {
+          const filePath = path.join(tmpDir, name);
+          for (const suffix of ['', '-wal', '-shm']) {
+            if (fs.existsSync(`${filePath}${suffix}`)) {
+              fs.rmSync(`${filePath}${suffix}`, { force: true });
+            }
+          }
+        },
+      });
+      expect(report.allPassed).toBe(true);
+      expect(report.cases.map((c) => c.expectedLen)).toEqual([0, 1, 32, 4096]);
+      expect(report.cases.every((c) => c.byteExact && c.returnedType === 'Uint8Array')).toBe(true);
+      expect(formatBlobProbeReport(report)).toContain(': PASS');
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

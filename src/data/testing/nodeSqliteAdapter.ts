@@ -8,11 +8,18 @@ import {
   type SqlRunResult,
 } from '../sql';
 
+const NON_NULL_EMPTY_BLOB = new Uint8Array(new ArrayBuffer(1), 0, 0);
+
 function toNodeParams(params?: readonly SqlBindValue[]): SQLInputValue[] {
   if (!params || params.length === 0) {
     return [];
   }
-  return params.map((v) => (v instanceof Uint8Array ? toTightUint8Array(v) : v));
+  return params.map((v) => {
+    if (v instanceof Uint8Array) {
+      return v.byteLength === 0 ? NON_NULL_EMPTY_BLOB : toTightUint8Array(v);
+    }
+    return v;
+  });
 }
 
 export interface NodeSqlOptions {

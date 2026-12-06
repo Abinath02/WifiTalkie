@@ -3,6 +3,11 @@ import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import {
+  formatBlobProbeReport,
+  runBlobProbe,
+  type BlobProbeReport,
+} from '../../services/blobProbe';
+import {
   formatChatBenchmarksReport,
   runChatBenchmarks,
   type ChatBenchmarksReport,
@@ -40,6 +45,11 @@ export function ChatDebugScreen({ onClose }: ChatDebugScreenProps) {
 
   const [draft, setDraft] = useState('');
   const [notice, setNotice] = useState<string | null>(null);
+
+  // C1 BLOB probe state
+  const [probeRunning, setProbeRunning] = useState(false);
+  const [probeReport, setProbeReport] = useState<BlobProbeReport | null>(null);
+  const [probeError, setProbeError] = useState<string | null>(null);
 
   // On-device benchmark state + 100 ms UI tick counter
   const [benchRunning, setBenchRunning] = useState(false);
@@ -80,6 +90,24 @@ export function ChatDebugScreen({ onClose }: ChatDebugScreenProps) {
     const ok = await overrideOwnStreamUnknown();
     if (ok) {
       setNotice('OWN_HEAD_UNKNOWN overridden — local send enabled.');
+    }
+  };
+
+  const handleRunBlobProbe = async () => {
+    setProbeRunning(true);
+    setProbeError(null);
+    setProbeReport(null);
+    setNotice(null);
+    try {
+      const report = await runBlobProbe({
+        openDatabase: openExpoSqlDatabase,
+        deleteDatabase: deleteExpoSqlDatabase,
+      });
+      setProbeReport(report);
+    } catch (err) {
+      setProbeError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setProbeRunning(false);
     }
   };
 
@@ -138,6 +166,40 @@ export function ChatDebugScreen({ onClose }: ChatDebugScreenProps) {
             </Text>
           </View>
         )}
+
+        {/* 0. C1 BLOB Binding Probe */}
+        <View style={styles.card}>
+          <View style={styles.rowBetween}>
+            <Text style={styles.sectionTitle}>C1. SQLite BLOB Probe (0/1/32/4096)</Text>
+            {probeReport !== null && (
+              <Text style={probeReport.allPassed ? styles.okText : styles.errorText}>
+                {probeReport.allPassed ? 'PASS' : 'FAIL'}
+              </Text>
+            )}
+          </View>
+          <Pressable
+            accessibilityRole="button"
+            disabled={probeRunning}
+            onPress={() => void handleRunBlobProbe()}
+            style={({ pressed }) => [
+              styles.secondaryBtn,
+              probeRunning && styles.disabled,
+              pressed && styles.pressed,
+            ]}
+          >
+            <Text style={styles.secondaryBtnText}>
+              {probeRunning ? 'Running BLOB Probe...' : 'Run BLOB Probe (0/1/32/4096)'}
+            </Text>
+          </Pressable>
+          {probeError !== null && <Text style={styles.errorText}>Error: {probeError}</Text>}
+          {probeReport !== null && (
+            <View style={styles.outputBox}>
+              <Text style={styles.mono} selectable>
+                {formatBlobProbeReport(probeReport)}
+              </Text>
+            </View>
+          )}
+        </View>
 
         {/* 1. Own-Stream Safety & Summary */}
         <View style={styles.card}>
