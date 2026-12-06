@@ -10,8 +10,10 @@ import {
   ZERO_HASH,
   compareTimelineKeys,
   createSignedEntry,
+  decodeEntry,
   entryToTimelineKey,
   type LogEntry,
+  type TimelineKey,
 } from '../core/log';
 import { createLogger, type Logger } from '../core/logger';
 import { bytesEqual } from '../core/protocol';
@@ -19,6 +21,7 @@ import { SyncSession } from '../core/sync';
 import {
   SqliteDirectoryStorage,
   SqliteLogStore,
+  fromSqlBlob,
   measureDatabaseSizeBytes,
   migrateDatabase,
   type SqlDatabase,
@@ -133,22 +136,44 @@ function isStrictlyDescendingTimeline(entries: readonly LogEntry[]): boolean {
   return true;
 }
 
+async function fetchKeyAtOffset(
+  db: SqlDatabase,
+  roomId: number,
+  offset: number
+): Promise<TimelineKey | undefined> {
+  const rows = await db.all<{ raw: unknown }>(
+    'SELECT raw FROM entries WHERE room_id = ? ORDER BY claimed_at DESC, author DESC, seq DESC LIMIT 1 OFFSET ?',
+    [roomId, offset]
+  );
+  if (rows.length === 0) {
+    return undefined;
+  }
+  const decoded = decodeEntry(fromSqlBlob(rows[0].raw, 'raw'));
+  return decoded.ok ? entryToTimelineKey(decoded.entry) : undefined;
+}
+
 export interface TimelineQueryBenchmarkResult {
   smallCount: number;
   largeCount: number;
   pageSize: number;
   entries2kPage1Count: number;
   entries2kPage2Count: number;
+  entries2kDeepOffset: number;
+  entries2kDeepPageCount: number;
   entries2kOrdered: boolean;
   entries2kPage1Ms: number;
   entries2kPage2Ms: number;
+  entries2kDeepPageMs: number;
   entries2kAvgMs: number;
   entries20kInsertMs: number;
   entries20kPage1Count: number;
   entries20kPage2Count: number;
+  entries20kDeepOffset: number;
+  entries20kDeepPageCount: number;
   entries20kOrdered: boolean;
   entries20kPage1Ms: number;
   entries20kPage2Ms: number;
+  entries20kDeepPageMs: number;
   entries20kAvgMs: number;
   entries20kDbBytes: number;
 }
@@ -215,7 +240,7 @@ export async function runChatBenchmarks(
   const sendDbName = 'wt_bench_send_tmp.db';
   const tempNames = [seedDbName, targetDbName, q20kDbName, sendDbName];
 
-  const openHandles: SqlDatabase[] = [];
+  const openHandles = new Map<string, SqlDatabase>();
   const openTemp = async (name: string): Promise<SqlDatabase> => {
     try {
       await deleteDb(name);
@@ -223,12 +248,20 @@ export async function runChatBenchmarks(
       // Ignore if temp DB does not exist yet.
     }
     const db = await openDb(name);
-    openHandles.push(db);
+    openHandles.set(name, db);
     const mig = await migrateDatabase(db);
     if (!mig.ok) {
       throw new Error(`Temp DB migration failed (${name}): ${mig.reason}`);
     }
     return db;
+  };
+  const closeAndDeleteTemp = async (name: string): Promise<void> => {
+    const handle = openHandles.get(name);
+    if (handle) {
+      openHandles.delete(name);
+      await handle.close();
+    }
+    await deleteDb(name);
   };
 
   let tempDbsDeleted = false;
@@ -410,6 +443,7 @@ export async function runChatBenchmarks(
       throw new Error(`6a synced ${syncedCount} entries, expected ${expectedLateJoinTotal}`);
     }
     const targetDbBytes = await measureDatabaseSizeBytes(targetDb);
+    await closeAndDeleteTemp(seedDbName);
 
     // ------------------------------------------------------------------
     // 6b. Timeline page query with small (lateJoin) and large entry counts
@@ -427,13 +461,24 @@ export async function runChatBenchmarks(
       limit: timelinePageSize,
     });
     const entries2kPage2Ms = nowMs() - t2kP2Start;
-    const entries2kOrdered = isStrictlyDescendingTimeline([...page2k1.entries, ...page2k2.entries]);
+    const entries2kDeepOffset = Math.floor(expectedLateJoinTotal / 2);
+    const deepCursor2k = await fetchKeyAtOffset(targetDb, 1, entries2kDeepOffset);
+    const t2kDeepStart = nowMs();
+    const page2kDeep = await targetStore.timeline(1, {
+      beforeKey: deepCursor2k,
+      limit: timelinePageSize,
+    });
+    const entries2kDeepPageMs = nowMs() - t2kDeepStart;
+    const entries2kOrdered =
+      isStrictlyDescendingTimeline([...page2k1.entries, ...page2k2.entries]) &&
+      isStrictlyDescendingTimeline(page2kDeep.entries);
 
     const t2kLoopStart = nowMs();
     for (let i = 0; i < 10; i += 1) {
       await targetStore.timeline(1, { limit: timelinePageSize });
     }
     const entries2kAvgMs = (nowMs() - t2kLoopStart) / 10;
+    await closeAndDeleteTemp(targetDbName);
 
     progress(`6b: Inserting ${largeTimelineCount} unvalidated entries (query timing only)...`);
     await yieldToEventLoop();
@@ -483,10 +528,17 @@ export async function runChatBenchmarks(
       limit: timelinePageSize,
     });
     const entries20kPage2Ms = nowMs() - t20kP2Start;
-    const entries20kOrdered = isStrictlyDescendingTimeline([
-      ...page20k1.entries,
-      ...page20k2.entries,
-    ]);
+    const entries20kDeepOffset = Math.floor(largeTimelineCount / 2);
+    const deepCursor20k = await fetchKeyAtOffset(q20kDb, 1, entries20kDeepOffset);
+    const t20kDeepStart = nowMs();
+    const page20kDeep = await q20kStore.timeline(1, {
+      beforeKey: deepCursor20k,
+      limit: timelinePageSize,
+    });
+    const entries20kDeepPageMs = nowMs() - t20kDeepStart;
+    const entries20kOrdered =
+      isStrictlyDescendingTimeline([...page20k1.entries, ...page20k2.entries]) &&
+      isStrictlyDescendingTimeline(page20kDeep.entries);
 
     const t20kLoopStart = nowMs();
     for (let i = 0; i < 10; i += 1) {
@@ -494,6 +546,7 @@ export async function runChatBenchmarks(
     }
     const entries20kAvgMs = (nowMs() - t20kLoopStart) / 10;
     const entries20kDbBytes = await measureDatabaseSizeBytes(q20kDb);
+    await closeAndDeleteTemp(q20kDbName);
 
     // ------------------------------------------------------------------
     // 6c. Single sendText latency (sign + insert) and sequential sends
@@ -518,14 +571,13 @@ export async function runChatBenchmarks(
     const fiftySendsTotalMs = nowMs() - fiftyStart;
     const fiftySendsAvgMs = sequentialSendCount > 0 ? fiftySendsTotalMs / sequentialSendCount : 0;
 
-    // Close & delete all temporary DBs before reporting.
+    // Close & delete any remaining temporary DBs before reporting.
     progress('Cleaning up temporary benchmark DBs...');
-    for (let i = 0; i < openHandles.length; i += 1) {
-      await openHandles[i].close();
-    }
-    openHandles.length = 0;
-    for (let i = 0; i < tempNames.length; i += 1) {
-      await deleteDb(tempNames[i]);
+    await closeAndDeleteTemp(sendDbName);
+    for (const [name, handle] of openHandles.entries()) {
+      openHandles.delete(name);
+      await handle.close();
+      await deleteDb(name);
     }
     tempDbsDeleted = true;
 
@@ -550,16 +602,22 @@ export async function runChatBenchmarks(
         pageSize: timelinePageSize,
         entries2kPage1Count: page2k1.entries.length,
         entries2kPage2Count: page2k2.entries.length,
+        entries2kDeepOffset,
+        entries2kDeepPageCount: page2kDeep.entries.length,
         entries2kOrdered,
         entries2kPage1Ms,
         entries2kPage2Ms,
+        entries2kDeepPageMs,
         entries2kAvgMs,
         entries20kInsertMs,
         entries20kPage1Count: page20k1.entries.length,
         entries20kPage2Count: page20k2.entries.length,
+        entries20kDeepOffset,
+        entries20kDeepPageCount: page20kDeep.entries.length,
         entries20kOrdered,
         entries20kPage1Ms,
         entries20kPage2Ms,
+        entries20kDeepPageMs,
         entries20kAvgMs,
         entries20kDbBytes,
       },
@@ -579,11 +637,17 @@ export async function runChatBenchmarks(
     progress('Benchmarks complete');
     return report;
   } finally {
-    for (let i = 0; i < openHandles.length; i += 1) {
+    for (const [name, handle] of openHandles.entries()) {
+      openHandles.delete(name);
       try {
-        await openHandles[i].close();
+        await handle.close();
       } catch {
         // Ignore cleanup close error.
+      }
+      try {
+        await deleteDb(name);
+      } catch {
+        // Ignore cleanup delete error.
       }
     }
     for (let i = 0; i < tempNames.length; i += 1) {
@@ -612,9 +676,9 @@ export function formatChatBenchmarksReport(r: ChatBenchmarksReport): string {
     `  UI tick counter delta during sync: ${r.lateJoin.uiTickDelta}`,
     '',
     `6b) Timeline Page Query (${r.timelineQuery.pageSize} rows)`,
-    `  ${r.timelineQuery.smallCount} entries — page 1: ${r.timelineQuery.entries2kPage1Ms.toFixed(2)} ms | page 2 (keyset): ${r.timelineQuery.entries2kPage2Ms.toFixed(2)} ms | 10x avg: ${r.timelineQuery.entries2kAvgMs.toFixed(2)} ms`,
+    `  ${r.timelineQuery.smallCount} entries — first page: ${r.timelineQuery.entries2kPage1Ms.toFixed(2)} ms | deep page (offset ${r.timelineQuery.entries2kDeepOffset}): ${r.timelineQuery.entries2kDeepPageMs.toFixed(2)} ms | 10x avg: ${r.timelineQuery.entries2kAvgMs.toFixed(2)} ms`,
     `  ${r.timelineQuery.largeCount} entries (unvalidated insert, query timing only) — insert: ${r.timelineQuery.entries20kInsertMs.toFixed(0)} ms | DB: ${kb(r.timelineQuery.entries20kDbBytes)}`,
-    `  ${r.timelineQuery.largeCount} entries — page 1: ${r.timelineQuery.entries20kPage1Ms.toFixed(2)} ms | page 2 (keyset): ${r.timelineQuery.entries20kPage2Ms.toFixed(2)} ms | 10x avg: ${r.timelineQuery.entries20kAvgMs.toFixed(2)} ms`,
+    `  ${r.timelineQuery.largeCount} entries — first page: ${r.timelineQuery.entries20kPage1Ms.toFixed(2)} ms | deep page (offset ${r.timelineQuery.entries20kDeepOffset}): ${r.timelineQuery.entries20kDeepPageMs.toFixed(2)} ms | 10x avg: ${r.timelineQuery.entries20kAvgMs.toFixed(2)} ms`,
     '',
     '6c) sendText Latency (Ed25519 sign + SQLite insert)',
     `  Single sendText: ${r.sendText.singleSendMs.toFixed(2)} ms`,

@@ -50,15 +50,17 @@ describe('services/chatBenchmarks (injected SqlDatabase smoke tests)', () => {
       expect(report.lateJoin.entryVerifications).toBeLessThan(60);
       expect(report.lateJoin.targetDbBytes).toBeGreaterThan(0);
 
-      // 6b: exact page sizes and strict descending keyset ordering for both 60 and 200 entries
+      // 6b: exact page sizes (first, page 2, deep midpoint) and strict descending keyset ordering
       expect(report.timelineQuery.smallCount).toBe(60);
       expect(report.timelineQuery.entries2kPage1Count).toBe(25);
       expect(report.timelineQuery.entries2kPage2Count).toBe(25);
+      expect(report.timelineQuery.entries2kDeepPageCount).toBe(25);
       expect(report.timelineQuery.entries2kOrdered).toBe(true);
 
       expect(report.timelineQuery.largeCount).toBe(200);
       expect(report.timelineQuery.entries20kPage1Count).toBe(25);
       expect(report.timelineQuery.entries20kPage2Count).toBe(25);
+      expect(report.timelineQuery.entries20kDeepPageCount).toBe(25);
       expect(report.timelineQuery.entries20kOrdered).toBe(true);
       expect(report.timelineQuery.entries20kDbBytes).toBeGreaterThan(0);
 

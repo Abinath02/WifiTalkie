@@ -141,3 +141,27 @@ Persisted root-verified revocation records. Loaded before `certs` at startup via
 - `own_stream_ok` is restored to `'1'` only after:
   1. One `SyncSession` with a peer completes (`COMPLETE`), recovering the device's own stream head from peers, **or**
   2. The user explicitly invokes the override (`overrideOwnStreamUnknown()`).
+
+---
+
+## 6. On-Device Measurements (DEV Build)
+
+Measured on **Samsung Galaxy A16 (`SM-A165F`, arm64-v8a)** running an **Expo dev-client `__DEV__` build (Hermes)** with `expo-sqlite@58.0.18` using temporary databases deleted immediately after each stage (`runChatBenchmarks` in `src/services/chatBenchmarks.ts`). Release-build timings were not measured in this step.
+
+- **Uint8Array BLOB roundtrip**: `PASS`
+- **6a) Synthetic late join (2,000 entries across 3 synthetic authors: 667 / 667 / 666)**:
+  - Seed DB build (Ed25519 signs + inserts): `68980.5 ms`
+  - Late-join sync total: `40108.2 ms`
+  - Frames exchanged: `15`
+  - Entry Ed25519 verifications: `11`
+  - Cert Ed25519 verifications: `3`
+  - Target DB file size: `968.0 KiB (991232 B)`
+  - UI tick counter delta during sync (100 ms interval): `345`
+- **6b) Timeline page query (50 rows)**:
+  - 2,000 entries — first page: `62.80 ms`, deep page (offset 1,000): `72.83 ms`, 10x first-page avg: `45.84 ms`
+  - 20,000 entries (unvalidated `putEntries`, query timing only) — insert: `170673 ms`, DB size: `8632.0 KiB (8839168 B)`
+  - 20,000 entries — first page: `70.89 ms`, deep page (offset 10,000): `35.44 ms`, 10x first-page avg: `47.08 ms`
+- **6c) `sendText` latency (Ed25519 sign + SQLite insert)**:
+  - Single `sendText`: `145.28 ms`
+  - 50 sequential sends: `6054.6 ms` total (`121.09 ms/send`)
+- **Temp DB cleanup**: Verified `YES` on screen and via `run-as com.abinath.wifitalkie ls -la files/SQLite` (only `wifitalkie_chat.db` remained).
