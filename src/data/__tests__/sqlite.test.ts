@@ -13,6 +13,8 @@ import {
   generateTeamRoot,
   issueCert,
   issueRevocation,
+  type MemberCert,
+  type RevocationRecord,
   type SecretStore,
 } from '../../core/identity';
 import { EntryKind, InMemoryStore, LogWriter } from '../../core/log';
@@ -246,6 +248,87 @@ describe('SQLite migrations, directory persistence, and DB hygiene', () => {
       expect(dir2.summary()).toEqual(dir1.summary());
 
       await db2.close();
+    } finally {
+      tmp.cleanup();
+    }
+  });
+
+  it('certs and revocations key by full 32-byte peerId: two peers with identical first 8 bytes are both stored and retrievable', async () => {
+    const tmp = makeTempDbPath('prefix');
+    try {
+      const rng = makeRng(0x6009);
+      const root = generateTeamRoot(rng);
+      const db = openNodeSqlDatabase(tmp.file);
+      await migrateDatabase(db);
+      const dirStore = new SqliteDirectoryStorage(db);
+
+      const peerA = new Uint8Array(32).fill(0xaa);
+      const peerB = new Uint8Array(32).fill(0xaa);
+      peerB[8] = 0xbb; // identical first 8 bytes, differs at byte 8
+
+      const makeFakeCert = (
+        peerId: Uint8Array,
+        name: string
+      ): { cert: MemberCert; raw: Uint8Array } => {
+        const raw = new Uint8Array(180);
+        raw.set(peerId, 0);
+        const cert: MemberCert = {
+          version: 1,
+          teamId: root.teamId,
+          signingPub: rng.bytes(32),
+          agreementPub: rng.bytes(32),
+          role: MemberRole.MEMBER,
+          issuedAt: 1000,
+          notAfter: 0,
+          name,
+          peerId,
+          senderShortId: peerId.slice(0, 8),
+          signature: rng.bytes(64),
+        };
+        return { cert, raw };
+      };
+
+      const cA = makeFakeCert(peerA, 'PeerA');
+      const cB = makeFakeCert(peerB, 'PeerB');
+      expect(await dirStore.saveCert(cA.cert, cA.raw)).toBe(true);
+      expect(await dirStore.saveCert(cB.cert, cB.raw)).toBe(true);
+
+      const loadedCerts = await dirStore.loadAll();
+      expect(loadedCerts.certs.length).toBe(2);
+      expect(loadedCerts.certs.some((b) => bytesEqual(b, cA.raw))).toBe(true);
+      expect(loadedCerts.certs.some((b) => bytesEqual(b, cB.raw))).toBe(true);
+
+      // Same check for revocations: two revoked peers sharing identical first 8 bytes
+      const revPeerA = new Uint8Array(32).fill(0xcc);
+      const revPeerB = new Uint8Array(32).fill(0xcc);
+      revPeerB[8] = 0xdd;
+      const revRawA = new Uint8Array(137).fill(0x11);
+      const revRawB = new Uint8Array(137).fill(0x22);
+      const rA: RevocationRecord = {
+        version: 1,
+        teamId: root.teamId,
+        revokedPeerId: revPeerA,
+        revSeq: 1,
+        issuedAt: 1100,
+        signature: rng.bytes(64),
+      };
+      const rB: RevocationRecord = {
+        version: 1,
+        teamId: root.teamId,
+        revokedPeerId: revPeerB,
+        revSeq: 1,
+        issuedAt: 1100,
+        signature: rng.bytes(64),
+      };
+      expect(await dirStore.saveRevocation(rA, revRawA)).toBe(true);
+      expect(await dirStore.saveRevocation(rB, revRawB)).toBe(true);
+
+      const loadedAll = await dirStore.loadAll();
+      expect(loadedAll.revocations.length).toBe(2);
+      expect(loadedAll.revocations.some((b) => bytesEqual(b, revRawA))).toBe(true);
+      expect(loadedAll.revocations.some((b) => bytesEqual(b, revRawB))).toBe(true);
+
+      await db.close();
     } finally {
       tmp.cleanup();
     }
