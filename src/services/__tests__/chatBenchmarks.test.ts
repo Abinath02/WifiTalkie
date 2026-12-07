@@ -70,6 +70,7 @@ describe('services/chatBenchmarks (injected SqlDatabase smoke tests)', () => {
       // Report formatter produces readable output
       const text = formatChatBenchmarksReport(report);
       expect(text).toContain('60 entries, 3 authors');
+      expect(text).toContain('interval: 100 ms, expected: ~');
       expect(text).toContain('200 entries');
       expect(text).toContain('Temp DBs deleted: YES');
     } finally {

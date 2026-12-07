@@ -17,7 +17,14 @@ import {
   type RevocationRecord,
   type SecretStore,
 } from '../../core/identity';
-import { EntryKind, InMemoryStore, LogWriter } from '../../core/log';
+import {
+  EntryKind,
+  InMemoryStore,
+  LogWriter,
+  ZERO_HASH,
+  createSignedEntry,
+  type LogEntry,
+} from '../../core/log';
 import { bytesEqual, bytesToHex } from '../../core/protocol';
 import {
   CURRENT_SCHEMA_VERSION,
@@ -27,7 +34,7 @@ import {
   migrateDatabase,
 } from '../index';
 import { runLogStoreContract } from '../testing/logStoreContract';
-import { openNodeSqlDatabase } from '../testing/nodeSqliteAdapter';
+import { openNodeSqlDatabase, wrapCountingSqlDatabase } from '../testing/nodeSqliteAdapter';
 
 function makeRng(seed: number): RandomSource {
   let state = seed >>> 0 || 1;
@@ -70,17 +77,13 @@ runLogStoreContract('InMemoryStore', async () => ({
 // 2. Run the EXACT SAME shared LogStore contract against SqliteLogStore (file-backed node:sqlite)
 runLogStoreContract('SqliteLogStore (node:sqlite)', async () => {
   const tmp = makeTempDbPath('contract');
-  let failOnInsertIdx = -1;
-  let insertsInBatch = 0;
+  let failOnStreamsUpsert = false;
 
   let db = openNodeSqlDatabase(tmp.file, {
     onRun(sql) {
-      if (failOnInsertIdx > 0 && sql.trimStart().startsWith('INSERT INTO entries')) {
-        insertsInBatch += 1;
-        if (insertsInBatch === failOnInsertIdx) {
-          failOnInsertIdx = -1;
-          throw new Error('Injected mid-batch failure');
-        }
+      if (failOnStreamsUpsert && sql.trimStart().startsWith('INSERT INTO streams')) {
+        failOnStreamsUpsert = false;
+        throw new Error('Injected mid-batch failure');
       }
     },
   });
@@ -93,8 +96,7 @@ runLogStoreContract('SqliteLogStore (node:sqlite)', async () => {
   return {
     store,
     failMidBatchOnNextPut: () => {
-      insertsInBatch = 0;
-      failOnInsertIdx = 3; // fail on 3rd entry insert mid-batch
+      failOnStreamsUpsert = true; // fail after entries INSERT has run inside the transaction
     },
     reopen: async () => {
       await db.close();
@@ -473,6 +475,123 @@ describe('SQLite migrations, directory persistence, and DB hygiene', () => {
       }
 
       await db.close();
+    } finally {
+      tmp.cleanup();
+    }
+  });
+
+  it('batch of 500 entries executes constant statements per chunk and a mid-batch chunk failure stores NOTHING', async () => {
+    const tmp = makeTempDbPath('perf-500');
+    try {
+      const rng = makeRng(0x5500);
+      const authors = [
+        generateDeviceIdentity(rng),
+        generateDeviceIdentity(rng),
+        generateDeviceIdentity(rng),
+      ];
+      const buildMultiAuthorBatch = (
+        count: number,
+        startSeqs: number[],
+        prevHashes: Uint8Array[],
+        baseTime: number
+      ): LogEntry[] => {
+        const out: LogEntry[] = [];
+        for (let i = 0; i < count; i += 1) {
+          const idx = i % authors.length;
+          const seq = startSeqs[idx] + 1;
+          startSeqs[idx] = seq;
+          const entry = createSignedEntry(
+            {
+              kind: EntryKind.CHAT_TEXT,
+              roomId: 1,
+              authorPeerId: authors[idx].peerId,
+              seq,
+              prevHash: prevHashes[idx],
+              claimedAt: baseTime + i,
+              payload: `Batch message #${i + 1}`,
+            },
+            authors[idx].signingPrivateKey
+          );
+          prevHashes[idx] = entry.entryHash;
+          out.push(entry);
+        }
+        return out;
+      };
+
+      const seqs = [0, 0, 0];
+      const prevs: Uint8Array[] = [ZERO_HASH.slice(), ZERO_HASH.slice(), ZERO_HASH.slice()];
+      const first500 = buildMultiAuthorBatch(500, seqs, prevs, 1_700_000_000);
+      const next500 = buildMultiAuthorBatch(500, seqs, prevs, 1_700_001_000);
+
+      let failOnEntryChunk = -1;
+      let entryChunksSeen = 0;
+      const rawDb = openNodeSqlDatabase(tmp.file, {
+        onRun(sql) {
+          if (failOnEntryChunk > 0 && sql.trimStart().startsWith('INSERT INTO entries')) {
+            entryChunksSeen += 1;
+            if (entryChunksSeen === failOnEntryChunk) {
+              failOnEntryChunk = -1;
+              throw new Error('Injected failure on 2nd INSERT chunk');
+            }
+          }
+        },
+      });
+      const countingDb = wrapCountingSqlDatabase(rawDb);
+      const mig = await migrateDatabase(countingDb);
+      expect(mig.ok).toBe(true);
+      const store = new SqliteLogStore(countingDb);
+
+      // 1. Mid-batch failure on 2nd multi-row INSERT chunk (after 250 rows inserted) stores NOTHING.
+      entryChunksSeen = 0;
+      failOnEntryChunk = 2;
+      await expect(store.putEntries(first500)).rejects.toThrow(
+        /Injected failure on 2nd INSERT chunk/
+      );
+      expect(entryChunksSeen).toBe(2);
+      const countRowsAfterFail = await countingDb.all<{ c: number }>(
+        'SELECT COUNT(*) AS c FROM entries'
+      );
+      expect(Number(countRowsAfterFail[0].c)).toBe(0);
+      expect(await store.getStreams()).toEqual([]);
+      expect(await store.getEntry(1, authors[0].peerId, 1)).toBeNull();
+
+      // 2. First successful 500-entry batch: 1 tx, 1 SELECT streams + 2 INSERT chunks (250+250) + 1 UPSERT streams = 4 stmts
+      // (PRAGMA compile_options was already cached during the failed attempt above).
+      countingDb.resetCounts();
+      const res1 = await store.putEntries(first500);
+      expect(res1).toEqual({ ok: true, storedCount: 500, skippedCount: 0 });
+      const c1 = countingDb.getCounts();
+      expect(c1.transactions).toBe(1);
+      expect(c1.totalStatements).toBe(4);
+      expect(
+        c1.executedSql.filter((s) => s.trimStart().startsWith('INSERT INTO entries')).length
+      ).toBe(2);
+
+      // 3. Second 500-entry batch (strictly appending above maxSeq): also 1 tx, 4 statements total (0 dup-check, 0 tail scan).
+      countingDb.resetCounts();
+      const res2 = await store.putEntries(next500);
+      expect(res2).toEqual({ ok: true, storedCount: 500, skippedCount: 0 });
+      const c2 = countingDb.getCounts();
+      expect(c2.transactions).toBe(1);
+      expect(c2.totalStatements).toBe(4);
+
+      // 4. getEntry above maxSeq and getEntry at maxSeq use the commit-safe stream cache (0 SQL statements).
+      countingDb.resetCounts();
+      expect(await store.getEntry(1, authors[0].peerId, seqs[0] + 1)).toBeNull();
+      const latest = await store.getEntry(1, authors[0].peerId, seqs[0]);
+      expect(latest?.seq).toBe(seqs[0]);
+      expect(countingDb.getCounts().totalStatements).toBe(0);
+
+      // 5. Reopen fresh handle and confirm all 1,000 entries and stream heads persisted cleanly.
+      await countingDb.close();
+      const reopenDb = openNodeSqlDatabase(tmp.file);
+      const remig = await migrateDatabase(reopenDb);
+      expect(remig.ok).toBe(true);
+      const reopenedStore = new SqliteLogStore(reopenDb);
+      const streams = await reopenedStore.getStreams();
+      expect(streams.length).toBe(3);
+      expect(streams.reduce((acc, s) => acc + s.head, 0)).toBe(1000);
+      await reopenDb.close();
     } finally {
       tmp.cleanup();
     }

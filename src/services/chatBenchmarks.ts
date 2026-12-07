@@ -121,6 +121,8 @@ export interface LateJoinBenchmarkResult {
   certVerifications: number;
   targetDbBytes: number;
   uiTickDelta: number;
+  uiTickIntervalMs: number;
+  uiTickExpected: number;
 }
 
 function isStrictlyDescendingTimeline(entries: readonly LogEntry[]): boolean {
@@ -201,6 +203,8 @@ export interface RunChatBenchmarksOptions {
   deleteDatabase: (name: string) => Promise<void>;
   onProgress?: (stage: string) => void;
   getTickCount?: () => number;
+  /** Interval in ms of the UI tick counter (default: 100 ms). */
+  uiTickIntervalMs?: number;
   /** Per-author entry counts for 6a (default: [667, 667, 666] = 2,000 entries). */
   lateJoinCounts?: readonly number[];
   /** Unvalidated row count for 6b large timeline query (default: 20,000). */
@@ -228,6 +232,7 @@ export async function runChatBenchmarks(
   const deleteDb = options.deleteDatabase;
   const progress = options.onProgress ?? (() => undefined);
   const getTicks = options.getTickCount ?? (() => 0);
+  const uiTickIntervalMs = options.uiTickIntervalMs ?? 100;
   const authorCounts = options.lateJoinCounts ?? [667, 667, 666];
   const expectedLateJoinTotal = authorCounts.reduce((acc, n) => acc + n, 0);
   const largeTimelineCount = options.largeTimelineCount ?? 20_000;
@@ -595,6 +600,8 @@ export async function runChatBenchmarks(
         certVerifications,
         targetDbBytes,
         uiTickDelta,
+        uiTickIntervalMs,
+        uiTickExpected: uiTickIntervalMs > 0 ? syncTotalMs / uiTickIntervalMs : 0,
       },
       timelineQuery: {
         smallCount: expectedLateJoinTotal,
@@ -673,7 +680,7 @@ export function formatChatBenchmarksReport(r: ChatBenchmarksReport): string {
     `  Entry Ed25519 verifications: ${r.lateJoin.entryVerifications}`,
     `  Cert Ed25519 verifications: ${r.lateJoin.certVerifications}`,
     `  Target DB file size: ${kb(r.lateJoin.targetDbBytes)}`,
-    `  UI tick counter delta during sync: ${r.lateJoin.uiTickDelta}`,
+    `  UI tick counter delta during sync: ${r.lateJoin.uiTickDelta} (interval: ${r.lateJoin.uiTickIntervalMs} ms, expected: ~${r.lateJoin.uiTickExpected.toFixed(1)})`,
     '',
     `6b) Timeline Page Query (${r.timelineQuery.pageSize} rows)`,
     `  ${r.timelineQuery.smallCount} entries — first page: ${r.timelineQuery.entries2kPage1Ms.toFixed(2)} ms | deep page (offset ${r.timelineQuery.entries2kDeepOffset}): ${r.timelineQuery.entries2kDeepPageMs.toFixed(2)} ms | 10x avg: ${r.timelineQuery.entries2kAvgMs.toFixed(2)} ms`,

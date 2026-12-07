@@ -27,6 +27,86 @@ export interface NodeSqlOptions {
   onRun?: (sql: string, callIndex: number) => void;
 }
 
+export interface SqlStatementCounts {
+  totalStatements: number;
+  execCount: number;
+  runCount: number;
+  allCount: number;
+  transactions: number;
+  executedSql: string[];
+}
+
+export interface CountingSqlDatabase extends SqlDatabase {
+  getCounts(): SqlStatementCounts;
+  resetCounts(): void;
+}
+
+/**
+ * Wraps any `SqlDatabase` (such as `openNodeSqlDatabase`) to count executed SQL statements
+ * and committed transactions for performance regression tests.
+ */
+export function wrapCountingSqlDatabase(inner: SqlDatabase): CountingSqlDatabase {
+  let execCount = 0;
+  let runCount = 0;
+  let allCount = 0;
+  let transactions = 0;
+  let executedSql: string[] = [];
+
+  const wrapExec = (target: SqlExecutor): SqlExecutor => ({
+    async exec(sql: string): Promise<void> {
+      execCount += 1;
+      executedSql.push(sql);
+      await target.exec(sql);
+    },
+    async run(sql: string, params?: readonly SqlBindValue[]): Promise<SqlRunResult> {
+      runCount += 1;
+      executedSql.push(sql);
+      return target.run(sql, params);
+    },
+    async all<T extends Record<string, unknown>>(
+      sql: string,
+      params?: readonly SqlBindValue[]
+    ): Promise<T[]> {
+      allCount += 1;
+      executedSql.push(sql);
+      return target.all<T>(sql, params);
+    },
+  });
+
+  const root = wrapExec(inner);
+
+  return {
+    exec: root.exec,
+    run: root.run,
+    all: root.all,
+    async transaction<T>(fn: (tx: SqlExecutor) => Promise<T>): Promise<T> {
+      const result = await inner.transaction((tx) => fn(wrapExec(tx)));
+      transactions += 1;
+      return result;
+    },
+    close(): Promise<void> {
+      return inner.close();
+    },
+    getCounts(): SqlStatementCounts {
+      return {
+        totalStatements: execCount + runCount + allCount,
+        execCount,
+        runCount,
+        allCount,
+        transactions,
+        executedSql: [...executedSql],
+      };
+    },
+    resetCounts(): void {
+      execCount = 0;
+      runCount = 0;
+      allCount = 0;
+      transactions = 0;
+      executedSql = [];
+    },
+  };
+}
+
 /**
  * Jest/Node SQLite adapter backed by Node.js built-in `node:sqlite` (`DatabaseSync`, Node 24+).
  * Serializes `transaction()` through an in-process FIFO queue matching `expoSql.ts`.
