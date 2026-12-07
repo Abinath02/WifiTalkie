@@ -21,6 +21,8 @@ interface ChatDebugScreenProps {
   onClose: () => void;
 }
 
+const UI_TICK_INTERVAL_MS = 100;
+
 /**
  * __DEV__-only Chat & SQLite Persistence Debug Screen.
  * Shows room picker, keyset-paginated timeline, sendText, per-stream heads,
@@ -67,7 +69,7 @@ export function ChatDebugScreen({ onClose }: ChatDebugScreenProps) {
     const id = setInterval(() => {
       tickRef.current += 1;
       setUiTicks(tickRef.current);
-    }, 100);
+    }, UI_TICK_INTERVAL_MS);
     return () => clearInterval(id);
   }, []);
 
@@ -122,6 +124,7 @@ export function ChatDebugScreen({ onClose }: ChatDebugScreenProps) {
         deleteDatabase: deleteExpoSqlDatabase,
         onProgress: (stage) => setBenchStage(stage),
         getTickCount: () => tickRef.current,
+        uiTickIntervalMs: UI_TICK_INTERVAL_MS,
       });
       setBenchReport(report);
       setBenchStage('Completed');

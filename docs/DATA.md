@@ -146,22 +146,20 @@ Persisted root-verified revocation records. Loaded before `certs` at startup via
 
 ## 6. On-Device Measurements (DEV Build)
 
-Measured on **Samsung Galaxy A16 (`SM-A165F`, arm64-v8a)** running an **Expo dev-client `__DEV__` build (Hermes)** with `expo-sqlite@58.0.18` using temporary databases deleted immediately after each stage (`runChatBenchmarks` in `src/services/chatBenchmarks.ts`). Release-build timings were not measured in this step.
+Measured on **Samsung Galaxy A16 (`SM-A165F`, arm64-v8a)** running an **Expo dev-client `__DEV__` build (Hermes)** with `expo-sqlite@58.0.18` (SQLite `3.53.3`, `MAX_VARIABLE_NUMBER=32766`, `journal_mode=wal`, `synchronous=NORMAL`) using temporary databases deleted immediately after each stage (`runChatBenchmarks` in `src/services/chatBenchmarks.ts`). Release-build timings were not measured.
 
-- **Uint8Array BLOB roundtrip**: `PASS`
-- **6a) Synthetic late join (2,000 entries across 3 synthetic authors: 667 / 667 / 666)**:
-  - Seed DB build (Ed25519 signs + inserts): `68980.5 ms`
-  - Late-join sync total: `40108.2 ms`
-  - Frames exchanged: `15`
-  - Entry Ed25519 verifications: `11`
-  - Cert Ed25519 verifications: `3`
-  - Target DB file size: `968.0 KiB (991232 B)`
-  - UI tick counter delta during sync (100 ms interval): `345`
-- **6b) Timeline page query (50 rows)**:
-  - 2,000 entries — first page: `62.80 ms`, deep page (offset 1,000): `72.83 ms`, 10x first-page avg: `45.84 ms`
-  - 20,000 entries (unvalidated `putEntries`, query timing only) — insert: `170673 ms`, DB size: `8632.0 KiB (8839168 B)`
-  - 20,000 entries — first page: `70.89 ms`, deep page (offset 10,000): `35.44 ms`, 10x first-page avg: `47.08 ms`
-- **6c) `sendText` latency (Ed25519 sign + SQLite insert)**:
-  - Single `sendText`: `145.28 ms`
-  - 50 sequential sends: `6054.6 ms` total (`121.09 ms/send`)
-- **Temp DB cleanup**: Verified `YES` on screen and via `run-as com.abinath.wifitalkie ls -la files/SQLite` (only `wifitalkie_chat.db` remained).
+| Metric (Hermes DEV, Galaxy A16)                                 |      Baseline (`sqlite-store`) |      Optimized (`sqlite-perf`) |
+| --------------------------------------------------------------- | -----------------------------: | -----------------------------: |
+| Uint8Array BLOB roundtrip                                       |                         `PASS` |                         `PASS` |
+| **6a)** Seed DB build (2,000 Ed25519 signs + inserts)           |                   `68980.5 ms` |                   `43166.6 ms` |
+| **6a)** Late-join sync total (2,000 entries, 3 authors)         |                   `40108.2 ms` |                **`3970.1 ms`** |
+| **6a)** Frames / Entry verifications / Cert verifications       |                  `15 / 11 / 3` |                  `15 / 11 / 3` |
+| **6a)** Target DB file size                                     |         `968.0 KiB (991232 B)` |         `968.0 KiB (991232 B)` |
+| **6a)** UI tick delta (`100 ms` interval)                       |      `345` (expected `~401.1`) |        `34` (expected `~39.7`) |
+| **6b)** 2,000 entries — first / deep (offset 1,000) / 10x avg   | `62.80` / `72.83` / `45.84 ms` | `68.08` / `35.11` / `45.40 ms` |
+| **6b)** 20,000 unvalidated inserts (query timing only)          |                    `170673 ms` |                 **`16059 ms`** |
+| **6b)** 20,000 entries DB size                                  |       `8632.0 KiB (8839168 B)` |       `8632.0 KiB (8839168 B)` |
+| **6b)** 20,000 entries — first / deep (offset 10,000) / 10x avg | `70.89` / `35.44` / `47.08 ms` | `59.32` / `33.21` / `44.05 ms` |
+| **6c)** Single `sendText` (Ed25519 sign + SQLite insert)        |                    `145.28 ms` |                **`107.84 ms`** |
+| **6c)** 50 sequential sends total (avg/send)                    |      `6054.6 ms` (`121.09 ms`) |   **`4287.2 ms` (`85.74 ms`)** |
+| Temp DB cleanup (`files/SQLite` verified)                       |                          `YES` |                          `YES` |
