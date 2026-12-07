@@ -1,0 +1,20 @@
+allprojects {
+  afterEvaluate { project ->
+    if (project.plugins.hasPlugin("com.android.application")) {
+      project.android {
+        externalNativeBuild {
+          cmake {
+            buildStagingDirectory = new File("C:/wtx")
+          }
+        }
+        defaultConfig {
+          externalNativeBuild {
+            cmake {
+              arguments "-DCMAKE_OBJECT_PATH_MAX=200"
+            }
+          }
+        }
+      }
+    }
+  }
+}
