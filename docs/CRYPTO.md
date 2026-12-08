@@ -37,6 +37,9 @@ Every Ed25519 signature and HKDF expansion uses a unique ASCII domain prefix:
 | `"WT1/hs-r"`             | Ed25519 signature prefix for session handshake HS2 (`SESSION.md`)     |
 | `"WT1/hs-i"`             | Ed25519 signature prefix for session handshake HS3 (`SESSION.md`)     |
 | `"WT1/hs-keys"`          | HKDF `info` for deriving session keys `kI2R \|\| kR2I` (`SESSION.md`) |
+| `"WT1/hs-r"`             | Ed25519 signature prefix for session handshake HS2 (`SESSION.md`)     |
+| `"WT1/hs-i"`             | Ed25519 signature prefix for session handshake HS3 (`SESSION.md`)     |
+| `"WT1/hs-keys"`          | HKDF `info` for deriving session keys `kI2R \|\| kR2I` (`SESSION.md`) |
 
 ### Pure Core Requirements
 
