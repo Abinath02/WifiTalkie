@@ -68,8 +68,9 @@ export function SelfTestPanel() {
       </View>
 
       <Text style={styles.subtitle}>
-        Runs all crypto.json, packets.json, and floor.json vectors plus Hermes checks and fast
-        benchmarks. Enable the switch below to include slow scrypt (log2N=14 & 15) benchmarks.
+        Runs all crypto.json, packets.json, floor.json, and session.json vectors plus Hermes checks,
+        live session handshake/channel, and fast benchmarks. Enable the switch below to include slow
+        scrypt (log2N=14 & 15) benchmarks.
       </Text>
 
       <View style={styles.switchRow}>
