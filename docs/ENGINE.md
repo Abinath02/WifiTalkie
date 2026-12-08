@@ -158,3 +158,15 @@ React Native's JS runtime (and Expo module instances such as `WtEngineModule`) a
   - `EngineService` stays foregrounded with its existing notification.
   - Locks are not re-acquired or duplicated.
   - The newly loaded JS calls `getStatus()` and immediately observes `{ state: 'RUNNING', ... }` matching the real native state.
+
+---
+
+## 10. On-Device Verification Notes (Step 5a — Samsung Galaxy A16, Android 16 / SDK 36)
+
+Verified on `SM-A165F` (`ro.build.version.release = 16`, `ro.build.version.sdk = 36`, `arm64-v8a` DEV build):
+
+- **Microphone FGS enforcement**: Starting without `RECORD_AUDIO` fails fast with `PERMISSION_RECORD_AUDIO_DENIED` (no service, no notification). With `RECORD_AUDIO` granted, `EngineService` runs with `isForeground=true`, `foregroundId=1001`, `types=0x00000080` (`FOREGROUND_SERVICE_TYPE_MICROPHONE`).
+- **Locks**: While `RUNNING`, `dumpsys power` shows one `PARTIAL_WAKE_LOCK 'wt:engine'` and `dumpsys wifi` shows one `WifiLock{wt:wifi type=4}` (`WIFI_MODE_FULL_LOW_LATENCY`) and one `Multicaster{wt:mcast}`. Double-start and JS reload preserve the single service, notification, and lock instances without duplication; stopping via JS or notification `"Stop"` removes the notification and releases all three locks.
+- **Process priority (`oom_score_adj`)**: Backgrounded with engine `RUNNING`, `curProcState=4` (`oom: cur=50` immediately after Home, `cur=200` after 3 minutes). Backgrounded without the engine running, `curProcState=15` (`oom: cur=700`).
+- **Swipe from Recents (`onTaskRemoved`)**: `EngineService.onTaskRemoved()` fired cleanly, emitted `STOPPED` (`reason: 'task_removed'`), removed the notification, released all locks, and stopped the service; the cached process itself remained alive in the background without crashing.
+- **`POST_NOTIFICATIONS` denied**: `EngineService` still enters `RUNNING` (`isForeground=true`, `types=0x00000080`) with no crash, while Android 16 suppresses the notification from the notification shade (`importance=NONE`).
