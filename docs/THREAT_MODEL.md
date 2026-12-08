@@ -82,3 +82,36 @@ Spec: [LOG_AND_SYNC.md](LOG_AND_SYNC.md).
 - **`claimedAt` honesty**: the timestamp is the author's claim, used only for display ordering; an author can backdate or postdate entries and thereby influence timeline position (never validity).
 - **Local storage tampering**: certs and revocations loaded from local storage are trusted without re-verification (performance: 45 ms per cert). An attacker who can modify app storage is equivalent to a compromised endpoint.
 - **Metadata**: stream lists (`roomId`, author `peerId`s, heads) are visible to the sync peer.
+
+---
+
+## 5. Authenticated Encrypted Peer Session Channel (step 4c)
+
+Spec: [SESSION.md](SESSION.md). This layer wraps TCP peer-to-peer traffic (delta sync, live chat, and future file transfers) in a mutually authenticated SIGMA-style handshake and an ordered AES-256-GCM record layer. UDP voice and floor control keep the room-key AEAD (section 2) and do not use this channel.
+
+### 5.1 What this layer protects against
+
+- **Passive and active outsiders on the Wi-Fi for sync/chat/file traffic**:
+  - Passive observers cannot read encrypted `RECORD` payloads (summaries, chat entries, directory updates, or file chunks).
+  - Active attackers without a valid root-signed, non-revoked team member certificate cannot complete the handshake, impersonate a team member, or inject/modify/replay/reorder records (any tampered, reordered, duplicate, or dropped record fails AES-256-GCM authentication and fatally closes the channel).
+- **Forward secrecy for past sessions**:
+  - Each session derives fresh directional AES-256-GCM keys (`kI2R`, `kR2I`) from fresh per-session X25519 ephemeral keypairs bound to the full handshake transcript (`H3`). Ephemeral private keys and the shared secret are zeroized immediately after key derivation (best-effort in JS), so later compromise of a device's long-term Ed25519 signing key or the team root key does not expose previously recorded sessions.
+- **Peer identity confusion & self-connection**:
+  - Both ends bind the transcript signature to the peer's root-verified certificate (`peerId = SHA-256(signingPub)`), reject self-connections (`peerId == ownPeerId`), and support discovery-pinned `expectedPeerId` verification.
+
+### 5.2 Known limitations (explicit)
+
+- **KNOWN LIMITATION — Cleartext member certificates in `HS2`/`HS3`**:
+  - Member certificates (including member callsigns, public keys, roles, and `teamId`) travel in cleartext in `HS2` and `HS3`. A passive observer on the Wi-Fi network therefore learns `teamId` and which team members are communicating. Encrypting `HS3` (and/or `HS2` under an early ephemeral key) is a possible later hardening.
+- **KNOWN LIMITATION — Delayed revocation enforcement**:
+  - A revocation takes effect only after the signed revocation record has been synced to a device. A revoked member can still complete a handshake with any device that has not yet received that revocation record.
+- **KNOWN LIMITATION — Responder certificate disclosure (SIGMA-I property)**:
+  - The responder reveals its certificate in `HS2` before the initiator has proven team membership in `HS3`. An active attacker who knows `teamId` can fetch a member's certificate by sending a structurally valid `HS1`.
+- **KNOWN LIMITATION — Room privacy gap (until the Rooms step)**:
+  - Log entry payloads are stored in plaintext and protected only in transit by this peer-to-peer channel. A team member who does not hold a room's symmetric key can still complete a session handshake and request entries of any room during sync. The upcoming Rooms step must add payload encryption or a signed per-room member ACL.
+
+### 5.3 What this layer does NOT cover
+
+- **Traffic metadata**: Who connects to whom, connection timing, record sizes, and traffic volume remain visible to an observer on the local Wi-Fi network.
+- **Compromised endpoint device**: Malware or physical root access on a member's phone can read keys, plaintext records, or stored chat logs directly from memory/storage.
+- **Denial of Service (CPU exhaustion after `teamId` knowledge)**: While bogus `HS1` frames with a wrong `teamId` are rejected before X25519/Ed25519 work, an attacker who learns `teamId` (for example by passively observing a single `HS1`) can open TCP connections and burn roughly **~90 ms** of responder CPU per bogus `HS1` (ephemeral X25519 + Ed25519 `HS2` sign). Connection rate limiting and handshake deadlines belong to the transport/caller layer.
