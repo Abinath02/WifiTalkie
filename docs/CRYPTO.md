@@ -23,17 +23,23 @@ All multi-byte integers are **big-endian**. All structures use exact binary layo
 
 Every Ed25519 signature and HKDF expansion uses a unique ASCII domain prefix:
 
-| Label                    | Used For                                                          |
-| ------------------------ | ----------------------------------------------------------------- |
-| `"WT1/cert"`             | Ed25519 signature prefix for Member Certificates                  |
-| `"WT1/joinreq"`          | Ed25519 signature prefix for JoinRequests (proof of possession)   |
-| `"WT1/revoke"`           | Ed25519 signature prefix for Revocation Records                   |
-| `"WT1/keygrant"`         | Ed25519 signature prefix for KeyGrants                            |
-| `"WT1/keywrap"`          | HKDF `info` for X25519 KeyGrant wrapping key + nonce              |
-| `"WT1/pkt"`              | HKDF `info` prefix for per-tuple VOICE/FLOOR AEAD subkey          |
-| `"WT1/backup"`           | HKDF `info` for deriving the AES-256-GCM key from scrypt output   |
-| `"WT1/backup" \|\| 0x02` | HKDF `info` (11 bytes) for the WTB1 kdfId 2 recovery-code key     |
-| `"WT1/entry"`            | Ed25519 signature prefix for chat log entries (`LOG_AND_SYNC.md`) |
+| Label                    | Used For                                                              |
+| ------------------------ | --------------------------------------------------------------------- |
+| `"WT1/cert"`             | Ed25519 signature prefix for Member Certificates                      |
+| `"WT1/joinreq"`          | Ed25519 signature prefix for JoinRequests (proof of possession)       |
+| `"WT1/revoke"`           | Ed25519 signature prefix for Revocation Records                       |
+| `"WT1/keygrant"`         | Ed25519 signature prefix for KeyGrants                                |
+| `"WT1/keywrap"`          | HKDF `info` for X25519 KeyGrant wrapping key + nonce                  |
+| `"WT1/pkt"`              | HKDF `info` prefix for per-tuple VOICE/FLOOR AEAD subkey              |
+| `"WT1/backup"`           | HKDF `info` for deriving the AES-256-GCM key from scrypt output       |
+| `"WT1/backup" \|\| 0x02` | HKDF `info` (11 bytes) for the WTB1 kdfId 2 recovery-code key         |
+| `"WT1/entry"`            | Ed25519 signature prefix for chat log entries (`LOG_AND_SYNC.md`)     |
+| `"WT1/hs-r"`             | Ed25519 signature prefix for session handshake HS2 (`SESSION.md`)     |
+| `"WT1/hs-i"`             | Ed25519 signature prefix for session handshake HS3 (`SESSION.md`)     |
+| `"WT1/hs-keys"`          | HKDF `info` for deriving session keys `kI2R \|\| kR2I` (`SESSION.md`) |
+| `"WT1/hs-r"`             | Ed25519 signature prefix for session handshake HS2 (`SESSION.md`)     |
+| `"WT1/hs-i"`             | Ed25519 signature prefix for session handshake HS3 (`SESSION.md`)     |
+| `"WT1/hs-keys"`          | HKDF `info` for deriving session keys `kI2R \|\| kR2I` (`SESSION.md`) |
 
 ### Pure Core Requirements
 

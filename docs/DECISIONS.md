@@ -220,3 +220,18 @@ Running record of significant architectural, tooling, and platform decisions.
   2. Keep `PRAGMA journal_mode = WAL` inside `migrateDatabase()` (after verifying `user_version <= CURRENT_SCHEMA_VERSION`) because `journal_mode` is persisted in the SQLite file header whereas `synchronous` is per-connection; applying `CONNECTION_PRAGMAS_SQL` on open writes zero bytes to disk, preserving `SCHEMA_TOO_NEW` immutability.
   3. Expose the read-back `PRAGMA synchronous` and `PRAGMA journal_mode` values on `PublicChatState` and display them on `ChatDebugScreen` (`__DEV__`).
 - **Rationale**: In SQLite WAL mode with `synchronous = NORMAL`, a sudden power loss can roll back the latest committed transactions. If a device broadcasts a signed chat entry and then loses power before the WAL frame is fsynced, reopening the database without that entry would cause the next local send to reuse the same `seq` with different content, producing permanent author equivocation. `OWN_HEAD_UNKNOWN` only catches a lost database file, not a rolled-back tail commit. Setting `synchronous = FULL` on every connection prevents silent tail-commit loss.
+
+---
+
+## ADR-018: Authenticated Peer Session Channel Choices (`session-channel`, step 4c)
+
+- **Date**: 2026-12-08
+- **Status**: Accepted
+- **Decisions (resolving open design points; simplest option taken)**:
+  1. **Envelope codec kept inside `src/core/session` (`src/core/sync` untouched)**: `src/core/sync/frames.ts` continues to decode sync frame types `1..5` (which now travel inside `RECORD` plaintext messages) with zero changes to `src/core/sync` or `spec/vectors/log.json`. `src/core/session/frames.ts` implements the identical 6-byte big-endian envelope (`type u8 | version u8 (1) | length u32 BE | body`) for session types `16..19` (`HS1`, `HS2`, `HS3`, `RECORD`).
+  2. **Session domain labels defined in `src/core/session`**: `"WT1/hs-r"`, `"WT1/hs-i"`, and `"WT1/hs-keys"` are documented in `docs/CRYPTO.md` and declared as constants in `src/core/session/types.ts` (avoiding edits outside `src/core/session`).
+  3. **Transcript hash scope (`H2`, `H3`)**: `H2` hashes `hs1Body || hs2Body[0 .. 66 + certLenR - 1]` and `H3` hashes `hs1Body || hs2Body || hs3Body[0 .. 2 + certLenI - 1]` (exact body bytes, excluding the 6-byte outer frame headers).
+  4. **Handshake deadline API**: `Handshake` takes an injected `clock: Clock` (`nowSec()`) and an optional `deadlineSec?: number`. Expiration uses `clock.nowSec() >= deadlineSec` (matching `notAfter` in `CRYPTO.md`), is checked on `start()` and `receive()`, and is exposed via `handshake.deadlineSec` and `handshake.isExpired(nowSec?)`.
+  5. **Bad flag sequence rules on fragmented records**: Besides rejecting `flag` outside `{0, 1}`, a non-final fragment (`flag = 1`) with an empty chunk (`0` bytes) is rejected (`BAD_FLAG`) so a peer cannot send unbounded empty continuation records, and an empty final fragment (`flag = 0, len = 0`) after prior `flag = 1` fragments is rejected (`BAD_FLAG`). Empty messages (`0` bytes) are encoded as a single `flag = 0`, 0-byte chunk record (`23` wire bytes).
+  6. **Atomic counter hard limit (`0xFFFFFFF0`)**: `SecureChannel.seal(message)` checks `sendCounter + neededFragments > 0xFFFFFFF0` before emitting any fragments; if exceeded, it refuses with `COUNTER_LIMIT`, closes the channel, and zeroizes session keys without emitting partial records.
+  7. **Zeroization**: `ephPrivI`, `ephPrivR`, `shared`, and closed-channel `sendKey`/`recvKey` are overwritten via `.fill(0)`. Because JS/Hermes cannot guarantee GC/intermediate buffer scrubbing, this is documented as best-effort in `docs/SESSION.md`.
