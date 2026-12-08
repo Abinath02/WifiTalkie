@@ -3,8 +3,14 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { openNodeSqlDatabase } from '../../data/testing/nodeSqliteAdapter';
+import { formatAdapterProbesReport, runAdapterProbes } from '../adapterProbes';
 import { formatBlobProbeReport, runBlobProbe } from '../blobProbe';
-import { formatChatBenchmarksReport, runChatBenchmarks } from '../chatBenchmarks';
+import {
+  formatChatBenchmarksReport,
+  formatSendTextBenchmarkReport,
+  runChatBenchmarks,
+  runSendTextBenchmark,
+} from '../chatBenchmarks';
 
 describe('services/chatBenchmarks (injected SqlDatabase smoke tests)', () => {
   it('runs 6a (60 entries, 3 authors), 6b (60 & 200 entries timeline ordering), and 6c with node:sqlite and deletes temp DBs', async () => {
@@ -96,6 +102,60 @@ describe('services/chatBenchmarks (injected SqlDatabase smoke tests)', () => {
       expect(report.cases.map((c) => c.expectedLen)).toEqual([0, 1, 32, 4096]);
       expect(report.cases.every((c) => c.byteExact && c.returnedType === 'Uint8Array')).toBe(true);
       expect(formatBlobProbeReport(report)).toContain(': PASS');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('adapter probes (a rollback, b concurrency, c lifecycle) pass cleanly and delete temp DB', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wt-adapter-probes-'));
+    try {
+      const report = await runAdapterProbes({
+        openDatabase: async (name) => openNodeSqlDatabase(path.join(tmpDir, name)),
+        deleteDatabase: async (name) => {
+          const filePath = path.join(tmpDir, name);
+          for (const suffix of ['', '-wal', '-shm']) {
+            if (fs.existsSync(`${filePath}${suffix}`)) {
+              fs.rmSync(`${filePath}${suffix}`, { force: true });
+            }
+          }
+        },
+      });
+      expect(report.allPassed).toBe(true);
+      expect(report.pragmas.synchronous).toBe(2);
+      expect(report.pragmas.journalMode).toBe('wal');
+      expect(report.cases.map((c) => c.passed)).toEqual([true, true, true]);
+      expect(report.tempDbDeleted).toBe(true);
+      expect(fs.existsSync(path.join(tmpDir, 'wt_adapter_probes_tmp.db'))).toBe(false);
+      expect(formatAdapterProbesReport(report)).toContain('Adapter Probes: PASS');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('standalone 6c sendText benchmark reports PRAGMA synchronous=2 (FULL), journal_mode=wal, and deletes temp DB', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wt-bench-6c-'));
+    try {
+      const report = await runSendTextBenchmark({
+        openDatabase: async (name) => openNodeSqlDatabase(path.join(tmpDir, name)),
+        deleteDatabase: async (name) => {
+          const filePath = path.join(tmpDir, name);
+          for (const suffix of ['', '-wal', '-shm']) {
+            if (fs.existsSync(`${filePath}${suffix}`)) {
+              fs.rmSync(`${filePath}${suffix}`, { force: true });
+            }
+          }
+        },
+        sequentialSendCount: 5,
+      });
+      expect(report.pragmas.synchronous).toBe(2);
+      expect(report.pragmas.journalMode).toBe('wal');
+      expect(report.sendText.sequentialCount).toBe(5);
+      expect(report.tempDbDeleted).toBe(true);
+      expect(fs.existsSync(path.join(tmpDir, 'wt_bench_6c_only_tmp.db'))).toBe(false);
+      const formatted = formatSendTextBenchmarkReport(report);
+      expect(formatted).toContain('synchronous=2 (FULL) | journal_mode=wal');
+      expect(formatted).toContain('Temp DB deleted: YES');
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

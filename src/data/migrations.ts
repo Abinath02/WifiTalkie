@@ -2,6 +2,47 @@ import type { SqlDatabase, SqlExecutor } from './sql';
 
 export const CURRENT_SCHEMA_VERSION = 1;
 
+/**
+ * Per-connection SQLite PRAGMAs applied on EVERY database open (before any queries).
+ * These are purely per-connection in-memory settings and perform ZERO disk writes,
+ * so opening a newer-schema database still preserves byte-for-byte immutability.
+ *
+ * `synchronous = FULL` is mandatory: with WAL + NORMAL, a power loss can roll back
+ * recently committed transactions, which could lose our own last broadcast entry and
+ * cause the next send to reuse its seq (author equivocation).
+ */
+export const CONNECTION_PRAGMAS_SQL = [
+  'PRAGMA synchronous = FULL;',
+  'PRAGMA foreign_keys = ON;',
+  'PRAGMA busy_timeout = 5000;',
+].join('\n');
+
+export interface SqliteConnectionPragmas {
+  synchronous: number;
+  synchronousName: string;
+  journalMode: string;
+}
+
+const SYNCHRONOUS_NAMES: Record<number, string> = {
+  0: 'OFF',
+  1: 'NORMAL',
+  2: 'FULL',
+  3: 'EXTRA',
+};
+
+export async function applyConnectionPragmas(db: SqlExecutor): Promise<void> {
+  await db.exec(CONNECTION_PRAGMAS_SQL);
+}
+
+export async function readConnectionPragmas(db: SqlExecutor): Promise<SqliteConnectionPragmas> {
+  const syncRows = await db.all<{ synchronous: number }>('PRAGMA synchronous;');
+  const jmRows = await db.all<{ journal_mode: string }>('PRAGMA journal_mode;');
+  const synchronous = syncRows.length > 0 ? Number(syncRows[0].synchronous) : -1;
+  const synchronousName = SYNCHRONOUS_NAMES[synchronous] ?? `UNKNOWN(${synchronous})`;
+  const journalMode = jmRows.length > 0 ? String(jmRows[0].journal_mode).toLowerCase() : 'unknown';
+  return { synchronous, synchronousName, journalMode };
+}
+
 export type MigrateErrorReason = 'SCHEMA_TOO_NEW' | 'CORRUPT_SCHEMA_VERSION';
 
 export type MigrateResult =
@@ -123,11 +164,9 @@ export async function migrateDatabase(db: SqlDatabase): Promise<MigrateResult> {
     };
   }
 
-  // Safe to configure connection PRAGMAs now.
+  // Safe to configure persistent WAL mode and reinforce per-connection durability PRAGMAs now.
   await db.exec('PRAGMA journal_mode = WAL;');
-  await db.exec('PRAGMA foreign_keys = ON;');
-  await db.exec('PRAGMA synchronous = NORMAL;');
-  await db.exec('PRAGMA busy_timeout = 5000;');
+  await applyConnectionPragmas(db);
 
   let current = rawVersion;
   let appliedCount = 0;

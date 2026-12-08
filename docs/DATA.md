@@ -9,26 +9,31 @@ This document defines the SQLite storage layer (`src/data`) behind the pure-Type
 ## 1. Runtime Adapters & BLOB Encoding
 
 - **Interface (`src/data/sql.ts`)**: `SqlDatabase { exec, run, all, transaction, close }` — pure TypeScript with zero `expo-*` or Node imports.
-- **Production / device adapter (`src/services/expoSql.ts`)**: wraps `expo-sqlite` (`~58.0.18`) async API (`openDatabaseAsync`, `execAsync`, `runAsync`, `getAllAsync`, `withExclusiveTransactionAsync`, `closeAsync`, `deleteDatabaseAsync`). This is the **only** file in the codebase that imports `expo-sqlite`. Writes inside `transaction()` are serialized through an in-process FIFO async queue on top of `withExclusiveTransactionAsync` so concurrent callers (e.g., 100 concurrent `appendLocal` calls) never collide with `SQLITE_BUSY`.
-- **Jest adapter (`src/data/testing/nodeSqliteAdapter.ts`)**: wraps Node.js built-in `node:sqlite` (`DatabaseSync`, available in Node v24.13.1 — zero extra npm dependencies) with the same serialized `transaction()` semantics (`BEGIN IMMEDIATE` / `COMMIT` / `ROLLBACK`).
+- **Production / device adapter (`src/services/expoSql.ts`)**: wraps `expo-sqlite` (`~58.0.18`) async API (`openDatabaseAsync`, `execAsync`, `prepareAsync`, `closeAsync`, `deleteDatabaseAsync`). This is the **only** file in the codebase that imports `expo-sqlite`. Immediately on every `openExpoSqlDatabase()`, it applies the per-connection durability PRAGMAs (`CONNECTION_PRAGMAS_SQL`: `synchronous = FULL`, `foreign_keys = ON`, `busy_timeout = 5000`). All operations (`exec`, `run`, `all`, `transaction`, `close`) are serialized through a single in-process FIFO async queue on the primary database handle (executing `BEGIN IMMEDIATE` / `COMMIT` / `ROLLBACK` directly on that handle) with a bounded LRU cache (`32` max) of prepared `SQLiteStatement`s finalized on eviction and `close()`.
+- **Jest adapter (`src/data/testing/nodeSqliteAdapter.ts`)**: wraps Node.js built-in `node:sqlite` (`DatabaseSync`, available in Node v24.13.1 — zero extra npm dependencies) with the same per-connection PRAGMAs on every open and serialized `transaction()` semantics (`BEGIN IMMEDIATE` / `COMMIT` / `ROLLBACK`).
 - **BLOB columns**: binary identifiers (`author`, `entry_hash`, `prev_hash`, `head_hash`, `peer_id`, `cert_hash`, `revoked_peer_id`, `hash_a`, `hash_b`) and binary payloads (`payload`, `raw`) are stored natively as `BLOB` and bound directly as `Uint8Array` (normalized to tight non-sliced `ArrayBuffer` views in the adapter). SQLite orders `BLOB` columns by unsigned `memcmp`, matching `compareBytes()` in `src/core/protocol/helpers.ts` byte-for-byte. Verified on-device on Samsung Galaxy A16 (SM-A165F, Hermes + `expo-sqlite@58.0.18`) via the C1 BLOB probe (`len = 0, 1, 32` with `0x00` bytes & subarray offset, and `4096` — all returned `Uint8Array` with byte-exact equality) and in Jest (`node:sqlite`, with non-null 0-length `Uint8Array(new ArrayBuffer(1), 0, 0)` binding for empty BLOBs).
 
 ---
 
 ## 2. PRAGMAs
 
-Applied immediately upon opening any database connection (before schema migration):
+Per-connection PRAGMAs (`CONNECTION_PRAGMAS_SQL` in `src/data/migrations.ts`) are applied immediately on **every** database open inside both adapters (`openExpoSqlDatabase` and `openNodeSqlDatabase`), before any query or migration runs (and perform zero disk writes, preserving the `SCHEMA_TOO_NEW` zero-writes invariant):
 
 ```sql
-PRAGMA journal_mode = WAL;
+PRAGMA synchronous = FULL;
 PRAGMA foreign_keys = ON;
-PRAGMA synchronous = NORMAL;
 PRAGMA busy_timeout = 5000;
 ```
 
+Persistent WAL mode is enabled during `migrateDatabase(db)` (stored in the SQLite file header, so every subsequent reopen automatically opens in WAL mode):
+
+```sql
+PRAGMA journal_mode = WAL;
+```
+
 - `WAL` enables concurrent readers with atomic writers and fast commits on flash storage.
+- `synchronous = FULL` (value `2`) ensures every committed transaction is fsynced to storage before returning. With WAL + `NORMAL`, a sudden power loss can roll back the most recent committed transactions — potentially losing our own latest entry after it was already broadcast to peers and causing the next local send to reuse its `seq` with different content (author equivocation). `OWN_HEAD_UNKNOWN` protects against a lost database file, not a rolled-back tail commit.
 - `foreign_keys = ON` enables referential enforcement for future schema versions.
-- `synchronous = NORMAL` is safe and recommended in WAL mode.
 - `busy_timeout = 5000` avoids transient lock errors across connections.
 
 ---
@@ -148,18 +153,18 @@ Persisted root-verified revocation records. Loaded before `certs` at startup via
 
 Measured on **Samsung Galaxy A16 (`SM-A165F`, arm64-v8a)** running an **Expo dev-client `__DEV__` build (Hermes)** with `expo-sqlite@58.0.18` (SQLite `3.53.3`, `MAX_VARIABLE_NUMBER=32766`, `journal_mode=wal`, `synchronous=NORMAL`) using temporary databases deleted immediately after each stage (`runChatBenchmarks` in `src/services/chatBenchmarks.ts`). Release-build timings were not measured.
 
-| Metric (Hermes DEV, Galaxy A16)                                 |      Baseline (`sqlite-store`) |      Optimized (`sqlite-perf`) |
-| --------------------------------------------------------------- | -----------------------------: | -----------------------------: |
-| Uint8Array BLOB roundtrip                                       |                         `PASS` |                         `PASS` |
-| **6a)** Seed DB build (2,000 Ed25519 signs + inserts)           |                   `68980.5 ms` |                   `43166.6 ms` |
-| **6a)** Late-join sync total (2,000 entries, 3 authors)         |                   `40108.2 ms` |                **`3970.1 ms`** |
-| **6a)** Frames / Entry verifications / Cert verifications       |                  `15 / 11 / 3` |                  `15 / 11 / 3` |
-| **6a)** Target DB file size                                     |         `968.0 KiB (991232 B)` |         `968.0 KiB (991232 B)` |
-| **6a)** UI tick delta (`100 ms` interval)                       |      `345` (expected `~401.1`) |        `34` (expected `~39.7`) |
-| **6b)** 2,000 entries — first / deep (offset 1,000) / 10x avg   | `62.80` / `72.83` / `45.84 ms` | `68.08` / `35.11` / `45.40 ms` |
-| **6b)** 20,000 unvalidated inserts (query timing only)          |                    `170673 ms` |                 **`16059 ms`** |
-| **6b)** 20,000 entries DB size                                  |       `8632.0 KiB (8839168 B)` |       `8632.0 KiB (8839168 B)` |
-| **6b)** 20,000 entries — first / deep (offset 10,000) / 10x avg | `70.89` / `35.44` / `47.08 ms` | `59.32` / `33.21` / `44.05 ms` |
-| **6c)** Single `sendText` (Ed25519 sign + SQLite insert)        |                    `145.28 ms` |                **`107.84 ms`** |
-| **6c)** 50 sequential sends total (avg/send)                    |      `6054.6 ms` (`121.09 ms`) |   **`4287.2 ms` (`85.74 ms`)** |
-| Temp DB cleanup (`files/SQLite` verified)                       |                          `YES` |                          `YES` |
+| Metric (Hermes DEV, Galaxy A16)                                 |      Baseline (`sqlite-store`) | Optimized (`sqlite-perf`, NORMAL) | Durable (`sqlite-durability`, FULL) |
+| --------------------------------------------------------------- | -----------------------------: | --------------------------------: | ----------------------------------: |
+| Uint8Array BLOB roundtrip                                       |                         `PASS` |                            `PASS` |                              `PASS` |
+| **6a)** Seed DB build (2,000 Ed25519 signs + inserts)           |                   `68980.5 ms` |                      `43166.6 ms` |                                   — |
+| **6a)** Late-join sync total (2,000 entries, 3 authors)         |                   `40108.2 ms` |                   **`3970.1 ms`** |                                   — |
+| **6a)** Frames / Entry verifications / Cert verifications       |                  `15 / 11 / 3` |                     `15 / 11 / 3` |                                   — |
+| **6a)** Target DB file size                                     |         `968.0 KiB (991232 B)` |            `968.0 KiB (991232 B)` |                                   — |
+| **6a)** UI tick delta (`100 ms` interval)                       |      `345` (expected `~401.1`) |           `34` (expected `~39.7`) |                                   — |
+| **6b)** 2,000 entries — first / deep (offset 1,000) / 10x avg   | `62.80` / `72.83` / `45.84 ms` |    `68.08` / `35.11` / `45.40 ms` |                                   — |
+| **6b)** 20,000 unvalidated inserts (query timing only)          |                    `170673 ms` |                    **`16059 ms`** |                                   — |
+| **6b)** 20,000 entries DB size                                  |       `8632.0 KiB (8839168 B)` |          `8632.0 KiB (8839168 B)` |                                   — |
+| **6b)** 20,000 entries — first / deep (offset 10,000) / 10x avg | `70.89` / `35.44` / `47.08 ms` |    `59.32` / `33.21` / `44.05 ms` |                                   — |
+| **6c)** Single `sendText` (Ed25519 sign + SQLite insert)        |                    `145.28 ms` |                   **`107.84 ms`** |                      **`97.34 ms`** |
+| **6c)** 50 sequential sends total (avg/send)                    |      `6054.6 ms` (`121.09 ms`) |      **`4287.2 ms` (`85.74 ms`)** |        **`2860.5 ms` (`57.21 ms`)** |
+| Temp DB cleanup (`files/SQLite` verified)                       |                          `YES` |                             `YES` |                               `YES` |
