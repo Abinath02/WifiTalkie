@@ -1,2 +1,15 @@
 export { default } from './src/WtEngineModule';
-export type { EngineEventPayload, WtEngineModuleEvents } from './src/WtEngine.types';
+export type {
+  EngineErrorEvent,
+  EngineEventPayload,
+  EngineLifecycleState,
+  EnginePermissionsStatus,
+  EnginePingAckEvent,
+  EngineStartFailureReason,
+  EngineStartOptions,
+  EngineStartResult,
+  EngineStateEvent,
+  EngineStatus,
+  EngineStopResult,
+  WtEngineModuleEvents,
+} from './src/WtEngine.types';

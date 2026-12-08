@@ -12,6 +12,16 @@ jest.mock('@expo/vector-icons', () => ({
 }));
 
 jest.mock('../../services/engine', () => ({
+  getEngineStatus: jest.fn(() => ({
+    state: 'STOPPED',
+    sinceMs: 1000,
+    permissions: { recordAudio: false, postNotifications: true },
+    batteryOptimizationIgnored: false,
+    sdkInt: 35,
+  })),
+  startEngine: jest.fn(async () => ({ ok: true as const })),
+  stopEngine: jest.fn(async () => ({ ok: true as const })),
+  openBatterySettings: jest.fn(() => true),
   pingEngine: jest.fn(() => {
     if (mockActiveListener) {
       mockActiveListener({
