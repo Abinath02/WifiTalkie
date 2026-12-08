@@ -670,3 +670,223 @@ const logVectors = {
 const logOutPath = path.resolve(__dirname, '../spec/vectors/log.json');
 fs.writeFileSync(logOutPath, `${JSON.stringify(logVectors, null, 2)}\n`, 'utf8');
 console.log(`Wrote ${logOutPath}`);
+
+// ---------------------------------------------------------------------------
+// 9. Authenticated Encrypted Session Channel Vectors (spec/vectors/session.json)
+//    Derived independently from docs/SESSION.md using ONLY Node crypto.
+// ---------------------------------------------------------------------------
+function wrapSessionFrame(type, body) {
+  return Buffer.concat([Buffer.from([type, 1]), u32be(body.length), body]);
+}
+
+// Initiator reuses existing fixed certWire (Alpha-1, memberSign, memberAgree).
+// Responder uses a second fixed keypair (Bravo-2) signed by the same team root.
+const respSignSeed = Buffer.from(
+  'a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf',
+  'hex'
+);
+const respAgreeSeed = Buffer.from(
+  'c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf',
+  'hex'
+);
+const respSign = ed25519FromSeed(respSignSeed);
+const respAgree = x25519FromSeed(respAgreeSeed);
+const respPeerId = sha256(respSign.rawPub);
+
+const respCertRole = 0; // member
+const respCertIssuedAt = 1700000100;
+const respCertNotAfter = 1800000000;
+const respCertName = 'Bravo-2';
+const respCertNameBytes = Buffer.from(respCertName, 'utf8');
+const respCertPrefix = Buffer.concat([
+  Buffer.from([1]),
+  teamId,
+  respSign.rawPub,
+  respAgree.rawPub,
+  Buffer.from([respCertRole]),
+  u32be(respCertIssuedAt),
+  u32be(respCertNotAfter),
+  Buffer.from([respCertNameBytes.length]),
+  respCertNameBytes,
+]);
+const respCertSig = ed25519SignDomain(root.privKey, 'WT1/cert', respCertPrefix);
+const respCertWire = Buffer.concat([respCertPrefix, respCertSig]);
+
+// Fixed ephemeral X25519 private keys & 32-byte nonces
+const hsEphPrivI = Buffer.from(
+  'e0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff',
+  'hex'
+);
+const hsEphPrivR = Buffer.from(
+  'd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeef',
+  'hex'
+);
+const hsNonceI = Buffer.from(
+  '1112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f30',
+  'hex'
+);
+const hsNonceR = Buffer.from(
+  '5152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f70',
+  'hex'
+);
+const hsNowSec = 1700002000;
+
+const hsEphI = x25519FromSeed(hsEphPrivI);
+const hsEphR = x25519FromSeed(hsEphPrivR);
+
+// HS1 (type = 16): version(1) | teamId(32) | ephPubI(32) | nonceI(32) = 97 B body
+const hs1Body = Buffer.concat([Buffer.from([1]), teamId, hsEphI.rawPub, hsNonceI]);
+const hs1Frame = wrapSessionFrame(16, hs1Body);
+
+// HS2 (type = 17): ephPubR(32) | nonceR(32) | certLenR(2) | certR | sigR(64)
+const hs2Prefix = Buffer.concat([
+  hsEphR.rawPub,
+  hsNonceR,
+  u16be(respCertWire.length),
+  respCertWire,
+]);
+const hsH2 = sha256(Buffer.concat([hs1Body, hs2Prefix]));
+const hsSigR = ed25519SignDomain(respSign.privKey, 'WT1/hs-r', hsH2);
+const hs2Body = Buffer.concat([hs2Prefix, hsSigR]);
+const hs2Frame = wrapSessionFrame(17, hs2Body);
+
+// HS3 (type = 18): certLenI(2) | certI | sigI(64)
+const hs3Prefix = Buffer.concat([u16be(certWire.length), certWire]);
+const hsH3 = sha256(Buffer.concat([hs1Body, hs2Body, hs3Prefix]));
+const hsSigI = ed25519SignDomain(memberSign.privKey, 'WT1/hs-i', hsH3);
+const hs3Body = Buffer.concat([hs3Prefix, hsSigI]);
+const hs3Frame = wrapSessionFrame(18, hs3Body);
+
+// Shared secret & HKDF session keys
+const hsShared = crypto.diffieHellman({
+  privateKey: hsEphI.privKey,
+  publicKey: hsEphR.pubKey,
+});
+const hsSharedMirror = crypto.diffieHellman({
+  privateKey: hsEphR.privKey,
+  publicKey: hsEphI.pubKey,
+});
+if (!hsShared.equals(hsSharedMirror)) {
+  throw new Error('X25519 shared secret mismatch in session vector generator');
+}
+const hsKeyMaterial = Buffer.from(
+  crypto.hkdfSync('sha256', hsShared, hsH3, Buffer.from('WT1/hs-keys', 'ascii'), 64)
+);
+const kI2R = hsKeyMaterial.subarray(0, 32);
+const kR2I = hsKeyMaterial.subarray(32, 64);
+
+function buildRecordVector(key, counter, flag, chunk) {
+  const plaintext = Buffer.concat([Buffer.from([flag]), chunk]);
+  const bodyLen = plaintext.length + 16;
+  const header = Buffer.concat([Buffer.from([19, 1]), u32be(bodyLen)]);
+  const nonce = Buffer.concat([Buffer.alloc(8), u32be(counter)]);
+  const sealed = aes256GcmSeal(key, nonce, plaintext, header);
+  const frame = Buffer.concat([header, sealed.combined]);
+  return {
+    counter,
+    flag,
+    chunkLen: chunk.length,
+    nonceHex: nonce.toString('hex'),
+    aadHex: header.toString('hex'),
+    frameHex: frame.toString('hex'),
+  };
+}
+
+// Record 1: single-fragment message (Initiator -> Responder, counter 0)
+const singleMsg = Buffer.from('Hello secure channel!', 'utf8');
+const singleRec = buildRecordVector(kI2R, 0, 0, singleMsg);
+
+// Record 2: two-fragment message (Initiator -> Responder, counters 1 and 2; 16,385 bytes)
+const twoFragMsg = Buffer.alloc(16_385);
+for (let i = 0; i < twoFragMsg.length; i += 1) {
+  twoFragMsg[i] = (i * 31 + 7) & 0xff;
+}
+const twoFragRec0 = buildRecordVector(kI2R, 1, 1, twoFragMsg.subarray(0, 16_384));
+const twoFragRec1 = buildRecordVector(kI2R, 2, 0, twoFragMsg.subarray(16_384));
+
+// 4 malformed wire frames
+const malformedBadVersion = Buffer.from(hs1Frame);
+malformedBadVersion[1] = 2;
+const malformedTruncatedHs1 = hs1Frame.subarray(0, hs1Frame.length - 1);
+const malformedTrailingHs3 = Buffer.concat([hs3Frame, Buffer.from([0xff])]);
+const malformedOversizedRecord = Buffer.concat([
+  Buffer.from([19, 1]),
+  u32be(16_402),
+  Buffer.alloc(16_402),
+]);
+
+const sessionVectors = {
+  _comment:
+    'Independent session handshake and record-layer test vectors generated by scripts/gen-crypto-vectors.mjs using ONLY Node.js built-in crypto (OpenSSL) from docs/SESSION.md.',
+  version: 1,
+  nowSec: hsNowSec,
+  identities: {
+    rootPubHex: root.rawPub.toString('hex'),
+    teamIdHex: teamId.toString('hex'),
+    initiatorSigningSeedHex: memberSignSeed.toString('hex'),
+    initiatorPeerIdHex: peerId.toString('hex'),
+    initiatorCertWireHex: certWire.toString('hex'),
+    responderSigningSeedHex: respSignSeed.toString('hex'),
+    responderPeerIdHex: respPeerId.toString('hex'),
+    responderCertWireHex: respCertWire.toString('hex'),
+  },
+  handshake: {
+    ephPrivIHex: hsEphPrivI.toString('hex'),
+    ephPubIHex: hsEphI.rawPub.toString('hex'),
+    nonceIHex: hsNonceI.toString('hex'),
+    ephPrivRHex: hsEphPrivR.toString('hex'),
+    ephPubRHex: hsEphR.rawPub.toString('hex'),
+    nonceRHex: hsNonceR.toString('hex'),
+    hs1BodyHex: hs1Body.toString('hex'),
+    hs1FrameHex: hs1Frame.toString('hex'),
+    h2Hex: hsH2.toString('hex'),
+    sigRHex: hsSigR.toString('hex'),
+    hs2BodyHex: hs2Body.toString('hex'),
+    hs2FrameHex: hs2Frame.toString('hex'),
+    h3Hex: hsH3.toString('hex'),
+    sigIHex: hsSigI.toString('hex'),
+    hs3BodyHex: hs3Body.toString('hex'),
+    hs3FrameHex: hs3Frame.toString('hex'),
+    sharedSecretHex: hsShared.toString('hex'),
+    kI2RHex: kI2R.toString('hex'),
+    kR2IHex: kR2I.toString('hex'),
+  },
+  records: {
+    singleFragment: {
+      direction: 'I2R',
+      messageHex: singleMsg.toString('hex'),
+      ...singleRec,
+    },
+    twoFragment: {
+      direction: 'I2R',
+      messageHex: twoFragMsg.toString('hex'),
+      frames: [twoFragRec0, twoFragRec1],
+    },
+  },
+  malformed: [
+    {
+      name: 'hs1_bad_envelope_version',
+      frameHex: malformedBadVersion.toString('hex'),
+      expectReason: 'BAD_VERSION',
+    },
+    {
+      name: 'hs1_truncated_by_1_byte',
+      frameHex: malformedTruncatedHs1.toString('hex'),
+      expectReason: 'BAD_LENGTH',
+    },
+    {
+      name: 'hs3_trailing_byte',
+      frameHex: malformedTrailingHs3.toString('hex'),
+      expectReason: 'TRAILING_BYTES',
+    },
+    {
+      name: 'record_oversized_body_16402',
+      frameHex: malformedOversizedRecord.toString('hex'),
+      expectReason: 'FRAME_TOO_LARGE',
+    },
+  ],
+};
+
+const sessionOutPath = path.resolve(__dirname, '../spec/vectors/session.json');
+fs.writeFileSync(sessionOutPath, `${JSON.stringify(sessionVectors, null, 2)}\n`, 'utf8');
+console.log(`Wrote ${sessionOutPath}`);
