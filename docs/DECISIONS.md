@@ -197,13 +197,26 @@ Running record of significant architectural, tooling, and platform decisions.
 
 ---
 
-### ADR-016: SQLite Batching, In-Memory Stream Cache, and Prepared Statement Reuse (`sqlite-perf`)
+## ADR-016: SQLite Batching, In-Memory Stream Cache, and Prepared Statement Reuse (`sqlite-perf`)
 
 - **Date**: 2026-12-07
+- **Status**: Accepted
 - **Decision**:
   1. **Dynamic bound-variable limit & multi-row `INSERT` chunking (`SqliteLogStore`)**: Query `PRAGMA compile_options` once per `SqlDatabase` handle to read `MAX_VARIABLE_NUMBER` (`32766` on Galaxy A16 SQLite `3.53.3`, conservative fallback `999` if absent). Batch `INSERT INTO entries` into multi-row statements of up to `min(250, floor(maxVariables / 9))` rows per statement inside the single `putEntries` transaction.
   2. **Batched stream lookups, in-memory head calculation, and multi-row `streams` upsert**: Load all streams referenced by a batch in 1 query, skip duplicate-range `SELECT` for streams whose incoming `minSeq > stored maxSeq`, advance contiguous `head` in memory (running a DB tail scan only when `head > prevHead && prevMaxSeq > head` to bridge pre-existing out-of-order suffixes), and upsert all updated `streams` rows in 1 multi-row statement.
   3. **Commit-safe per-`SqlDatabase` stream & latest-entry cache (`WeakMap`)**: Keep an in-memory mirror of `streams` and the latest `LogEntry` per stream, updated only after `putEntries` commits. This lets `getEntry(roomId, author, seq)` return `null` in 0 SQL statements when `seq > maxSeq` (eliminating 2,000+ per-entry SELECTs during `LogIngestor` late-join without modifying `src/core`) and serves `LogWriter.appendLocal`'s `getHead`/`getEntry(maxSeq)` in memory.
   4. **Single-connection serialized transactions + bounded LRU prepared-statement cache (`expoSql.ts`)**: Serialize all `SqlDatabase` methods through one FIFO queue on the primary `expo-sqlite` handle so transactions execute `BEGIN IMMEDIATE`/`COMMIT`/`ROLLBACK` directly on that connection (avoiding `withExclusiveTransactionAsync`'s per-transaction connection creation/teardown) and reuse compiled `SQLiteStatement` handles (LRU max 32, excluding `PRAGMA`, finalized on eviction and `close()`).
-  5. **`PRAGMA synchronous` unchanged**: Kept at `NORMAL` (established in `sqlite-store` `migrations.ts`); not lowered to `OFF`.
+  5. **`PRAGMA synchronous` unchanged**: Kept at `NORMAL` (established in `sqlite-store` `migrations.ts`); superseded by ADR-017.
 - **Rationale**: On-device Step 1 profiling on Galaxy A16 (Hermes DEV) showed SQL bridge round trips accounted for 90.5% of the 37.2 s late-join sync (2,028 `getEntry` SELECTs = 16.5 s + 2,000 single-row INSERTs = 16.2 s) and 94.9% of 500-entry inserts (512 statements = 4.32 s). Batching + caching + prepared-statement reuse eliminates the per-row round trips without altering schema, atomicity, or `src/core`.
+
+---
+
+## ADR-017: SQLite Crash Durability (`PRAGMA synchronous = FULL` on Every Open)
+
+- **Date**: 2026-12-07
+- **Status**: Accepted
+- **Decision**:
+  1. Set `PRAGMA synchronous = FULL` (numeric value `2`), `PRAGMA foreign_keys = ON`, and `PRAGMA busy_timeout = 5000` via shared `CONNECTION_PRAGMAS_SQL` (`src/data/migrations.ts`) on **every** database open inside both adapters (`openExpoSqlDatabase` and `openNodeSqlDatabase`) as well as in `migrateDatabase()`.
+  2. Keep `PRAGMA journal_mode = WAL` inside `migrateDatabase()` (after verifying `user_version <= CURRENT_SCHEMA_VERSION`) because `journal_mode` is persisted in the SQLite file header whereas `synchronous` is per-connection; applying `CONNECTION_PRAGMAS_SQL` on open writes zero bytes to disk, preserving `SCHEMA_TOO_NEW` immutability.
+  3. Expose the read-back `PRAGMA synchronous` and `PRAGMA journal_mode` values on `PublicChatState` and display them on `ChatDebugScreen` (`__DEV__`).
+- **Rationale**: In SQLite WAL mode with `synchronous = NORMAL`, a sudden power loss can roll back the latest committed transactions. If a device broadcasts a signed chat entry and then loses power before the WAL frame is fsynced, reopening the database without that entry would cause the next local send to reuse the same `seq` with different content, producing permanent author equivocation. `OWN_HEAD_UNKNOWN` only catches a lost database file, not a rolled-back tail commit. Setting `synchronous = FULL` on every connection prevents silent tail-commit loss.

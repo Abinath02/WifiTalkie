@@ -3,14 +3,22 @@ import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import {
+  formatAdapterProbesReport,
+  runAdapterProbes,
+  type AdapterProbesReport,
+} from '../../services/adapterProbes';
+import {
   formatBlobProbeReport,
   runBlobProbe,
   type BlobProbeReport,
 } from '../../services/blobProbe';
 import {
   formatChatBenchmarksReport,
+  formatSendTextBenchmarkReport,
   runChatBenchmarks,
+  runSendTextBenchmark,
   type ChatBenchmarksReport,
+  type StandaloneSendTextReport,
 } from '../../services/chatBenchmarks';
 import { copyTextToClipboard } from '../../services/clipboard';
 import { deleteExpoSqlDatabase, openExpoSqlDatabase } from '../../services/expoSql';
@@ -53,10 +61,16 @@ export function ChatDebugScreen({ onClose }: ChatDebugScreenProps) {
   const [probeReport, setProbeReport] = useState<BlobProbeReport | null>(null);
   const [probeError, setProbeError] = useState<string | null>(null);
 
+  // Adapter durability/rollback/concurrency/lifecycle probes (a/b/c)
+  const [adapterProbeRunning, setAdapterProbeRunning] = useState(false);
+  const [adapterProbeReport, setAdapterProbeReport] = useState<AdapterProbesReport | null>(null);
+  const [adapterProbeError, setAdapterProbeError] = useState<string | null>(null);
+
   // On-device benchmark state + 100 ms UI tick counter
   const [benchRunning, setBenchRunning] = useState(false);
   const [benchStage, setBenchStage] = useState('Idle');
   const [benchReport, setBenchReport] = useState<ChatBenchmarksReport | null>(null);
+  const [send6cReport, setSend6cReport] = useState<StandaloneSendTextReport | null>(null);
   const [benchError, setBenchError] = useState<string | null>(null);
   const [uiTicks, setUiTicks] = useState(0);
   const tickRef = useRef(0);
@@ -110,6 +124,45 @@ export function ChatDebugScreen({ onClose }: ChatDebugScreenProps) {
       setProbeError(err instanceof Error ? err.message : String(err));
     } finally {
       setProbeRunning(false);
+    }
+  };
+
+  const handleRunAdapterProbes = async () => {
+    setAdapterProbeRunning(true);
+    setAdapterProbeError(null);
+    setAdapterProbeReport(null);
+    setNotice(null);
+    try {
+      const report = await runAdapterProbes({
+        openDatabase: openExpoSqlDatabase,
+        deleteDatabase: deleteExpoSqlDatabase,
+      });
+      setAdapterProbeReport(report);
+    } catch (err) {
+      setAdapterProbeError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAdapterProbeRunning(false);
+    }
+  };
+
+  const handleRunSend6cOnly = async () => {
+    setBenchRunning(true);
+    setBenchError(null);
+    setSend6cReport(null);
+    setNotice(null);
+    try {
+      const report = await runSendTextBenchmark({
+        openDatabase: openExpoSqlDatabase,
+        deleteDatabase: deleteExpoSqlDatabase,
+        onProgress: (stage) => setBenchStage(stage),
+      });
+      setSend6cReport(report);
+      setBenchStage('6c Completed');
+    } catch (err) {
+      setBenchError(err instanceof Error ? err.message : String(err));
+      setBenchStage('6c Failed');
+    } finally {
+      setBenchRunning(false);
     }
   };
 
@@ -202,6 +255,32 @@ export function ChatDebugScreen({ onClose }: ChatDebugScreenProps) {
               </Text>
             </View>
           )}
+          <Pressable
+            accessibilityRole="button"
+            disabled={adapterProbeRunning}
+            onPress={() => void handleRunAdapterProbes()}
+            style={({ pressed }) => [
+              styles.secondaryBtn,
+              adapterProbeRunning && styles.disabled,
+              pressed && styles.pressed,
+            ]}
+          >
+            <Text style={styles.secondaryBtnText}>
+              {adapterProbeRunning
+                ? 'Running Adapter Probes...'
+                : 'Run Adapter Probes (Rollback / Concurrency / Lifecycle)'}
+            </Text>
+          </Pressable>
+          {adapterProbeError !== null && (
+            <Text style={styles.errorText}>Error: {adapterProbeError}</Text>
+          )}
+          {adapterProbeReport !== null && (
+            <View style={styles.outputBox}>
+              <Text style={styles.mono} selectable>
+                {formatAdapterProbesReport(adapterProbeReport)}
+              </Text>
+            </View>
+          )}
         </View>
 
         {/* 1. Own-Stream Safety & Summary */}
@@ -234,6 +313,12 @@ export function ChatDebugScreen({ onClose }: ChatDebugScreenProps) {
           <Text style={styles.mono}>
             Members: {chatState?.memberCount ?? 0} | Revoked: {chatState?.revokedCount ?? 0} |
             Conflicts: {chatState?.conflictCount ?? 0}
+          </Text>
+          <Text style={styles.mono}>
+            SQLite PRAGMAs:{' '}
+            {chatState?.sqlitePragmas
+              ? `synchronous=${chatState.sqlitePragmas.synchronous} (${chatState.sqlitePragmas.synchronousName}) | journal_mode=${chatState.sqlitePragmas.journalMode}`
+              : 'not opened'}
           </Text>
           {chatState?.schemaError && (
             <Text style={styles.errorText}>Schema Error: {chatState.schemaError}</Text>
@@ -365,6 +450,20 @@ export function ChatDebugScreen({ onClose }: ChatDebugScreenProps) {
                 {benchRunning ? 'Running...' : 'Run Benchmarks (6a/6b/6c)'}
               </Text>
             </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              disabled={benchRunning}
+              onPress={() => void handleRunSend6cOnly()}
+              style={({ pressed }) => [
+                styles.secondaryBtn,
+                benchRunning && styles.disabled,
+                pressed && styles.pressed,
+              ]}
+            >
+              <Text style={styles.secondaryBtnText}>
+                {benchRunning ? 'Running...' : 'Run 6c Only'}
+              </Text>
+            </Pressable>
             {benchReport !== null && (
               <Pressable
                 accessibilityRole="button"
@@ -377,6 +476,13 @@ export function ChatDebugScreen({ onClose }: ChatDebugScreenProps) {
           </View>
           <Text style={styles.mono}>Stage: {benchStage}</Text>
           {benchError !== null && <Text style={styles.errorText}>Error: {benchError}</Text>}
+          {send6cReport !== null && (
+            <View style={styles.outputBox}>
+              <Text style={styles.mono} selectable>
+                {formatSendTextBenchmarkReport(send6cReport)}
+              </Text>
+            </View>
+          )}
           {benchReport !== null && (
             <View style={styles.outputBox}>
               <Text style={styles.mono} selectable>

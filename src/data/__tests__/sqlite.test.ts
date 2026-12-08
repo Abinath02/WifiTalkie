@@ -32,6 +32,7 @@ import {
   SqliteLogStore,
   SqliteMetaStorage,
   migrateDatabase,
+  readConnectionPragmas,
 } from '../index';
 import { runLogStoreContract } from '../testing/logStoreContract';
 import { openNodeSqlDatabase, wrapCountingSqlDatabase } from '../testing/nodeSqliteAdapter';
@@ -592,6 +593,43 @@ describe('SQLite migrations, directory persistence, and DB hygiene', () => {
       expect(streams.length).toBe(3);
       expect(streams.reduce((acc, s) => acc + s.head, 0)).toBe(1000);
       await reopenDb.close();
+    } finally {
+      tmp.cleanup();
+    }
+  });
+
+  it('PRAGMA synchronous is FULL (2) and journal_mode is wal after open and after reopen without re-migrating', async () => {
+    const tmp = makeTempDbPath('durability');
+    try {
+      // 1. Fresh open: synchronous=FULL immediately on open (before migration)
+      const db1 = openNodeSqlDatabase(tmp.file);
+      const beforeMig = await readConnectionPragmas(db1);
+      expect(beforeMig.synchronous).toBe(2);
+      expect(beforeMig.synchronousName).toBe('FULL');
+
+      // 2. After migrateDatabase: synchronous=FULL (2) and journal_mode=wal
+      const mig1 = await migrateDatabase(db1);
+      expect(mig1.ok).toBe(true);
+      const afterMig = await readConnectionPragmas(db1);
+      expect(afterMig.synchronous).toBe(2);
+      expect(afterMig.synchronousName).toBe('FULL');
+      expect(afterMig.journalMode).toBe('wal');
+      await db1.close();
+
+      // 3. Reopen WITHOUT calling migrateDatabase: synchronous=FULL (2) and journal_mode=wal
+      const db2 = openNodeSqlDatabase(tmp.file);
+      const afterReopen = await readConnectionPragmas(db2);
+      expect(afterReopen.synchronous).toBe(2);
+      expect(afterReopen.synchronousName).toBe('FULL');
+      expect(afterReopen.journalMode).toBe('wal');
+
+      // 4. Calling migrateDatabase on reopen keeps synchronous=FULL (2) and journal_mode=wal
+      const mig2 = await migrateDatabase(db2);
+      expect(mig2.ok).toBe(true);
+      const afterReopenMig = await readConnectionPragmas(db2);
+      expect(afterReopenMig.synchronous).toBe(2);
+      expect(afterReopenMig.journalMode).toBe('wal');
+      await db2.close();
     } finally {
       tmp.cleanup();
     }

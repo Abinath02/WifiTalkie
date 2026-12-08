@@ -17,7 +17,9 @@ import {
   SqliteLogStore,
   SqliteMetaStorage,
   migrateDatabase,
+  readConnectionPragmas,
   type SqlDatabase,
+  type SqliteConnectionPragmas,
 } from '../data';
 import { systemClock } from './clock';
 import { deleteExpoSqlDatabase, openExpoSqlDatabase } from './expoSql';
@@ -79,6 +81,7 @@ export interface PublicChatState {
   memberCount: number;
   revokedCount: number;
   selfPeerId: string | null;
+  sqlitePragmas: SqliteConnectionPragmas | null;
 }
 
 export interface ChatServiceDeps {
@@ -395,6 +398,7 @@ export class ChatService {
           memberCount: 0,
           revokedCount: 0,
           selfPeerId: null,
+          sqlitePragmas: null,
         },
       };
     }
@@ -425,6 +429,7 @@ export class ChatService {
     });
 
     const rooms = Array.from(this.localRoomIds).sort((a, b) => a - b);
+    const sqlitePragmas = this.db !== null ? await readConnectionPragmas(this.db) : null;
 
     return {
       ok: true,
@@ -438,6 +443,7 @@ export class ChatService {
         memberCount: dirSummary.certs.length,
         revokedCount: dirSummary.revocations.length,
         selfPeerId: this.selfPeerIdHex,
+        sqlitePragmas,
       },
     };
   }

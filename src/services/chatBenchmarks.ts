@@ -24,7 +24,9 @@ import {
   fromSqlBlob,
   measureDatabaseSizeBytes,
   migrateDatabase,
+  readConnectionPragmas,
   type SqlDatabase,
+  type SqliteConnectionPragmas,
 } from '../data';
 
 const log = createLogger('services/chatBenchmarks');
@@ -185,6 +187,21 @@ export interface SendTextBenchmarkResult {
   singleSendMs: number;
   fiftySendsTotalMs: number;
   fiftySendsAvgMs: number;
+}
+
+export interface StandaloneSendTextReport {
+  runtime: string;
+  devMode: boolean;
+  pragmas: SqliteConnectionPragmas;
+  sendText: SendTextBenchmarkResult;
+  tempDbDeleted: boolean;
+}
+
+export interface RunSendTextBenchmarkOptions {
+  openDatabase: (name: string) => Promise<SqlDatabase>;
+  deleteDatabase: (name: string) => Promise<void>;
+  onProgress?: (stage: string) => void;
+  sequentialSendCount?: number;
 }
 
 export interface ChatBenchmarksReport {
@@ -691,5 +708,103 @@ export function formatChatBenchmarksReport(r: ChatBenchmarksReport): string {
     `  Single sendText: ${r.sendText.singleSendMs.toFixed(2)} ms`,
     `  ${r.sendText.sequentialCount} sequential sends: ${r.sendText.fiftySendsTotalMs.toFixed(1)} ms total (${r.sendText.fiftySendsAvgMs.toFixed(2)} ms/send)`,
     `Temp DBs deleted: ${r.tempDbsDeleted ? 'YES' : 'NO'}`,
+  ].join('\n');
+}
+
+/**
+ * Standalone 6c benchmark (single sendText + 50 sequential sends) on a temporary SQLite DB
+ * deleted immediately afterwards. Reads back PRAGMA synchronous and journal_mode on the DB.
+ */
+export async function runSendTextBenchmark(
+  options: RunSendTextBenchmarkOptions
+): Promise<StandaloneSendTextReport> {
+  const { openDatabase, deleteDatabase } = options;
+  const progress = options.onProgress ?? (() => undefined);
+  const sequentialSendCount = options.sequentialSendCount ?? 50;
+  const sendDbName = 'wt_bench_6c_only_tmp.db';
+  let handle: SqlDatabase | null = null;
+  let tempDbDeleted = false;
+
+  try {
+    try {
+      await deleteDatabase(sendDbName);
+    } catch {
+      // Ignore if temp DB does not exist yet.
+    }
+
+    progress(`6c: Opening temp DB & running single + ${sequentialSendCount}x sendText...`);
+    await yieldToEventLoop();
+
+    handle = await openDatabase(sendDbName);
+    const mig = await migrateDatabase(handle);
+    if (!mig.ok) {
+      throw new Error(`Temp DB migration failed (${sendDbName}): ${mig.reason}`);
+    }
+    const pragmas = await readConnectionPragmas(handle);
+
+    const rng = makeSeededRng(0x6c01);
+    const sendStore = new SqliteLogStore(handle);
+    const senderId = generateDeviceIdentity(rng);
+    const writer = new LogWriter(sendStore, senderId);
+
+    const singleStart = nowMs();
+    await writer.appendLocal(1, EntryKind.CHAT_TEXT, 'Single send benchmark', 1_700_000_001);
+    const singleSendMs = nowMs() - singleStart;
+    await yieldToEventLoop();
+
+    const fiftyStart = nowMs();
+    for (let i = 1; i <= sequentialSendCount; i += 1) {
+      await writer.appendLocal(1, EntryKind.CHAT_TEXT, `Sequential send #${i}`, 1_700_000_010 + i);
+    }
+    const fiftySendsTotalMs = nowMs() - fiftyStart;
+    const fiftySendsAvgMs = sequentialSendCount > 0 ? fiftySendsTotalMs / sequentialSendCount : 0;
+
+    const toClose = handle;
+    handle = null;
+    await toClose.close();
+    await deleteDatabase(sendDbName);
+    tempDbDeleted = true;
+
+    const report: StandaloneSendTextReport = {
+      runtime: detectRuntime(),
+      devMode: typeof __DEV__ !== 'undefined' ? __DEV__ : true,
+      pragmas,
+      sendText: {
+        sequentialCount: sequentialSendCount,
+        singleSendMs,
+        fiftySendsTotalMs,
+        fiftySendsAvgMs,
+      },
+      tempDbDeleted,
+    };
+
+    log.info('6c sendText benchmark completed', {
+      reportText: formatSendTextBenchmarkReport(report),
+    });
+    progress('6c complete');
+    return report;
+  } finally {
+    if (handle !== null) {
+      try {
+        await handle.close();
+      } catch {
+        // Ignore cleanup close error.
+      }
+    }
+    try {
+      await deleteDatabase(sendDbName);
+    } catch {
+      // Ignore cleanup delete error.
+    }
+  }
+}
+
+export function formatSendTextBenchmarkReport(r: StandaloneSendTextReport): string {
+  return [
+    `WifiTalkie 6c sendText Benchmark (${r.runtime}, ${r.devMode ? 'DEV' : 'RELEASE'})`,
+    `PRAGMAs: synchronous=${r.pragmas.synchronous} (${r.pragmas.synchronousName}) | journal_mode=${r.pragmas.journalMode}`,
+    `  Single sendText: ${r.sendText.singleSendMs.toFixed(2)} ms`,
+    `  ${r.sendText.sequentialCount} sequential sends: ${r.sendText.fiftySendsTotalMs.toFixed(1)} ms total (${r.sendText.fiftySendsAvgMs.toFixed(2)} ms/send)`,
+    `Temp DB deleted: ${r.tempDbDeleted ? 'YES' : 'NO'}`,
   ].join('\n');
 }

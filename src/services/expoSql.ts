@@ -1,5 +1,6 @@
 import * as SQLite from 'expo-sqlite';
 
+import { CONNECTION_PRAGMAS_SQL } from '../data/migrations';
 import {
   toTightUint8Array,
   type SqlBindValue,
@@ -44,6 +45,8 @@ function isCacheableSql(sql: string): boolean {
  */
 export async function openExpoSqlDatabase(databaseName: string): Promise<SqlDatabase> {
   const nativeDb = await SQLite.openDatabaseAsync(databaseName);
+  // Apply per-connection durability & safety PRAGMAs on EVERY open (synchronous=FULL, foreign_keys=ON, busy_timeout=5000).
+  await nativeDb.execAsync(CONNECTION_PRAGMAS_SQL);
   const stmtCache = new Map<string, SQLite.SQLiteStatement>();
   let opQueue: Promise<void> = Promise.resolve();
 

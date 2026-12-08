@@ -1,5 +1,6 @@
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 
+import { CONNECTION_PRAGMAS_SQL } from '../migrations';
 import {
   toTightUint8Array,
   type SqlBindValue,
@@ -113,6 +114,8 @@ export function wrapCountingSqlDatabase(inner: SqlDatabase): CountingSqlDatabase
  */
 export function openNodeSqlDatabase(filePath: string, options?: NodeSqlOptions): SqlDatabase {
   const nativeDb = new DatabaseSync(filePath);
+  // Apply per-connection durability & safety PRAGMAs on EVERY open (synchronous=FULL, foreign_keys=ON, busy_timeout=5000).
+  nativeDb.exec(CONNECTION_PRAGMAS_SQL);
   let txQueue: Promise<void> = Promise.resolve();
   let runCallCount = 0;
 
@@ -161,9 +164,18 @@ export function openNodeSqlDatabase(filePath: string, options?: NodeSqlOptions):
   const txExec = makeExecutor(true);
 
   return {
-    exec: rootExec.exec,
-    run: rootExec.run,
-    all: rootExec.all,
+    exec(sql: string): Promise<void> {
+      return enqueue(() => rootExec.exec(sql));
+    },
+    run(sql: string, params?: readonly SqlBindValue[]): Promise<SqlRunResult> {
+      return enqueue(() => rootExec.run(sql, params));
+    },
+    all<T extends Record<string, unknown>>(
+      sql: string,
+      params?: readonly SqlBindValue[]
+    ): Promise<T[]> {
+      return enqueue(() => rootExec.all<T>(sql, params));
+    },
     transaction<T>(fn: (tx: SqlExecutor) => Promise<T>): Promise<T> {
       return enqueue(async () => {
         nativeDb.exec('BEGIN IMMEDIATE');
