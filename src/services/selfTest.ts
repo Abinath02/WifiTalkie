@@ -1,15 +1,18 @@
 import cryptoVectors from '../../spec/vectors/crypto.json';
 import floorVectorsRaw from '../../spec/vectors/floor.json';
 import packetVectorsRaw from '../../spec/vectors/packets.json';
+import sessionVectors from '../../spec/vectors/session.json';
 import {
   DOMAIN_LABELS,
   RoomKeyring,
   buildPacketNonce,
   bytesToUtf8Strict,
+  concatBytes,
   derivePacketSubkey,
   ed25519SignWithDomain,
   ed25519VerifyWithDomain,
   exportBackup,
+  hashSha256,
   importBackup,
   openPacket,
   sealPacket,
@@ -17,8 +20,10 @@ import {
   x25519SharedSecret,
   type RandomSource,
 } from '../core/crypto';
+import { MemberDirectory } from '../core/directory';
 import { createInitialFloorState, reduce, type FloorEffect, type FloorEvent } from '../core/floor';
 import {
+  MemberRole,
   createKeyGrant,
   decodeCert,
   decodeJoinRequest,
@@ -26,6 +31,8 @@ import {
   deviceIdentityFromSeeds,
   encodeJoinRequest,
   encodeJoinRequestText,
+  generateDeviceIdentity,
+  generateTeamRoot,
   issueCert,
   issueRevocation,
   openKeyGrant,
@@ -34,10 +41,11 @@ import {
   verifyRevocation,
   type MemberRoleValue,
 } from '../core/identity';
-import { createLogger } from '../core/logger';
+import { createLogger, type Logger } from '../core/logger';
 import {
   PacketFlags,
   PacketType,
+  bytesEqual,
   bytesToHex,
   decode,
   encode,
@@ -47,6 +55,12 @@ import {
   type FloorPriorityValue,
   type ProtocolPacket,
 } from '../core/protocol';
+import {
+  Handshake,
+  MAX_SESSION_MESSAGE_SIZE,
+  SessionFrameType,
+  decodeSessionFrame,
+} from '../core/session';
 
 const log = createLogger('selfTest');
 
@@ -953,6 +967,410 @@ async function runTimings(
   return { timings, scryptCounterDelta };
 }
 
+const SILENT_SESSION_LOGGER: Logger = {
+  debug: () => undefined,
+  info: () => undefined,
+  warn: () => undefined,
+  error: () => undefined,
+};
+
+function createFixedChunkRng(chunks: readonly Uint8Array[]): RandomSource {
+  let idx = 0;
+  return {
+    bytes(n: number): Uint8Array {
+      const next = chunks[idx];
+      idx += 1;
+      if (!next || next.byteLength !== n) {
+        throw new Error(`Fixed RNG mismatch at index ${idx - 1}`);
+      }
+      return next.slice();
+    },
+  };
+}
+
+function makeGroup(group: string, items: SelfTestItemResult[]): SelfTestGroupResult {
+  const passed = items.filter((item) => item.passed).length;
+  return {
+    group,
+    passed,
+    failed: items.length - passed,
+    items,
+  };
+}
+
+function runSessionVectorChecks(): SelfTestGroupResult {
+  const items: SelfTestItemResult[] = [];
+  const check = (name: string, fn: () => void) => {
+    try {
+      fn();
+      items.push({ name, passed: true });
+    } catch (err) {
+      items.push({
+        name,
+        passed: false,
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  const rootPub = hexToBytes(sessionVectors.identities.rootPubHex);
+  const initPriv = hexToBytes(sessionVectors.identities.initiatorSigningSeedHex);
+  const initCert = hexToBytes(sessionVectors.identities.initiatorCertWireHex);
+  const respPriv = hexToBytes(sessionVectors.identities.responderSigningSeedHex);
+  const respCert = hexToBytes(sessionVectors.identities.responderCertWireHex);
+
+  const ephPrivI = hexToBytes(sessionVectors.handshake.ephPrivIHex);
+  const nonceI = hexToBytes(sessionVectors.handshake.nonceIHex);
+  const ephPrivR = hexToBytes(sessionVectors.handshake.ephPrivRHex);
+  const nonceR = hexToBytes(sessionVectors.handshake.nonceRHex);
+
+  const clock = { nowSec: () => sessionVectors.nowSec };
+  const dirI = new MemberDirectory(rootPub, { logger: SILENT_SESSION_LOGGER });
+  const dirR = new MemberDirectory(rootPub, { logger: SILENT_SESSION_LOGGER });
+
+  const hsI = new Handshake({
+    role: 'initiator',
+    ownSigningPrivateKey: initPriv,
+    ownCertBytes: initCert,
+    directory: dirI,
+    rng: createFixedChunkRng([ephPrivI, nonceI]),
+    clock,
+    logger: SILENT_SESSION_LOGGER,
+  });
+  const hsR = new Handshake({
+    role: 'responder',
+    ownSigningPrivateKey: respPriv,
+    ownCertBytes: respCert,
+    directory: dirR,
+    rng: createFixedChunkRng([ephPrivR, nonceR]),
+    clock,
+    logger: SILENT_SESSION_LOGGER,
+  });
+
+  let hs1Frame: Uint8Array | null = null;
+  let hs2Frame: Uint8Array | null = null;
+  let hs3Frame: Uint8Array | null = null;
+
+  check('session.hs1 (wire exact)', () => {
+    hsR.start();
+    const s1 = hsI.start();
+    assertEq(s1.out.length, 1, 'hs1 count');
+    hs1Frame = s1.out[0];
+    assertEq(bytesToHex(hs1Frame), sessionVectors.handshake.hs1FrameHex, 'hs1FrameHex');
+  });
+
+  check('session.hs2 + H2 + sigR (wire exact)', () => {
+    if (!hs1Frame) throw new Error('missing hs1');
+    const s2 = hsR.receive(hs1Frame);
+    assertEq(s2.done, false, 'hs2 done');
+    assertEq(s2.out.length, 1, 'hs2 count');
+    hs2Frame = s2.out[0];
+    assertEq(bytesToHex(hs2Frame), sessionVectors.handshake.hs2FrameHex, 'hs2FrameHex');
+
+    const d1 = decodeSessionFrame(hs1Frame);
+    const d2 = decodeSessionFrame(hs2Frame);
+    if (!d1.ok || d1.frame.type !== SessionFrameType.HS1) throw new Error('decode hs1 failed');
+    if (!d2.ok || d2.frame.type !== SessionFrameType.HS2) throw new Error('decode hs2 failed');
+    const h2 = hashSha256(concatBytes(d1.frame.body.rawBody, d2.frame.body.unsignedPrefix));
+    assertEq(bytesToHex(h2), sessionVectors.handshake.h2Hex, 'h2Hex');
+    assertEq(bytesToHex(d2.frame.body.sigR), sessionVectors.handshake.sigRHex, 'sigRHex');
+  });
+
+  check('session.hs3 + H3 + sigI + keys (wire exact)', () => {
+    if (!hs1Frame || !hs2Frame) throw new Error('missing hs1/hs2');
+    const s3 = hsI.receive(hs2Frame);
+    assertEq(s3.done, true, 'initiator done');
+    assertEq(s3.out.length, 1, 'hs3 count');
+    hs3Frame = s3.out[0];
+    assertEq(bytesToHex(hs3Frame), sessionVectors.handshake.hs3FrameHex, 'hs3FrameHex');
+
+    const d1 = decodeSessionFrame(hs1Frame);
+    const d2 = decodeSessionFrame(hs2Frame);
+    const d3 = decodeSessionFrame(hs3Frame);
+    if (!d1.ok || d1.frame.type !== SessionFrameType.HS1) throw new Error('decode hs1 failed');
+    if (!d2.ok || d2.frame.type !== SessionFrameType.HS2) throw new Error('decode hs2 failed');
+    if (!d3.ok || d3.frame.type !== SessionFrameType.HS3) throw new Error('decode hs3 failed');
+    const h3 = hashSha256(
+      concatBytes(d1.frame.body.rawBody, d2.frame.body.rawBody, d3.frame.body.unsignedPrefix)
+    );
+    assertEq(bytesToHex(h3), sessionVectors.handshake.h3Hex, 'h3Hex');
+    assertEq(bytesToHex(d3.frame.body.sigI), sessionVectors.handshake.sigIHex, 'sigIHex');
+
+    const shared = x25519SharedSecret(ephPrivI, d2.frame.body.ephPubR);
+    if (!shared) throw new Error('shared secret null');
+    assertEq(bytesToHex(shared), sessionVectors.handshake.sharedSecretHex, 'sharedSecretHex');
+
+    const s4 = hsR.receive(hs3Frame);
+    assertEq(s4.done, true, 'responder done');
+    assertEq(bytesToHex(hsI.keys!.kI2R), sessionVectors.handshake.kI2RHex, 'init kI2R');
+    assertEq(bytesToHex(hsI.keys!.kR2I), sessionVectors.handshake.kR2IHex, 'init kR2I');
+    assertEq(bytesToHex(hsR.keys!.kI2R), sessionVectors.handshake.kI2RHex, 'resp kI2R');
+    assertEq(bytesToHex(hsR.keys!.kR2I), sessionVectors.handshake.kR2IHex, 'resp kR2I');
+  });
+
+  check('session.record.singleFragment (counter 0, exact wire)', () => {
+    const chI = hsI.channel;
+    const chR = hsR.channel;
+    if (!chI || !chR) throw new Error('channel not established');
+    const msg = hexToBytes(sessionVectors.records.singleFragment.messageHex);
+    const sealed = chI.seal(msg);
+    if (!sealed.ok) throw new Error(`seal failed: ${sealed.reason}`);
+    assertEq(sealed.frames.length, 1, 'single fragment count');
+    assertEq(
+      bytesToHex(sealed.frames[0]),
+      sessionVectors.records.singleFragment.frameHex,
+      'single frameHex'
+    );
+    const opened = chR.open(sealed.frames[0]);
+    if (!opened.ok || !opened.message) throw new Error('open single failed');
+    assertEq(
+      bytesToHex(opened.message),
+      sessionVectors.records.singleFragment.messageHex,
+      'single opened msg'
+    );
+  });
+
+  check('session.record.twoFragment (16,385B, counters 1 & 2, exact wire)', () => {
+    const chI = hsI.channel;
+    const chR = hsR.channel;
+    if (!chI || !chR) throw new Error('channel not established');
+    const msg = hexToBytes(sessionVectors.records.twoFragment.messageHex);
+    const sealed = chI.seal(msg);
+    if (!sealed.ok) throw new Error(`seal two-frag failed: ${sealed.reason}`);
+    assertEq(sealed.frames.length, 2, 'two fragment count');
+    assertEq(
+      bytesToHex(sealed.frames[0]),
+      sessionVectors.records.twoFragment.frames[0].frameHex,
+      'frag 0 hex'
+    );
+    assertEq(
+      bytesToHex(sealed.frames[1]),
+      sessionVectors.records.twoFragment.frames[1].frameHex,
+      'frag 1 hex'
+    );
+    const o0 = chR.open(sealed.frames[0]);
+    if (!o0.ok || o0.message !== null) throw new Error('expected intermediate null');
+    const o1 = chR.open(sealed.frames[1]);
+    if (!o1.ok || !o1.message) throw new Error('open frag 1 failed');
+    assertEq(
+      bytesToHex(o1.message),
+      sessionVectors.records.twoFragment.messageHex,
+      'two-frag opened msg'
+    );
+  });
+
+  for (const tc of sessionVectors.malformed) {
+    check(`session.malformed.${tc.name}`, () => {
+      const res = decodeSessionFrame(hexToBytes(tc.frameHex));
+      if (res.ok) {
+        throw new Error(`Expected malformed rejection (${tc.expectReason}), got ok`);
+      }
+      assertEq(res.reason, tc.expectReason, `malformed reason (${tc.name})`);
+    });
+  }
+
+  return makeGroup('Session Vectors (session.json)', items);
+}
+
+async function runSessionLiveCheckAndTimings(
+  onProgress?: (stage: string) => void
+): Promise<{ group: SelfTestGroupResult; timings: SelfTestTiming[] }> {
+  const items: SelfTestItemResult[] = [];
+  const timings: SelfTestTiming[] = [];
+
+  onProgress?.('Running live session handshake + 100 msgs & 65,536B...');
+  await yieldFrame();
+
+  const rng = createDeterministicRng(0x5e551001);
+  const root = generateTeamRoot(rng);
+  const alice = generateDeviceIdentity(rng);
+  const bob = generateDeviceIdentity(rng);
+  const certA = issueCert(
+    {
+      teamId: root.teamId,
+      signingPub: alice.signingPublicKey,
+      agreementPub: alice.agreementPublicKey,
+      role: MemberRole.ADMIN,
+      issuedAt: 1000,
+      notAfter: 0,
+      name: 'Hermes-Alice',
+    },
+    root.privateKey
+  );
+  const certB = issueCert(
+    {
+      teamId: root.teamId,
+      signingPub: bob.signingPublicKey,
+      agreementPub: bob.agreementPublicKey,
+      role: MemberRole.MEMBER,
+      issuedAt: 1000,
+      notAfter: 0,
+      name: 'Hermes-Bob',
+    },
+    root.privateKey
+  );
+
+  const dirA = new MemberDirectory(root.publicKey, { logger: SILENT_SESSION_LOGGER });
+  const dirB = new MemberDirectory(root.publicKey, { logger: SILENT_SESSION_LOGGER });
+  const clock = { nowSec: () => 2000 };
+
+  const hsA = new Handshake({
+    role: 'initiator',
+    ownSigningPrivateKey: alice.signingPrivateKey,
+    ownCertBytes: certA,
+    directory: dirA,
+    rng,
+    clock,
+    logger: SILENT_SESSION_LOGGER,
+  });
+  const hsB = new Handshake({
+    role: 'responder',
+    ownSigningPrivateKey: bob.signingPrivateKey,
+    ownCertBytes: certB,
+    directory: dirB,
+    rng,
+    clock,
+    logger: SILENT_SESSION_LOGGER,
+  });
+
+  try {
+    // Measure separable Initiator vs Responder CPU and total handshake time
+    let initCpuMs = 0;
+    let respCpuMs = 0;
+
+    const tStart = nowMs();
+    const r0 = nowMs();
+    hsB.start();
+    respCpuMs += nowMs() - r0;
+
+    const i0 = nowMs();
+    const step1 = hsA.start();
+    initCpuMs += nowMs() - i0;
+    if (step1.out.length !== 1) throw new Error('Expected HS1');
+
+    const r1 = nowMs();
+    const step2 = hsB.receive(step1.out[0]);
+    respCpuMs += nowMs() - r1;
+    if (step2.out.length !== 1) throw new Error(`Responder HS1 failed: ${hsB.abortReason}`);
+
+    const i1 = nowMs();
+    const step3 = hsA.receive(step2.out[0]);
+    initCpuMs += nowMs() - i1;
+    if (!step3.done || step3.out.length !== 1) {
+      throw new Error(`Initiator HS2 failed: ${hsA.abortReason}`);
+    }
+
+    const r2 = nowMs();
+    const step4 = hsB.receive(step3.out[0]);
+    respCpuMs += nowMs() - r2;
+    const hsTotalMs = nowMs() - tStart;
+    if (!step4.done) throw new Error(`Responder HS3 failed: ${hsB.abortReason}`);
+
+    if (
+      !bytesEqual(hsA.keys!.kI2R, hsB.keys!.kI2R) ||
+      !bytesEqual(hsA.keys!.kR2I, hsB.keys!.kR2I)
+    ) {
+      throw new Error('Derived keys mismatch');
+    }
+
+    items.push({
+      name: 'live handshake (2 real identities + certs)',
+      passed: true,
+      detail: `${hsTotalMs.toFixed(1)} ms (init=${initCpuMs.toFixed(1)}, resp=${respCpuMs.toFixed(1)})`,
+    });
+    timings.push({ label: 'Session handshake total (uncached)', ms: hsTotalMs });
+    timings.push({ label: 'Session handshake initiator CPU', ms: initCpuMs });
+    timings.push({ label: 'Session handshake responder CPU', ms: respCpuMs });
+
+    await yieldFrame();
+
+    const chA = hsA.channel!;
+    const chB = hsB.channel!;
+
+    // 100 messages each way (200 total, varying sizes 0..512 B)
+    const msgsAB: Uint8Array[] = [];
+    const msgsBA: Uint8Array[] = [];
+    for (let i = 0; i < 100; i += 1) {
+      msgsAB.push(rng.bytes(i === 0 ? 0 : ((i * 17) % 512) + 1));
+      msgsBA.push(rng.bytes(i === 0 ? 1 : ((i * 23) % 512) + 1));
+    }
+
+    const t100Start = nowMs();
+    for (let i = 0; i < 100; i += 1) {
+      const sAB = chA.seal(msgsAB[i]);
+      if (!sAB.ok) throw new Error(`seal AB #${i} failed: ${sAB.reason}`);
+      let gotAB: Uint8Array | null = null;
+      for (const f of sAB.frames) {
+        const o = chB.open(f);
+        if (!o.ok) throw new Error(`open AB #${i} failed: ${o.reason}`);
+        gotAB = o.message;
+      }
+      if (!gotAB || !bytesEqual(gotAB, msgsAB[i])) {
+        throw new Error(`AB #${i} payload mismatch`);
+      }
+
+      const sBA = chB.seal(msgsBA[i]);
+      if (!sBA.ok) throw new Error(`seal BA #${i} failed: ${sBA.reason}`);
+      let gotBA: Uint8Array | null = null;
+      for (const f of sBA.frames) {
+        const o = chA.open(f);
+        if (!o.ok) throw new Error(`open BA #${i} failed: ${o.reason}`);
+        gotBA = o.message;
+      }
+      if (!gotBA || !bytesEqual(gotBA, msgsBA[i])) {
+        throw new Error(`BA #${i} payload mismatch`);
+      }
+    }
+    const ms100 = nowMs() - t100Start;
+
+    items.push({
+      name: 'live channel 100 msgs each way (200 total)',
+      passed: true,
+      detail: `${ms100.toFixed(1)} ms`,
+    });
+    timings.push({
+      label: 'Session 100 msgs each way (200 total)',
+      ms: ms100,
+      note: `${(ms100 / 200).toFixed(2)} ms/msg`,
+    });
+
+    await yieldFrame();
+
+    // One 65,536-byte message (4 fragments)
+    const bigMsg = rng.bytes(MAX_SESSION_MESSAGE_SIZE);
+    const tBigStart = nowMs();
+    const bigSealed = chA.seal(bigMsg);
+    if (!bigSealed.ok || bigSealed.frames.length !== 4) {
+      throw new Error('65,536B seal failed or wrong fragment count');
+    }
+    let bigOpened: Uint8Array | null = null;
+    for (let f = 0; f < bigSealed.frames.length; f += 1) {
+      const o = chB.open(bigSealed.frames[f]);
+      if (!o.ok) throw new Error(`65,536B open frag ${f} failed: ${o.reason}`);
+      bigOpened = o.message;
+    }
+    const bigMs = nowMs() - tBigStart;
+    if (!bigOpened || !bytesEqual(bigOpened, bigMsg)) {
+      throw new Error('65,536B reassembled payload mismatch');
+    }
+
+    items.push({
+      name: 'live channel 65,536-byte msg (4 fragments)',
+      passed: true,
+      detail: `${bigMs.toFixed(2)} ms`,
+    });
+    timings.push({ label: 'Session 65,536-byte msg (seal+open, 4 frags)', ms: bigMs });
+  } catch (err) {
+    items.push({
+      name: 'live session handshake/channel',
+      passed: false,
+      detail: err instanceof Error ? err.message : String(err),
+    });
+  }
+
+  return { group: makeGroup('Session Live Channel (Hermes)', items), timings };
+}
+
 export async function runOnDeviceSelfTest(
   options: RunSelfTestOptions = {}
 ): Promise<SelfTestReport> {
@@ -978,12 +1396,28 @@ export async function runOnDeviceSelfTest(
   await yieldFrame();
   const hermesGroup = runHermesChecks();
 
-  const groups = [cryptoGroup, packetGroup, floorGroup, hermesGroup];
-  const { timings, scryptCounterDelta } = await runTimings(
+  options.onProgress?.('Running session.json vectors...');
+  await yieldFrame();
+  const sessionVectorGroup = runSessionVectorChecks();
+
+  const { group: sessionLiveGroup, timings: sessionTimings } = await runSessionLiveCheckAndTimings(
+    options.onProgress
+  );
+
+  const groups = [
+    cryptoGroup,
+    packetGroup,
+    floorGroup,
+    hermesGroup,
+    sessionVectorGroup,
+    sessionLiveGroup,
+  ];
+  const { timings: baseTimings, scryptCounterDelta } = await runTimings(
     includeHeavyScrypt,
     options.onProgress,
     options.getTickCount
   );
+  const timings = [...baseTimings, ...sessionTimings];
 
   let totalPassed = 0;
   let totalFailed = 0;
@@ -1012,6 +1446,7 @@ export async function runOnDeviceSelfTest(
     totalFailed: report.totalFailed,
     scryptCounterDelta: report.scryptCounterDelta,
     timings: report.timings.map((t) => `${t.label}: ${t.ms.toFixed(1)}ms`),
+    reportText: formatSelfTestReportText(report),
   });
 
   return report;

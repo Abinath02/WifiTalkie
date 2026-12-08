@@ -5,9 +5,9 @@ describe('services/selfTest', () => {
     const report = await runOnDeviceSelfTest({ includeHeavyScrypt: false });
     expect(report.allPassed).toBe(true);
     expect(report.totalFailed).toBe(0);
-    expect(report.totalPassed).toBeGreaterThanOrEqual(53);
-    expect(report.groups.length).toBe(4);
-    expect(report.timings.length).toBe(6);
+    expect(report.totalPassed).toBeGreaterThanOrEqual(65);
+    expect(report.groups.length).toBe(6);
+    expect(report.timings.length).toBe(11);
 
     const formatted = formatSelfTestReportText(report);
     expect(formatted).toContain('Status: PASS');
@@ -15,5 +15,9 @@ describe('services/selfTest', () => {
     expect(formatted).toContain('Packet Vectors');
     expect(formatted).toContain('Floor Scenarios');
     expect(formatted).toContain('Hermes Runtime Checks');
+    expect(formatted).toContain('Session Vectors (session.json)');
+    expect(formatted).toContain('Session Live Channel (Hermes)');
+    expect(formatted).toContain('Session handshake total');
+    expect(formatted).toContain('Session 65,536-byte msg');
   });
 });
