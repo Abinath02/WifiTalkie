@@ -181,13 +181,15 @@ class FloorReducerTest {
     val declaredCount = root.getValue("traceCount").jsonPrimitive.int
     val declaredSteps = root.getValue("totalSteps").jsonPrimitive.int
     assertEquals(declaredCount, traces.size)
-    assertEquals(300, traces.size)
+    assertEquals(310, traces.size)
 
     var verifiedSteps = 0
     for (traceElem in traces) {
       val trace = traceElem.jsonObject
       val seed = trace.getValue("seed").jsonPrimitive.int
+      val initialLocalFloorSeq = trace["initialLocalFloorSeq"]?.takeIf { it !is JsonNull }?.jsonPrimitive?.int ?: 0
       var state = FloorReducer.createInitialState(parseConfig(trace.getValue("config").jsonObject))
+        .copy(localFloorSeq = initialLocalFloorSeq)
       val steps = trace.getValue("steps").jsonArray
 
       for ((stepIdx, stepElem) in steps.withIndex()) {

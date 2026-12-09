@@ -1,0 +1,541 @@
+package com.abinath.wifitalkie.wtengine.engine.core.net
+
+import com.abinath.wifitalkie.wtengine.engine.core.crypto.OpenPacketOptions
+import com.abinath.wifitalkie.wtengine.engine.core.crypto.OpenPacketResult
+import com.abinath.wifitalkie.wtengine.engine.core.crypto.PacketCrypto
+import com.abinath.wifitalkie.wtengine.engine.core.crypto.ReplayWindowTable
+import com.abinath.wifitalkie.wtengine.engine.core.crypto.RoomKeyring
+import com.abinath.wifitalkie.wtengine.engine.core.crypto.SubkeyCache
+import com.abinath.wifitalkie.wtengine.engine.core.floor.FloorConfig
+import com.abinath.wifitalkie.wtengine.engine.core.floor.FloorEffect
+import com.abinath.wifitalkie.wtengine.engine.core.floor.FloorEvent
+import com.abinath.wifitalkie.wtengine.engine.core.floor.FloorReducer
+import com.abinath.wifitalkie.wtengine.engine.core.floor.FloorState
+import com.abinath.wifitalkie.wtengine.engine.core.floor.FloorStatus
+import com.abinath.wifitalkie.wtengine.engine.core.floor.FloorTimingDefaults
+import com.abinath.wifitalkie.wtengine.engine.core.protocol.AudioCodec
+import com.abinath.wifitalkie.wtengine.engine.core.protocol.CommonHeader
+import com.abinath.wifitalkie.wtengine.engine.core.protocol.FloorPacket
+import com.abinath.wifitalkie.wtengine.engine.core.protocol.FloorPriority
+import com.abinath.wifitalkie.wtengine.engine.core.protocol.PacketFlags
+import com.abinath.wifitalkie.wtengine.engine.core.protocol.PacketType
+import com.abinath.wifitalkie.wtengine.engine.core.protocol.ProtocolConstants
+import com.abinath.wifitalkie.wtengine.engine.core.protocol.ProtocolHelpers
+import com.abinath.wifitalkie.wtengine.engine.core.protocol.VoicePacket
+
+/**
+ * Pure, single-threaded network core combining:
+ * - RoomKeyring + PacketCrypto (allowPlaintext = false) + bounded SubkeyCache (512) + ReplayWindowTable (1,024)
+ * - Per-room FloorReducer state machines
+ * - Bounded PeerTable (cap 64) with unicast fan-out
+ * - Sender sessionId / seq / timestamp management with automatic rotation at 0xFFFFFFF0
+ * - Battery-friendly nextTickDelayMs (null when all rooms IDLE, <= 50 ms when active)
+ *
+ * No android.*, no java.net.*, no threads, no timers, no system clock.
+ */
+class EngineCore(
+  private val udpOut: UdpOut,
+  private val clock: EngineClock,
+  private val random: EngineRandom,
+  private val sink: EngineSink,
+  private val sealer: PacketSealer = PacketSealer.DEFAULT,
+  private val peerTtlMs: Long = PeerTable.DEFAULT_PEER_TTL_MS,
+  private val maxPeers: Int = PeerTable.MAX_PEERS,
+  subkeyCacheMaxEntries: Int = 512,
+  replayTableMaxEntries: Int = 1024
+) {
+  companion object {
+    const val MAX_ACTIVE_TICK_DELAY_MS: Long = 50L
+    const val DROP_NO_LOCAL_IDENTITY: String = "NO_LOCAL_IDENTITY"
+    const val DROP_VOICE_NOT_HOLDER: String = "VOICE_NOT_HOLDER"
+    const val DROP_INTERNAL_ERROR: String = "INTERNAL_ERROR"
+  }
+
+  private val keyring = RoomKeyring()
+  private val subkeyCache = SubkeyCache(maxEntries = subkeyCacheMaxEntries)
+  private val replayTable = ReplayWindowTable(maxEntries = replayTableMaxEntries)
+  private val openOptions = OpenPacketOptions(
+    allowPlaintext = false,
+    replayTable = replayTable,
+    subkeyCache = subkeyCache
+  )
+
+  private var localPeerId: ByteArray? = null
+  private var localShortId: ByteArray? = null
+  private var defaultPriority: Int = FloorPriority.NORMAL
+  private var peerTable: PeerTable? = null
+
+  private var sessionId: Long = drawRandomU32()
+  private val txSeqByStream = HashMap<Pair<Long, Int>, Long>()
+  private val voiceTimestampByRoom = HashMap<Long, Long>()
+  private val floorStates = LinkedHashMap<Long, FloorState>()
+
+  // Stats
+  private var rxOk: Long = 0L
+  private val rxDropped = LinkedHashMap<String, Long>()
+  private var txVoicePackets: Long = 0L
+  private var txFloorPackets: Long = 0L
+  private var txDatagramsSent: Long = 0L
+  private var txSendErrors: Long = 0L
+  private var txNoKeyDrops: Long = 0L
+  private var fallbackAddressMismatches: Long = 0L
+  private var sessionRotations: Long = 0L
+
+  init {
+    keyring.onEvict { roomId, keyEpoch ->
+      subkeyCache.evictRoomEpoch(roomId, keyEpoch)
+    }
+  }
+
+  fun setLocalIdentity(
+    peerId: ByteArray,
+    shortId: ByteArray,
+    defaultPriority: Int = FloorPriority.NORMAL,
+    teamId: ByteArray? = null
+  ) {
+    require(peerId.size == DiscoveryCodec.PEER_ID_BYTES) {
+      "peerId must be ${DiscoveryCodec.PEER_ID_BYTES} bytes, got ${peerId.size}"
+    }
+    require(shortId.size == ProtocolConstants.SENDER_SHORT_ID_BYTES) {
+      "shortId must be ${ProtocolConstants.SENDER_SHORT_ID_BYTES} bytes, got ${shortId.size}"
+    }
+    require(defaultPriority in FloorPriority.NORMAL..FloorPriority.EMERGENCY) {
+      "Invalid defaultPriority: $defaultPriority"
+    }
+
+    val prevShortId = localShortId
+    localPeerId = peerId.copyOf()
+    localShortId = shortId.copyOf()
+    this.defaultPriority = defaultPriority
+
+    val peerIdHex = ProtocolHelpers.bytesToHex(peerId)
+    val teamTagHex = if (teamId != null) {
+      DiscoveryCodec.computeTeamTagHex(teamId)
+    } else {
+      "0000000000000000"
+    }
+    peerTable = PeerTable(
+      localTeamTagHex = teamTagHex,
+      localPeerIdHex = peerIdHex,
+      peerTtlMs = peerTtlMs,
+      maxPeers = maxPeers
+    )
+
+    if (prevShortId != null && !ProtocolHelpers.bytesEqual(prevShortId, shortId)) {
+      floorStates.clear()
+    } else {
+      for ((roomId, state) in floorStates.entries.toList()) {
+        floorStates[roomId] = state.copy(
+          config = state.config.copy(
+            localShortId = shortId.copyOf(),
+            localPriority = defaultPriority
+          )
+        )
+      }
+    }
+  }
+
+  fun setRoomKey(roomId: Long, keyEpoch: Int, key: ByteArray) {
+    keyring.setKey(roomId, keyEpoch, key)
+    if (localShortId != null) {
+      getOrCreateRoomState(roomId)
+    }
+  }
+
+  fun removeRoomKey(roomId: Long, keyEpoch: Int? = null): Boolean {
+    return if (keyEpoch != null) {
+      keyring.removeKey(roomId, keyEpoch)
+    } else {
+      keyring.removeRoom(roomId)
+    }
+  }
+
+  fun onPeerDiscovered(
+    record: DiscoveryRecord,
+    ip: String,
+    nowMs: Long = clock.nowMs()
+  ): PeerUpsertResult {
+    val table = peerTable ?: return PeerUpsertResult.IgnoredForeignTeam
+    val res = table.upsertDiscovered(record, ip, nowMs)
+    if (res is PeerUpsertResult.Added || (res is PeerUpsertResult.Updated && res.addressChanged)) {
+      emitSinkSafe(EngineSinkEvent.PeerChanged(table.snapshot()))
+    }
+    return res
+  }
+
+  fun markPeerAuthenticated(peerIdHex: String, authenticated: Boolean = true): Boolean {
+    val table = peerTable ?: return false
+    val updated = table.markAuthenticated(peerIdHex, authenticated)
+    if (updated) {
+      emitSinkSafe(EngineSinkEvent.PeerChanged(table.snapshot()))
+    }
+    return updated
+  }
+
+  /**
+   * Processes one incoming UDP datagram. Never throws.
+   */
+  fun onDatagram(
+    srcIp: String,
+    srcPort: Int,
+    bytes: ByteArray,
+    nowMs: Long = clock.nowMs()
+  ) {
+    try {
+      if (localShortId == null) {
+        incrementDropped(DROP_NO_LOCAL_IDENTITY)
+        return
+      }
+
+      val opened = PacketCrypto.openPacket(bytes, keyring, openOptions)
+      if (opened is OpenPacketResult.Err) {
+        incrementDropped(opened.reason.name)
+        return
+      }
+
+      val packet = (opened as OpenPacketResult.Ok).packet
+      rxOk += 1L
+
+      val senderShortHex = ProtocolHelpers.bytesToHex(packet.header.senderShortId)
+      val table = peerTable
+      if (table != null) {
+        table.verifySourceAddress(senderShortHex, srcIp, srcPort, nowMs)
+      } else {
+        fallbackAddressMismatches += 1L
+      }
+
+      val roomId = packet.header.roomId
+      val roomState = getOrCreateRoomState(roomId)
+
+      when (packet) {
+        is FloorPacket -> {
+          val transition = FloorReducer.reduce(roomState, FloorEvent.RxFloor(packet), nowMs)
+          floorStates[roomId] = transition.state
+          dispatchFloorEffects(roomId, transition.effects, nowMs)
+        }
+
+        is VoicePacket -> {
+          val transition = FloorReducer.reduce(
+            roomState,
+            FloorEvent.RxVoice(senderShortId = packet.header.senderShortId, floorSeq = null),
+            nowMs
+          )
+          floorStates[roomId] = transition.state
+          dispatchFloorEffects(roomId, transition.effects, nowMs)
+
+          val after = transition.state
+          if (
+            after.status == FloorStatus.RECEIVING &&
+            after.holder != null &&
+            ProtocolHelpers.bytesEqual(after.holder.shortId, packet.header.senderShortId)
+          ) {
+            emitSinkSafe(
+              EngineSinkEvent.VoicePayload(
+                roomId = roomId,
+                holderShortId = packet.header.senderShortId.copyOf(),
+                seq = packet.seq,
+                timestamp = packet.timestamp,
+                bytes = packet.payload.copyOf()
+              )
+            )
+          } else {
+            incrementDropped(DROP_VOICE_NOT_HOLDER)
+          }
+        }
+      }
+    } catch (_: Throwable) {
+      incrementDropped(DROP_INTERNAL_ERROR)
+    }
+  }
+
+  fun pttDown(roomId: Long, priority: Int? = null, nowMs: Long = clock.nowMs()) {
+    if (localShortId == null) {
+      return
+    }
+    val roomState = getOrCreateRoomState(roomId)
+    val transition = FloorReducer.reduce(roomState, FloorEvent.PttDown(priority), nowMs)
+    floorStates[roomId] = transition.state
+    dispatchFloorEffects(roomId, transition.effects, nowMs)
+  }
+
+  fun pttUp(roomId: Long, nowMs: Long = clock.nowMs()) {
+    val roomState = floorStates[roomId] ?: return
+    val transition = FloorReducer.reduce(roomState, FloorEvent.PttUp, nowMs)
+    floorStates[roomId] = transition.state
+    dispatchFloorEffects(roomId, transition.effects, nowMs)
+  }
+
+  /**
+   * Seals and fans out one Opus voice frame while local device is TALKING in `roomId`.
+   * Returns true if sealed and sent to fan-out, false if not talking, no key, or payload too large.
+   */
+  fun sendVoiceFrame(
+    roomId: Long,
+    opusBytes: ByteArray,
+    nowMs: Long = clock.nowMs()
+  ): Boolean {
+    val shortId = localShortId ?: return false
+    val state = floorStates[roomId] ?: return false
+    if (state.status != FloorStatus.TALKING) {
+      return false
+    }
+    if (opusBytes.size > ProtocolConstants.MAX_SECURE_VOICE_PAYLOAD_BYTES) {
+      return false
+    }
+
+    val currentKey = keyring.getCurrent(roomId)
+    if (currentKey == null) {
+      txNoKeyDrops += 1L
+      return false
+    }
+
+    return try {
+      val seq = allocateNextTxSeq(roomId, PacketType.VOICE)
+      val timestamp = voiceTimestampByRoom[roomId] ?: 0L
+      voiceTimestampByRoom[roomId] = (timestamp + ProtocolConstants.VOICE_SAMPLES_PER_FRAME.toLong()) and 0xFFFFFFFFL
+
+      val packet = VoicePacket(
+        header = CommonHeader(
+          flags = PacketFlags.SECURE,
+          senderShortId = shortId.copyOf(),
+          roomId = roomId,
+          keyEpoch = currentKey.keyEpoch,
+          sessionId = sessionId
+        ),
+        seq = seq,
+        timestamp = timestamp,
+        codec = AudioCodec.OPUS_16KHZ_MONO_20MS,
+        payload = opusBytes.copyOf()
+      )
+      val wire = sealer.seal(packet, currentKey.key, subkeyCache)
+      txVoicePackets += 1L
+      fanOut(wire, repeat = 1, nowMs = nowMs)
+      true
+    } finally {
+      currentKey.key.fill(0)
+    }
+  }
+
+  /**
+   * Drives floor timeouts/heartbeats and peer expiry. Never throws.
+   */
+  fun onTick(nowMs: Long = clock.nowMs()) {
+    try {
+      peerTable?.let { table ->
+        val expired = table.pruneExpired(nowMs)
+        if (expired.isNotEmpty()) {
+          emitSinkSafe(EngineSinkEvent.PeerChanged(table.snapshot()))
+        }
+      }
+
+      for ((roomId, state) in floorStates.entries.toList()) {
+        if (state.status == FloorStatus.IDLE) {
+          continue
+        }
+        val transition = FloorReducer.reduce(state, FloorEvent.Tick, nowMs)
+        floorStates[roomId] = transition.state
+        dispatchFloorEffects(roomId, transition.effects, nowMs)
+      }
+    } catch (_: Throwable) {
+      incrementDropped(DROP_INTERNAL_ERROR)
+    }
+  }
+
+  /**
+   * Returns null when every room is IDLE (no timer wake-ups needed), otherwise at most 50 ms.
+   */
+  fun nextTickDelayMs(nowMs: Long = clock.nowMs()): Long? {
+    var minDelay: Long? = null
+    for (state in floorStates.values) {
+      val holder = state.holder ?: continue
+      val roomDelay: Long? = when (state.status) {
+        FloorStatus.IDLE -> null
+        FloorStatus.TALKING -> {
+          val lastHb = state.lastHeartbeatSentMs ?: holder.startedMs
+          val hbRemaining = (lastHb + state.config.heartbeatIntervalMs) - nowMs
+          val maxTalkRemaining = (holder.startedMs + state.config.maxTalkMs) - nowMs
+          minOf(hbRemaining, maxTalkRemaining)
+        }
+        FloorStatus.RECEIVING -> {
+          (holder.lastHeardMs + state.config.watchdogMs) - nowMs
+        }
+      }
+      if (roomDelay != null) {
+        val clamped = roomDelay.coerceIn(0L, MAX_ACTIVE_TICK_DELAY_MS)
+        minDelay = if (minDelay == null) clamped else minOf(minDelay, clamped)
+      }
+    }
+    return minDelay
+  }
+
+  fun getStatsSnapshot(): EngineStatsSnapshot = EngineStatsSnapshot(
+    rxOk = rxOk,
+    rxDropped = LinkedHashMap(rxDropped),
+    txVoicePackets = txVoicePackets,
+    txFloorPackets = txFloorPackets,
+    txDatagramsSent = txDatagramsSent,
+    txSendErrors = txSendErrors,
+    txNoKeyDrops = txNoKeyDrops,
+    addressMismatches = (peerTable?.addressMismatches ?: 0L) + fallbackAddressMismatches,
+    sessionRotations = sessionRotations,
+    peerCount = peerTable?.size() ?: 0,
+    replayTableSize = replayTable.size(),
+    subkeyCacheSize = subkeyCache.size()
+  )
+
+  fun emitStatsSnapshot() {
+    emitSinkSafe(EngineSinkEvent.Stat(getStatsSnapshot()))
+  }
+
+  fun getRoomFloorState(roomId: Long): FloorState? = floorStates[roomId]
+
+  fun getPeersSnapshot(): List<PeerEntry> = peerTable?.snapshot() ?: emptyList()
+
+  fun currentSessionId(): Long = sessionId
+
+  fun replayTableSize(): Int = replayTable.size()
+
+  fun subkeyCacheSize(): Int = subkeyCache.size()
+
+  fun peerCount(): Int = peerTable?.size() ?: 0
+
+  internal fun setNextTxSeqForTest(roomId: Long, packetType: Int, nextSeq: Long) {
+    txSeqByStream[roomId to packetType] = nextSeq and 0xFFFFFFFFL
+  }
+
+  private fun getOrCreateRoomState(roomId: Long): FloorState {
+    floorStates[roomId]?.let { return it }
+    val shortId = requireNotNull(localShortId) { "Local identity must be set first" }
+    val created = FloorReducer.createInitialState(
+      FloorConfig(
+        roomId = roomId,
+        localShortId = shortId.copyOf(),
+        localPriority = defaultPriority,
+        heartbeatIntervalMs = FloorTimingDefaults.HEARTBEAT_INTERVAL_MS,
+        watchdogMs = FloorTimingDefaults.WATCHDOG_MS,
+        contentionWindowMs = FloorTimingDefaults.CONTENTION_WINDOW_MS,
+        maxTalkMs = FloorTimingDefaults.MAX_TALK_MS
+      )
+    )
+    floorStates[roomId] = created
+    return created
+  }
+
+  private fun dispatchFloorEffects(roomId: Long, effects: List<FloorEffect>, nowMs: Long) {
+    for (effect in effects) {
+      when (effect) {
+        is FloorEffect.SendFloor -> sendFloorEffect(roomId, effect, nowMs)
+        FloorEffect.StartCapture -> emitSinkSafe(EngineSinkEvent.StartCapture(roomId))
+        FloorEffect.StopCapture -> emitSinkSafe(EngineSinkEvent.StopCapture(roomId))
+        is FloorEffect.StartPlayback ->
+          emitSinkSafe(EngineSinkEvent.StartPlayback(roomId, effect.holder.copyOf()))
+        FloorEffect.StopPlayback -> emitSinkSafe(EngineSinkEvent.StopPlayback(roomId))
+        is FloorEffect.EmitBusy ->
+          emitSinkSafe(EngineSinkEvent.Busy(roomId, effect.holder.copyOf()))
+        is FloorEffect.EmitFloorLost ->
+          emitSinkSafe(EngineSinkEvent.FloorLost(roomId, effect.winner.copyOf()))
+        FloorEffect.EmitIdle -> emitSinkSafe(EngineSinkEvent.Idle(roomId))
+      }
+    }
+  }
+
+  private fun sendFloorEffect(roomId: Long, effect: FloorEffect.SendFloor, nowMs: Long) {
+    val shortId = localShortId ?: return
+    val currentKey = keyring.getCurrent(roomId)
+    if (currentKey == null) {
+      txNoKeyDrops += 1L
+      return
+    }
+    try {
+      // Seal ONCE and send the exact same wire bytes `repeat` times (never reuse (subkey, nonce)).
+      val seq = allocateNextTxSeq(roomId, PacketType.FLOOR)
+      val packet = FloorPacket(
+        header = CommonHeader(
+          flags = PacketFlags.SECURE,
+          senderShortId = shortId.copyOf(),
+          roomId = roomId,
+          keyEpoch = currentKey.keyEpoch,
+          sessionId = sessionId
+        ),
+        action = effect.action,
+        priority = effect.priority,
+        floorSeq = effect.floorSeq,
+        seq = seq
+      )
+      val wire = sealer.seal(packet, currentKey.key, subkeyCache)
+      txFloorPackets += 1L
+      fanOut(wire, repeat = effect.repeat.coerceAtLeast(1), nowMs = nowMs)
+    } finally {
+      currentKey.key.fill(0)
+    }
+  }
+
+  private fun fanOut(wire: ByteArray, repeat: Int, nowMs: Long) {
+    val peers = peerTable?.livePeers(nowMs) ?: return
+    if (peers.isEmpty()) {
+      return
+    }
+    for (r in 0 until repeat) {
+      for (peer in peers) {
+        val result = try {
+          udpOut.send(peer.ip, peer.udpPort, wire)
+        } catch (_: Throwable) {
+          UdpSendResult.Err("EXCEPTION")
+        }
+        when (result) {
+          UdpSendResult.Ok -> txDatagramsSent += 1L
+          is UdpSendResult.Err -> txSendErrors += 1L
+        }
+      }
+    }
+  }
+
+  private fun allocateNextTxSeq(roomId: Long, packetType: Int): Long {
+    val key = roomId to packetType
+    var seq = txSeqByStream[key] ?: 0L
+    if (PacketCrypto.needsSessionRotation(seq)) {
+      rotateSession()
+      seq = 0L
+    }
+    txSeqByStream[key] = (seq + 1L) and 0xFFFFFFFFL
+    return seq
+  }
+
+  private fun rotateSession() {
+    val previous = sessionId
+    var next = drawRandomU32()
+    var attempts = 0
+    while (next == previous && attempts < 16) {
+      next = drawRandomU32()
+      attempts += 1
+    }
+    if (next == previous) {
+      next = (previous + 1L) and 0xFFFFFFFFL
+    }
+    sessionId = next
+    txSeqByStream.clear()
+    sessionRotations += 1L
+  }
+
+  private fun drawRandomU32(): Long {
+    val b = random.bytes(4)
+    require(b.size == 4) { "EngineRandom.bytes(4) returned ${b.size} bytes" }
+    val b0 = (b[0].toInt() and 0xFF).toLong()
+    val b1 = (b[1].toInt() and 0xFF).toLong()
+    val b2 = (b[2].toInt() and 0xFF).toLong()
+    val b3 = (b[3].toInt() and 0xFF).toLong()
+    return (b0 shl 24) or (b1 shl 16) or (b2 shl 8) or b3
+  }
+
+  private fun incrementDropped(reason: String) {
+    rxDropped[reason] = (rxDropped[reason] ?: 0L) + 1L
+  }
+
+  private fun emitSinkSafe(event: EngineSinkEvent) {
+    try {
+      sink.onEvent(event)
+    } catch (_: Throwable) {
+      // Sink errors never escape core callbacks
+    }
+  }
+}

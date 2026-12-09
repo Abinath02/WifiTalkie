@@ -60,7 +60,6 @@ export interface EngineStopResult {
 | `stop()`                 | Async (`AsyncFunction`) | none                                                                             | `Promise<EngineStopResult>`       | Idempotent. If already `STOPPED`, returns `{ ok: true }`. Requests clean service/lock/thread teardown and resolves `{ ok: true }` once `STOPPED`.                                                                                                                                                                                                                            |
 | `openBatterySettings()`  | Sync (`Function`)       | none                                                                             | `boolean`                         | Launches `Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS` (`FLAG_ACTIVITY_NEW_TASK`). Requires no manifest permission. Returns `true` if started, `false` if no handler activity exists or launch fails.                                                                                                                                                               |
 | `devRunCryptoCases(req)` | Async (`AsyncFunction`) | `DevCryptoCasesRequest` (plain hex vector cases + `runBenchmarks`)               | `Promise<DevCryptoCasesResponse>` | **`__DEV__`-only self-test** (rejected natively when `FLAG_DEBUGGABLE` is unset). Runs pure `engine.core.crypto` and `engine.core.session` cases on Android's JCA providers (Conscrypt), returns per-case `{ id, passed, actualHex, reason? }`, active provider names/versions, and optional throughput metrics. Accesses zero stored app keys and never carries live audio. |
-| `devRunCryptoCases(req)` | Async (`AsyncFunction`) | `DevCryptoCasesRequest` (plain hex vector cases + `runBenchmarks`)               | `Promise<DevCryptoCasesResponse>` | **`__DEV__`-only self-test** (rejected natively when `FLAG_DEBUGGABLE` is unset). Runs pure `engine.core.crypto` and `engine.core.session` cases on Android's JCA providers (Conscrypt), returns per-case `{ id, passed, actualHex, reason? }`, active provider names/versions, and optional throughput metrics. Accesses zero stored app keys and never carries live audio. |
 
 ### `start()` Failure Reasons
 
@@ -105,3 +104,92 @@ export type EngineEventPayload =
 - **`ping_ack`**: Emitted by `ping()`. Unchanged from the initial bridge skeleton so existing diagnostics and tests stay compatible.
 - **`state`**: Emitted on every valid state-machine transition (`STOPPED -> STARTING -> RUNNING -> STOPPING -> STOPPED`, or `STARTING -> STOPPED`). Optional `reason` explains non-nominal transitions (e.g., `"notification_stop"`, `"task_removed"`, `"service_destroyed"`, or an `EngineStartFailureReason`). `tsMs` is `System.currentTimeMillis()`.
 - **`error`**: Emitted whenever an engine error occurs (e.g., `PERMISSION_RECORD_AUDIO_DENIED`, `START_NOT_ALLOWED`, `SERVICE_START_FAILED`), accompanied by a concise non-sensitive `message` and `tsMs`.
+
+---
+
+## 5. Proposed 5c-2 Network & Link Bridge Extensions (Design Only — Not Implemented in 5c-1)
+
+The commands and events below extend `WtEngine` in step 5c-2 to wire `EngineCore` (`docs/ENGINE_NET.md`) to real Android NSD, UDP, and TCP sockets.
+
+> **Binary payload encoding note**: Whether binary fields (`key`, `frame`, `message`, `sendKey`, `recvKey`) cross the Expo Modules bridge natively as `Uint8Array <-> ByteArray` or as hex/base64 strings is **to be verified against the installed `expo-modules-core` in 5c-2** (`BytesPayload` placeholder below).
+
+### 5.1 Proposed Commands (5c-2)
+
+| Command                          | Mode  | Arguments                                                                                                               | Return Value                                                             | Semantics                                                                                                                                                                                         |
+| :------------------------------- | :---- | :---------------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `setLocalIdentity(params)`       | Async | `{ peerIdHex: string, shortIdHex: string, teamIdHex: string, defaultPriority: number }`                                 | `Promise<{ ok: true } \| { ok: false, reason: string }>`                 | Configures local identity, derived 8-byte `"WT1/disc"` discovery tag, and default floor priority inside `EngineCore`.                                                                             |
+| `setRoomKey(params)`             | Async | `{ roomId: number, keyEpoch: number, key: BytesPayload }`                                                               | `Promise<{ ok: true } \| { ok: false, reason: string }>`                 | Installs a 32-byte room key in native memory (`RoomKeyring`); never persisted to disk (ADR-022).                                                                                                  |
+| `removeRoomKey(params)`          | Async | `{ roomId: number, keyEpoch?: number }`                                                                                 | `Promise<{ ok: true }>`                                                  | Removes one epoch (or the entire room if `keyEpoch` omitted) and zeroes key arrays + evicts cached subkeys.                                                                                       |
+| `startDiscovery()`               | Async | none                                                                                                                    | `Promise<{ ok: true } \| { ok: false, reason: string }>`                 | Starts NSD registration (`_wifitalkie._tcp`) and peer browsing on the active Wi-Fi network.                                                                                                       |
+| `stopDiscovery()`                | Async | none                                                                                                                    | `Promise<{ ok: true }>`                                                  | Stops NSD registration and browsing (idempotent).                                                                                                                                                 |
+| `devPttDown(params)`             | Async | `{ roomId: number, priority?: number }`                                                                                 | `Promise<{ ok: true } \| { ok: false, reason: string }>`                 | **`__DEV__`-only** hook for 5c-2 two-phone floor/UDP verification before audio capture exists in 5d.                                                                                              |
+| `devPttUp(params)`               | Async | `{ roomId: number }`                                                                                                    | `Promise<{ ok: true }>`                                                  | **`__DEV__`-only** release counterpart to `devPttDown`.                                                                                                                                           |
+| `linkConnect(params)`            | Async | `{ ip: string, tcpPort: number, expectedPeerIdHex?: string }`                                                           | `Promise<{ ok: true, linkId: string } \| { ok: false, reason: string }>` | Opens an outbound TCP link in `HANDSHAKE` phase (respects max 16 total / 4 handshake caps).                                                                                                       |
+| `linkSendHandshakeFrame(params)` | Async | `{ linkId: string, frame: BytesPayload }`                                                                               | `Promise<{ ok: true } \| { ok: false, reason: string }>`                 | Sends an `HS1`, `HS2`, or `HS3` wire frame over a link currently in `HANDSHAKE` phase.                                                                                                            |
+| `linkSetSessionKeys(params)`     | Async | `{ linkId: string, role: 'initiator' \| 'responder', peerIdHex: string, sendKey: BytesPayload, recvKey: BytesPayload }` | `Promise<{ ok: true } \| { ok: false, reason: string }>`                 | Installs derived 32-byte session keys on the link, constructs native `SecureChannel`, switches `FrameAssembler` to `ESTABLISHED`, and marks `peerIdHex` as `authenticated = true` in `PeerTable`. |
+| `linkSendMessage(params)`        | Async | `{ linkId: string, message: BytesPayload }`                                                                             | `Promise<{ ok: true } \| { ok: false, reason: string }>`                 | Seals an application message (`<= 65,536 B`) via `SecureChannel.seal` and writes resulting `RECORD` frames to the TCP socket.                                                                     |
+| `linkClose(params)`              | Async | `{ linkId: string, reason?: string }`                                                                                   | `Promise<{ ok: true }>`                                                  | Closes the TCP socket, closes/zeroes `SecureChannel`, and releases buffers (idempotent).                                                                                                          |
+
+### 5.2 Proposed Events on `onEngineEvent` (5c-2)
+
+```ts
+export type ProposedNetEngineEventPayload =
+  | {
+      type: 'peer_changed';
+      peers: Array<{
+        peerIdHex: string;
+        shortIdHex: string;
+        ip: string;
+        udpPort: number;
+        tcpPort: number;
+        authenticated: boolean;
+        shortIdCollision: boolean;
+        lastSeenMs: number;
+      }>;
+      tsMs: number;
+    }
+  | {
+      type: 'floor_changed';
+      roomId: number;
+      status: 'IDLE' | 'TALKING' | 'RECEIVING';
+      holderShortIdHex: string | null;
+      priority: number | null;
+      tsMs: number;
+    }
+  | {
+      type: 'engine_stats';
+      rxOk: number;
+      rxDropped: Record<string, number>;
+      txByType: { voice: number; floor: number };
+      txSendErrors: number;
+      addressMismatches: number;
+      sessionRotations: number;
+      peerCount: number;
+      tsMs: number;
+    }
+  | {
+      type: 'link_accepted';
+      linkId: string;
+      remoteIp: string;
+      remotePort: number;
+      tsMs: number;
+    }
+  | {
+      type: 'link_handshake_frame';
+      linkId: string;
+      frame: BytesPayload;
+      tsMs: number;
+    }
+  | {
+      type: 'link_message';
+      linkId: string;
+      message: BytesPayload;
+      tsMs: number;
+    }
+  | {
+      type: 'link_closed';
+      linkId: string;
+      reason: string;
+      tsMs: number;
+    };
+```
