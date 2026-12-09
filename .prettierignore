@@ -6,3 +6,4 @@ modules/*/android/build/
 dist/
 package-lock.json
 spec/vectors/floor_traces.json
+spec/vectors/envelope_random.json

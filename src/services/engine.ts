@@ -1,6 +1,14 @@
 import type { EventSubscription } from 'expo-modules-core';
 
 import WtEngineModule, {
+  type DevCryptoBenchmarks,
+  type DevCryptoCaseResult,
+  type DevCryptoCasesRequest,
+  type DevCryptoCasesResponse,
+  type DevCryptoEnvelopeCase,
+  type DevCryptoMalformedSessionCase,
+  type DevCryptoNegativeCase,
+  type DevCryptoRecordCase,
   type EngineErrorEvent,
   type EngineEventPayload,
   type EngineLifecycleState,
@@ -16,6 +24,14 @@ import WtEngineModule, {
 import { createLogger } from '../core/logger';
 
 export type {
+  DevCryptoBenchmarks,
+  DevCryptoCaseResult,
+  DevCryptoCasesRequest,
+  DevCryptoCasesResponse,
+  DevCryptoEnvelopeCase,
+  DevCryptoMalformedSessionCase,
+  DevCryptoNegativeCase,
+  DevCryptoRecordCase,
   EngineErrorEvent,
   EngineEventPayload,
   EngineLifecycleState,
@@ -167,6 +183,28 @@ export function openBatterySettings(): boolean {
       message: err instanceof Error ? err.message : String(err),
     });
     return false;
+  }
+}
+
+export type DevCryptoRunResult =
+  { ok: true; response: DevCryptoCasesResponse } | { ok: false; error: string };
+
+export async function devRunNativeCryptoCases(
+  request: DevCryptoCasesRequest
+): Promise<DevCryptoRunResult> {
+  if (!__DEV__) {
+    return { ok: false, error: 'DEV_ONLY' };
+  }
+  if (!WtEngineModule || typeof WtEngineModule.devRunCryptoCases !== 'function') {
+    return { ok: false, error: 'BRIDGE_UNAVAILABLE' };
+  }
+  try {
+    const response = await WtEngineModule.devRunCryptoCases(request);
+    return { ok: true, response };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    log.error('devRunCryptoCases threw', { message });
+    return { ok: false, error: message };
   }
 }
 

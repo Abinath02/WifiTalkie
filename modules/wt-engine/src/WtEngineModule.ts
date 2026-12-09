@@ -1,6 +1,8 @@
 import { NativeModule, requireOptionalNativeModule } from 'expo-modules-core';
 
 import type {
+  DevCryptoCasesRequest,
+  DevCryptoCasesResponse,
   EngineStartOptions,
   EngineStartResult,
   EngineStatus,
@@ -14,6 +16,7 @@ declare class WtEngineNativeModule extends NativeModule<WtEngineModuleEvents> {
   start(options: EngineStartOptions | null): Promise<EngineStartResult>;
   stop(): Promise<EngineStopResult>;
   openBatterySettings(): boolean;
+  devRunCryptoCases(request: DevCryptoCasesRequest): Promise<DevCryptoCasesResponse>;
 }
 
 export default requireOptionalNativeModule<WtEngineNativeModule>('WtEngine');
