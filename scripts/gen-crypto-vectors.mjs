@@ -890,3 +890,387 @@ const sessionVectors = {
 const sessionOutPath = path.resolve(__dirname, '../spec/vectors/session.json');
 fs.writeFileSync(sessionOutPath, `${JSON.stringify(sessionVectors, null, 2)}\n`, 'utf8');
 console.log(`Wrote ${sessionOutPath}`);
+
+// ---------------------------------------------------------------------------
+// 10. Independent randomized envelope & record vectors (spec/vectors/envelope_random.json)
+// ---------------------------------------------------------------------------
+
+/** Explicit deterministic Mulberry32 PRNG (no Math.random). */
+function createMulberry32(seed) {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function randUint32(rng) {
+  return Math.floor(rng() * 0x100000000) >>> 0;
+}
+
+function randInt(rng, min, max) {
+  return min + Math.floor(rng() * (max - min + 1));
+}
+
+function randBytes(rng, len) {
+  const buf = Buffer.alloc(len);
+  for (let i = 0; i < len; i += 1) {
+    buf[i] = Math.floor(rng() * 256) & 0xff;
+  }
+  return buf;
+}
+
+function derivePktSubkeyNode(keyBuf, typeByte, rId, epoch, shortIdBuf, sessId) {
+  const info = Buffer.concat([
+    Buffer.from('WT1/pkt', 'ascii'),
+    Buffer.from([typeByte & 0xff]),
+    u32be(rId),
+    Buffer.from([epoch & 0xff]),
+    shortIdBuf,
+    u32be(sessId),
+  ]);
+  return Buffer.from(crypto.hkdfSync('sha256', keyBuf, Buffer.alloc(0), info, 32));
+}
+
+function sealEnvelopeNode(params) {
+  const subkey = derivePktSubkeyNode(
+    params.roomKey,
+    params.type === 'VOICE' ? 1 : 2,
+    params.roomId,
+    params.keyEpoch,
+    params.senderShortId,
+    params.sessionId
+  );
+  const nonce = Buffer.concat([Buffer.alloc(8), u32be(params.seq)]);
+
+  if (params.type === 'VOICE') {
+    const aad = Buffer.concat([
+      Buffer.from([0x57, 1, 1, 1]),
+      params.senderShortId,
+      u32be(params.roomId),
+      Buffer.from([params.keyEpoch & 0xff]),
+      u32be(params.sessionId),
+      u32be(params.seq),
+      u32be(params.timestamp),
+      Buffer.from([1]),
+      u16be(params.payload.length),
+    ]);
+    const sealed = aes256GcmSeal(subkey, nonce, params.payload, aad);
+    const wire = Buffer.concat([aad, sealed.combined]);
+    return { subkey, nonce, wire };
+  }
+
+  const aad = Buffer.concat([
+    Buffer.from([0x57, 1, 2, 1]),
+    params.senderShortId,
+    u32be(params.roomId),
+    Buffer.from([params.keyEpoch & 0xff]),
+    u32be(params.sessionId),
+    Buffer.from([params.action & 0xff, params.priority & 0xff]),
+    u16be(params.floorSeq),
+    u32be(params.seq),
+  ]);
+  const sealed = aes256GcmSeal(subkey, nonce, Buffer.alloc(0), aad);
+  const wire = Buffer.concat([aad, sealed.tag]);
+  return { subkey, nonce, wire };
+}
+
+function buildPatternMessage(len, seedByte) {
+  const buf = Buffer.alloc(len);
+  for (let i = 0; i < len; i += 1) {
+    buf[i] = (seedByte + i * 31) & 0xff;
+  }
+  return buf;
+}
+
+const envRng = createMulberry32(0x5754_3562); // "WT5b"
+const SPECIAL_SEQS = [0, 1, 0xffffffef, 0xfffffff0, 0xffffffff];
+const SPECIAL_VOICE_LENS = [0, 1, 60, 1152, 1152, 1152];
+
+const sealedCases = [];
+const sealedMeta = [];
+
+for (let i = 0; i < 300; i += 1) {
+  const isVoice = i < 180;
+  const rKey = randBytes(envRng, 32);
+  const rId = i === 0 ? 0 : i === 1 ? 0xffffffff : randUint32(envRng);
+  const epoch = i % 20 === 0 ? 0 : i % 20 === 1 ? 255 : randInt(envRng, 1, 254);
+  const shortId = randBytes(envRng, 8);
+  if (i % 3 === 0) {
+    shortId[0] = (shortId[0] | 0x80) & 0xff; // force first byte >= 0x80
+  }
+  const sessId = i === 2 ? 0 : i === 3 ? 0xffffffff : randUint32(envRng);
+  const seq =
+    i < SPECIAL_SEQS.length * 4 ? SPECIAL_SEQS[i % SPECIAL_SEQS.length] : randUint32(envRng);
+
+  if (isVoice) {
+    const payloadLen =
+      i < SPECIAL_VOICE_LENS.length
+        ? SPECIAL_VOICE_LENS[i]
+        : i % 15 === 0
+          ? 0
+          : i % 15 === 1
+            ? 1
+            : i % 15 === 2
+              ? 60
+              : randInt(envRng, 2, 256);
+    const payload = randBytes(envRng, payloadLen);
+    const timestamp = randUint32(envRng);
+    const { subkey, nonce, wire } = sealEnvelopeNode({
+      type: 'VOICE',
+      roomKey: rKey,
+      roomId: rId,
+      keyEpoch: epoch,
+      senderShortId: shortId,
+      sessionId: sessId,
+      seq,
+      timestamp,
+      payload,
+    });
+    const item = {
+      id: i,
+      type: 'VOICE',
+      roomKeyHex: rKey.toString('hex'),
+      roomId: rId,
+      keyEpoch: epoch,
+      senderShortIdHex: shortId.toString('hex'),
+      sessionId: sessId,
+      seq,
+      timestamp,
+      codec: 1,
+      plaintextHex: payload.toString('hex'),
+      subkeyHex: subkey.toString('hex'),
+      nonceHex: nonce.toString('hex'),
+      wireHex: wire.toString('hex'),
+    };
+    sealedCases.push(item);
+    sealedMeta.push({ item, rKey, wire });
+  } else {
+    const action = randInt(envRng, 1, 3);
+    const priority = randInt(envRng, 0, 3);
+    const floorSeq = i === 180 ? 0 : i === 181 ? 65535 : randInt(envRng, 0, 65535);
+    const { subkey, nonce, wire } = sealEnvelopeNode({
+      type: 'FLOOR',
+      roomKey: rKey,
+      roomId: rId,
+      keyEpoch: epoch,
+      senderShortId: shortId,
+      sessionId: sessId,
+      action,
+      priority,
+      floorSeq,
+      seq,
+    });
+    const item = {
+      id: i,
+      type: 'FLOOR',
+      roomKeyHex: rKey.toString('hex'),
+      roomId: rId,
+      keyEpoch: epoch,
+      senderShortIdHex: shortId.toString('hex'),
+      sessionId: sessId,
+      action,
+      priority,
+      floorSeq,
+      seq,
+      subkeyHex: subkey.toString('hex'),
+      nonceHex: nonce.toString('hex'),
+      wireHex: wire.toString('hex'),
+    };
+    sealedCases.push(item);
+    sealedMeta.push({ item, rKey, wire });
+  }
+}
+
+// 100 negative cases: 60 bit flips (header/ciphertext/tag) + 40 wrong key/metadata cases
+const negativeCases = [];
+
+// Pick compact base packets (length <= 140) so negative JSON stays compact
+const compactVoiceBases = sealedMeta.filter(
+  (m) => m.item.type === 'VOICE' && m.wire.length >= 60 && m.wire.length <= 160
+);
+const compactFloorBases = sealedMeta.filter((m) => m.item.type === 'FLOOR');
+
+for (let i = 0; i < 60; i += 1) {
+  const isVoice = i < 36;
+  const base = isVoice
+    ? compactVoiceBases[i % compactVoiceBases.length]
+    : compactFloorBases[i % compactFloorBases.length];
+  const mutated = Buffer.from(base.wire);
+  let byteOffset;
+  let region;
+  if (isVoice) {
+    const r = i % 3;
+    if (r === 0) {
+      // Valid structural header bytes that still reach AEAD: senderShortId(4..11), sessionId(17..20), seq(21..24), ts(25..28)
+      const headerOffsets = [4, 5, 8, 11, 17, 19, 21, 24, 25, 28];
+      byteOffset = headerOffsets[i % headerOffsets.length];
+      region = 'header';
+    } else if (r === 1) {
+      // Ciphertext byte (32 .. wire.length - 17)
+      byteOffset = randInt(envRng, 32, mutated.length - 17);
+      region = 'ciphertext';
+    } else {
+      // Tag byte (last 16 bytes)
+      byteOffset = randInt(envRng, mutated.length - 16, mutated.length - 1);
+      region = 'tag';
+    }
+  } else {
+    if (i % 2 === 0) {
+      // Valid structural FLOOR header/body bytes: senderShortId(4..11), sessionId(17..20), floorSeq(23..24), seq(25..28)
+      const floorHeaderOffsets = [4, 7, 11, 17, 20, 23, 24, 25, 28];
+      byteOffset = floorHeaderOffsets[i % floorHeaderOffsets.length];
+      region = 'header';
+    } else {
+      byteOffset = randInt(envRng, 29, 44);
+      region = 'tag';
+    }
+  }
+  const bit = randInt(envRng, 0, 7);
+  mutated[byteOffset] ^= 1 << bit;
+
+  negativeCases.push({
+    id: i,
+    kind: `bitflip_${base.item.type.toLowerCase()}_${region}`,
+    roomKeyHex: base.item.roomKeyHex,
+    roomId: base.item.roomId,
+    keyEpoch: base.item.keyEpoch,
+    wireHex: mutated.toString('hex'),
+    expectReason: 'AUTH_FAILED',
+  });
+}
+
+// 40 wrong-key / wrong-metadata cases (10 roomKey, 10 keyEpoch, 10 roomId, 5 senderShortId, 5 sessionId)
+for (let i = 0; i < 40; i += 1) {
+  const base =
+    i % 2 === 0
+      ? compactVoiceBases[(i + 7) % compactVoiceBases.length]
+      : compactFloorBases[(i + 7) % compactFloorBases.length];
+  let roomKeyHex = base.item.roomKeyHex;
+  let roomId = base.item.roomId;
+  let keyEpoch = base.item.keyEpoch;
+  const wire = Buffer.from(base.wire);
+  let kind;
+  let expectReason;
+
+  if (i < 10) {
+    const wrongKey = Buffer.from(base.rKey);
+    wrongKey[i % 32] ^= 0x01;
+    roomKeyHex = wrongKey.toString('hex');
+    kind = 'wrong_room_key';
+    expectReason = 'AUTH_FAILED';
+  } else if (i < 20) {
+    keyEpoch = (base.item.keyEpoch + 1) & 0xff;
+    kind = 'wrong_key_epoch';
+    expectReason = 'UNKNOWN_KEY';
+  } else if (i < 30) {
+    roomId = (base.item.roomId ^ 1) >>> 0;
+    kind = 'wrong_room_id';
+    expectReason = 'UNKNOWN_KEY';
+  } else if (i < 35) {
+    wire[4 + (i % 8)] ^= 0x80;
+    kind = 'wrong_sender_short_id';
+    expectReason = 'AUTH_FAILED';
+  } else {
+    wire[17 + (i % 4)] ^= 0x01;
+    kind = 'wrong_session_id';
+    expectReason = 'AUTH_FAILED';
+  }
+
+  negativeCases.push({
+    id: 60 + i,
+    kind,
+    roomKeyHex,
+    roomId,
+    keyEpoch,
+    wireHex: wire.toString('hex'),
+    expectReason,
+  });
+}
+
+// 40 record-layer cases
+const REQUIRED_RECORD_SIZES = [0, 1, 16383, 16384, 16385, 32768, 65536];
+const recordCases = [];
+
+for (let i = 0; i < 40; i += 1) {
+  const sendKey = randBytes(envRng, 32);
+  let msgLen;
+  if (i < REQUIRED_RECORD_SIZES.length) {
+    msgLen = REQUIRED_RECORD_SIZES[i];
+  } else if (i < 32) {
+    msgLen = randInt(envRng, 2, 2048);
+  } else {
+    msgLen = randInt(envRng, 2049, 65535);
+  }
+
+  const seedByte = randInt(envRng, 0, 255);
+  const message =
+    msgLen <= 2048 ? randBytes(envRng, msgLen) : buildPatternMessage(msgLen, seedByte);
+
+  const fragCount = msgLen === 0 ? 1 : Math.ceil(msgLen / 16384);
+  const frames = [];
+  let offset = 0;
+  for (let f = 0; f < fragCount; f += 1) {
+    const isFinal = f === fragCount - 1;
+    const end = isFinal ? msgLen : offset + 16384;
+    const chunk = message.subarray(offset, end);
+    const rec = buildRecordVector(sendKey, f, isFinal ? 0 : 1, chunk);
+    frames.push(Buffer.from(rec.frameHex, 'hex'));
+    offset = end;
+  }
+
+  if (msgLen <= 2048) {
+    recordCases.push({
+      id: i,
+      sendKeyHex: sendKey.toString('hex'),
+      initialCounter: 0,
+      messageLen: msgLen,
+      messageHex: message.toString('hex'),
+      frameCount: frames.length,
+      framesHex: frames.map((b) => b.toString('hex')),
+    });
+  } else {
+    recordCases.push({
+      id: i,
+      sendKeyHex: sendKey.toString('hex'),
+      initialCounter: 0,
+      messageLen: msgLen,
+      messageSeed: seedByte,
+      messageSha256Hex: sha256(message).toString('hex'),
+      frameCount: frames.length,
+      framesSha256Hex: sha256(Buffer.concat(frames)).toString('hex'),
+    });
+  }
+}
+
+const envelopeRandomLines = [
+  '{',
+  `  "_comment": ${JSON.stringify('Independent randomized packet-AEAD and session-record test vectors generated by scripts/gen-crypto-vectors.mjs using ONLY Node.js built-in crypto (OpenSSL) and mulberry32 PRNG.')},`,
+  '  "version": 1,',
+  `  "sealedCount": ${sealedCases.length},`,
+  `  "negativeCount": ${negativeCases.length},`,
+  `  "recordCount": ${recordCases.length},`,
+  '  "sealed": [',
+  ...sealedCases.map(
+    (c, idx) => `    ${JSON.stringify(c)}${idx < sealedCases.length - 1 ? ',' : ''}`
+  ),
+  '  ],',
+  '  "negative": [',
+  ...negativeCases.map(
+    (c, idx) => `    ${JSON.stringify(c)}${idx < negativeCases.length - 1 ? ',' : ''}`
+  ),
+  '  ],',
+  '  "records": [',
+  ...recordCases.map(
+    (c, idx) => `    ${JSON.stringify(c)}${idx < recordCases.length - 1 ? ',' : ''}`
+  ),
+  '  ]',
+  '}',
+  '',
+];
+
+const envelopeRandomOutPath = path.resolve(__dirname, '../spec/vectors/envelope_random.json');
+fs.writeFileSync(envelopeRandomOutPath, envelopeRandomLines.join('\n'), 'utf8');
+console.log(`Wrote ${envelopeRandomOutPath}`);

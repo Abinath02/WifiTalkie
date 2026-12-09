@@ -39,6 +39,11 @@ All expected hex encodings and state/effect transitions were derived independent
   - `handshake`: Fixed ephemeral X25519 keys, fixed 32-byte nonces, exact `HS1`/`HS2`/`HS3` bodies and wire frames, transcript digests `H2`/`H3`, signatures (`"WT1/hs-r"`, `"WT1/hs-i"`), X25519 `sharedSecret`, and HKDF-SHA256 (`"WT1/hs-keys"`) directional session keys `kI2R` and `kR2I`.
   - `records`: Two AES-256-GCM record scenarios (`singleFragment` counter `0`, and `twoFragment` 16,385-byte message across counters `1` and `2`).
   - `malformed`: 4 invalid wire frames (`BAD_VERSION`, `BAD_LENGTH`, `TRAILING_BYTES`, `FRAME_TOO_LARGE`) that decoders must reject without throwing.
+- **`envelope_random.json`**:
+  - Generated independently by [scripts/gen-crypto-vectors.mjs](../../scripts/gen-crypto-vectors.mjs) using **only Node.js built-in `node:crypto` (OpenSSL)** and an explicit seeded PRNG (`mulberry32`, no `Math.random`), with zero imports from `src/core` or `@noble/*`.
+  - `sealed[]` (300 cases): random `VOICE` and `FLOOR` packets covering `keyEpoch` `0`/`255`, `senderShortId` bytes `>= 0x80`, `seq` `0`/`1`/`0xFFFFFFEF`/`0xFFFFFFF0`/`0xFFFFFFFF`, and `VOICE` payload lengths `0`, `1`, `60`, random up to `256`, and `1152`. Stores expected `subkeyHex`, `nonceHex`, and `wireHex`.
+  - `negative[]` (100 cases): 60 single-bit flips across header, ciphertext, and tag plus 40 wrong `roomKey`/`keyEpoch`/`roomId`/`senderShortId`/`sessionId` variants, each with its exact expected rejection reason (`AUTH_FAILED` or `UNKNOWN_KEY`).
+  - `records[]` (40 cases): random 32-byte keys at counter `0` across message sizes `0`, `1`, `16383`, `16384`, `16385`, `32768`, `65536`, and random sizes. Messages `<= 2,048` bytes store `messageHex` and full `framesHex[]`; larger messages store deterministic `(messageLen, messageSeed, messageSha256Hex)` plus `frameCount` and `framesSha256Hex` (SHA-256 of concatenated wire frames).
 
 ---
 
