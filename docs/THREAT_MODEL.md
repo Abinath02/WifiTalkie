@@ -115,3 +115,28 @@ Spec: [SESSION.md](SESSION.md). This layer wraps TCP peer-to-peer traffic (delta
 - **Traffic metadata**: Who connects to whom, connection timing, record sizes, and traffic volume remain visible to an observer on the local Wi-Fi network.
 - **Compromised endpoint device**: Malware or physical root access on a member's phone can read keys, plaintext records, or stored chat logs directly from memory/storage.
 - **Denial of Service (CPU exhaustion after `teamId` knowledge)**: While bogus `HS1` frames with a wrong `teamId` are rejected before X25519/Ed25519 work, an attacker who learns `teamId` (for example by passively observing a single `HS1`) can open TCP connections and burn roughly **~90 ms** of responder CPU per bogus `HS1` (ephemeral X25519 + Ed25519 `HS2` sign). Connection rate limiting and handshake deadlines belong to the transport/caller layer.
+
+---
+
+## 6. Local Discovery & Engine Network Core (step 5c-1)
+
+Spec: [ENGINE_NET.md](ENGINE_NET.md).
+
+### 6.1 What a passive observer learns from discovery (mDNS / NSD)
+
+Local peer discovery advertises `_wifitalkie._tcp` over mDNS in cleartext. Any passive observer on the same Wi-Fi network therefore learns:
+
+- **App presence**: That a device is running WifiTalkie (`_wifitalkie._tcp`, instance name `wt-xxxxxx`).
+- **Claimed peer identifier**: The device's claimed full `peerId` (`pid`, 64 hex) and consequently its `senderShortId` (first 8 bytes).
+- **Team tag (`tag`)**: The 8-byte `SHA-256("WT1/disc" || teamId)[0..7]` digest. Although `teamId` itself is not broadcast in TXT records, two devices on the same team advertise the identical `tag` (so an observer learns that those phones belong to the same team and are on the same network), and an observer who already knows a candidate `teamId` can confirm membership offline.
+- **Network endpoints**: The device's IP address, MAC address, and advertised UDP/TCP port numbers (`udp`, `tcp`).
+
+### 6.2 Active discovery & network-core mitigations
+
+- **Claimed `pid` is unauthenticated**: A malicious device on the Wi-Fi can advertise any `pid` or `tag` in mDNS. Authenticity is enforced only when the SIGMA handshake verifies `expectedPeerId` against a root-signed member certificate (for TCP) and when `PacketCrypto` verifies the AES-256-GCM tag under a room key (for UDP).
+- **Discovery-only address authority**: Incoming UDP packets never insert or overwrite `PeerTable` IP/port addresses; mismatched source addresses are counted (`addressMismatches`) without mutating peer routing.
+- **Bounded tables & fail-closed framing**:
+  - `PeerTable` is capped at **64 peers**; when full, the least recently seen **unauthenticated** peer is evicted first, and if all 64 peers are authenticated, unauthenticated newcomers are rejected.
+  - `SubkeyCache` (512 entries) and `ReplayWindowTable` (1,024 entries) remain strictly bounded under arbitrary sender/session floods.
+  - TCP links are capped at **16 total** and **4 concurrent `HANDSHAKE`** links with a clock-enforced deadline, bounding bogus-`HS1` CPU burn.
+  - `FrameAssembler` validates frame version, phase-allowed type (`16..18` in `HANDSHAKE`, `19` in `ESTABLISHED`), and declared body length immediately after the 6-byte header before allocating any body buffer.
