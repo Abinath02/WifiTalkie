@@ -134,6 +134,23 @@ describe('services/engine & state/useEngineStore', () => {
     expect(useEngineStore.getState().state).toBe('STOPPED');
   });
 
+  it('forwards devRunNativeCryptoCases request to the native module and returns ok:true response', async () => {
+    const req: DevCryptoCasesRequest = {
+      envelopeCases: [],
+      negativeCases: [],
+      recordCases: [],
+      malformedSessionFrames: [],
+      runBenchmarks: true,
+    };
+    const res = await devRunNativeCryptoCases(req);
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.response.sdkInt).toBe(36);
+      expect(res.response.aesGcmProvider).toBe('AndroidOpenSSL 1.0');
+    }
+    expect(mockNativeModule?.devRunCryptoCases).toHaveBeenCalledWith(req);
+  });
+
   it('never throws when native module is null', async () => {
     mockNativeModule = null;
 

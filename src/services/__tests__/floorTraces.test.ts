@@ -22,7 +22,9 @@ import {
 declare const __dirname: string;
 
 const TRACES_PATH = path.join(__dirname, '..', '..', '..', 'spec', 'vectors', 'floor_traces.json');
-const TRACE_COUNT = 300;
+const STANDARD_TRACE_COUNT = 270;
+const WRAP_TRACE_COUNT = 40;
+const TRACE_COUNT = STANDARD_TRACE_COUNT + WRAP_TRACE_COUNT;
 const MIN_STEPS_PER_TRACE = 10;
 const MAX_STEPS_PER_TRACE = 14;
 const MAX_FILE_BYTES = 1_500_000;
@@ -102,6 +104,7 @@ interface TraceStep {
 
 interface FloorTrace {
   seed: number;
+  initialLocalFloorSeq?: number;
   config: TraceConfig;
   steps: TraceStep[];
 }
@@ -203,7 +206,7 @@ function serializeEffect(effect: FloorEffect): SerializedFloorEffect {
   }
 }
 
-function generateSingleTrace(seed: number): FloorTrace {
+function generateSingleTrace(seed: number, initialLocalFloorSeq?: number): FloorTrace {
   const rng = createPrng(seed * 2654435761 + 17);
   const localShortIdHex = LOCAL_SHORT_IDS[(seed - 1) % LOCAL_SHORT_IDS.length];
   const remotePeers = REMOTE_PEER_SETS[(seed - 1) % REMOTE_PEER_SETS.length];
@@ -229,6 +232,9 @@ function generateSingleTrace(seed: number): FloorTrace {
     contentionWindowMs: config.contentionWindowMs,
     maxTalkMs: config.maxTalkMs,
   });
+  if (initialLocalFloorSeq !== undefined) {
+    state = { ...state, localFloorSeq: initialLocalFloorSeq & 0xffff };
+  }
 
   // Track simulated per-peer floorSeq so we generate realistic bursts plus wraparound and stale cases
   const peerSeqs = new Map<string, number>();
@@ -238,7 +244,10 @@ function generateSingleTrace(seed: number): FloorTrace {
   }
   let packetSeqCounter = (seed % 7 === 0 ? 0xfffffffe : randInt(rng, 1, 100)) >>> 0;
 
-  const stepCount = randInt(rng, MIN_STEPS_PER_TRACE, MAX_STEPS_PER_TRACE);
+  const isWrapTrace = initialLocalFloorSeq !== undefined;
+  const stepCount = isWrapTrace
+    ? randInt(rng, 12, 16)
+    : randInt(rng, MIN_STEPS_PER_TRACE, MAX_STEPS_PER_TRACE);
   let nowMs = 1000;
   const steps: TraceStep[] = [];
 
@@ -257,7 +266,12 @@ function generateSingleTrace(seed: number): FloorTrace {
     let serializedEvent: SerializedFloorEvent;
     let runtimeEvent: FloorEvent;
 
-    if (kindRoll < 0.16) {
+    const pttDownThreshold = isWrapTrace ? 0.38 : 0.16;
+    const pttUpThreshold = isWrapTrace ? 0.68 : 0.28;
+    const tickThreshold = isWrapTrace ? 0.78 : 0.48;
+    const rxFloorThreshold = isWrapTrace ? 0.92 : 0.8;
+
+    if (kindRoll < pttDownThreshold) {
       // PTT_DOWN (with or without explicit priority)
       if (rng() < 0.5) {
         const p = pick(rng, PRIORITIES);
@@ -267,13 +281,13 @@ function generateSingleTrace(seed: number): FloorTrace {
         serializedEvent = { type: 'PTT_DOWN' };
         runtimeEvent = { type: 'PTT_DOWN' };
       }
-    } else if (kindRoll < 0.28) {
+    } else if (kindRoll < pttUpThreshold) {
       serializedEvent = { type: 'PTT_UP' };
       runtimeEvent = { type: 'PTT_UP' };
-    } else if (kindRoll < 0.48) {
+    } else if (kindRoll < tickThreshold) {
       serializedEvent = { type: 'TICK' };
       runtimeEvent = { type: 'TICK' };
-    } else if (kindRoll < 0.8) {
+    } else if (kindRoll < rxFloorThreshold) {
       // RX_FLOOR
       const useOwnId = rng() < 0.08;
       const senderHex = useOwnId ? localShortIdHex : pick(rng, remotePeers);
@@ -359,21 +373,30 @@ function generateSingleTrace(seed: number): FloorTrace {
     });
   }
 
-  return { seed, config, steps };
+  return initialLocalFloorSeq !== undefined
+    ? { seed, initialLocalFloorSeq, config, steps }
+    : { seed, config, steps };
 }
 
 function generateAllTraces(): FloorTracesFile {
   const traces: FloorTrace[] = [];
   let totalSteps = 0;
-  for (let seed = 1; seed <= TRACE_COUNT; seed += 1) {
+  for (let seed = 1; seed <= STANDARD_TRACE_COUNT; seed += 1) {
     const trace = generateSingleTrace(seed);
+    traces.push(trace);
+    totalSteps += trace.steps.length;
+  }
+  for (let i = 0; i < WRAP_TRACE_COUNT; i += 1) {
+    const seed = 301 + i;
+    const initialLocalFloorSeq = 65526 + (i % 10);
+    const trace = generateSingleTrace(seed, initialLocalFloorSeq);
     traces.push(trace);
     totalSteps += trace.steps.length;
   }
 
   return {
     _comment:
-      'Golden differential-test traces dumped from the TypeScript floor reducer (src/core/floor) using a deterministic seeded PRNG (mulberry32). Here TS is the oracle and native ports (Kotlin/Swift) are under test. Regenerate with UPDATE_FLOOR_TRACES=1.',
+      'Golden differential-test traces dumped from the TypeScript floor reducer (src/core/floor) using a deterministic seeded PRNG (mulberry32): 270 standard traces + 40 local-floorSeq-wrap traces (initialLocalFloorSeq 65526..65535). Here TS is the oracle and native ports (Kotlin/Swift) are under test. Regenerate with UPDATE_FLOOR_TRACES=1.',
     traceCount: traces.length,
     totalSteps,
     traces,
@@ -420,5 +443,18 @@ describe('spec/vectors/floor_traces.json (golden TS oracle traces)', () => {
     expect(localIds.size).toBeGreaterThanOrEqual(2);
     const hasHighByteLocal = [...localIds].some((hex) => parseInt(hex.slice(0, 2), 16) >= 0x80);
     expect(hasHighByteLocal).toBe(true);
+
+    // Verify localFloorSeq 65535 -> 0 wrap actually happens inside wrap traces
+    const wrapHits = generated.traces.filter((t) => {
+      let prev = t.initialLocalFloorSeq ?? 0;
+      for (const step of t.steps) {
+        if (prev === 65535 && step.expectState.localFloorSeq === 0) {
+          return true;
+        }
+        prev = step.expectState.localFloorSeq;
+      }
+      return false;
+    });
+    expect(wrapHits.length).toBeGreaterThanOrEqual(10);
   });
 });
