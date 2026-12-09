@@ -1,7 +1,9 @@
 package com.abinath.wifitalkie.wtengine
 
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.provider.Settings
+import com.abinath.wifitalkie.wtengine.engine.android.DevCryptoRunner
 import com.abinath.wifitalkie.wtengine.engine.android.EngineRuntime
 import com.abinath.wifitalkie.wtengine.engine.core.EngineErrorReason
 import com.abinath.wifitalkie.wtengine.engine.core.EngineEvent
@@ -108,6 +110,24 @@ class WtEngineModule : Module() {
         true
       } catch (_: Throwable) {
         false
+      }
+    }
+
+    AsyncFunction("devRunCryptoCases") { payload: Map<String, Any?>, promise: Promise ->
+      val appInfo = appContext.reactContext?.applicationInfo
+      val isDebuggable = appInfo != null && (appInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+      if (!isDebuggable) {
+        promise.reject(
+          "DEV_ONLY",
+          "devRunCryptoCases is available only in debuggable (__DEV__) builds",
+          null
+        )
+        return@AsyncFunction
+      }
+      try {
+        promise.resolve(DevCryptoRunner.run(payload))
+      } catch (t: Throwable) {
+        promise.reject("DEV_CRYPTO_ERROR", t.message ?: "devRunCryptoCases failed", t)
       }
     }
   }

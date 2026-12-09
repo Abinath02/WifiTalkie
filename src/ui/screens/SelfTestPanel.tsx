@@ -3,6 +3,11 @@ import { Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 
 import { copyTextToClipboard } from '../../services/clipboard';
 import {
+  formatNativeCryptoReportText,
+  runNativeCryptoSelfTest,
+  type NativeCryptoSelfTestReport,
+} from '../../services/nativeCryptoSelfTest';
+import {
   formatSelfTestReportText,
   runOnDeviceSelfTest,
   type SelfTestReport,
@@ -16,6 +21,9 @@ export function SelfTestPanel() {
   const [ticks, setTicks] = useState(0);
   const tickRef = useRef(0);
   const [report, setReport] = useState<SelfTestReport | null>(null);
+  const [nativeRunning, setNativeRunning] = useState(false);
+  const [nativeReport, setNativeReport] = useState<NativeCryptoSelfTestReport | null>(null);
+  const [nativeError, setNativeError] = useState<string | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
   const [copiedNotice, setCopiedNotice] = useState<string | null>(null);
 
@@ -54,6 +62,32 @@ export function SelfTestPanel() {
     }
     await copyTextToClipboard(formatSelfTestReportText(report));
     setCopiedNotice('Self-test report copied to clipboard.');
+  };
+
+  const handleRunNativeCrypto = async () => {
+    setNativeRunning(true);
+    setNativeError(null);
+    setCopiedNotice(null);
+    try {
+      const res = await runNativeCryptoSelfTest();
+      if (res.ok) {
+        setNativeReport(res.report);
+      } else {
+        setNativeError(res.error);
+      }
+    } catch (err) {
+      setNativeError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setNativeRunning(false);
+    }
+  };
+
+  const handleCopyNative = async () => {
+    if (!nativeReport) {
+      return;
+    }
+    await copyTextToClipboard(formatNativeCryptoReportText(nativeReport));
+    setCopiedNotice('Native crypto report copied to clipboard.');
   };
 
   return (
@@ -114,6 +148,88 @@ export function SelfTestPanel() {
       <Text style={styles.stageText} testID="selftest-stage">
         Stage: {stage}
       </Text>
+
+      {__DEV__ && (
+        <View style={styles.buttonRow}>
+          <Pressable
+            accessibilityRole="button"
+            disabled={nativeRunning}
+            onPress={() => void handleRunNativeCrypto()}
+            style={({ pressed }) => [
+              styles.secondaryBtn,
+              styles.nativeBtnFlex,
+              nativeRunning && styles.btnDisabled,
+              pressed && !nativeRunning && styles.btnPressed,
+            ]}
+            testID="run-native-crypto-btn"
+          >
+            <Text style={styles.secondaryBtnText}>
+              {nativeRunning ? 'Running Native Crypto...' : 'Run Native Crypto (Conscrypt)'}
+            </Text>
+          </Pressable>
+          {nativeReport !== null && (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => void handleCopyNative()}
+              style={({ pressed }) => [styles.secondaryBtn, pressed && styles.btnPressed]}
+            >
+              <Text style={styles.secondaryBtnText}>Copy Native</Text>
+            </Pressable>
+          )}
+        </View>
+      )}
+
+      {nativeError !== null && (
+        <Text style={styles.errorText} testID="native-crypto-error">
+          Native Crypto Error: {nativeError}
+        </Text>
+      )}
+
+      {nativeReport !== null && (
+        <View style={styles.reportBox} testID="native-crypto-report">
+          <Text
+            style={[
+              styles.summaryHeader,
+              nativeReport.allPassed ? styles.passText : styles.failText,
+            ]}
+          >
+            {nativeReport.allPassed ? 'NATIVE CRYPTO PASS' : 'NATIVE CRYPTO FAIL'} (
+            {nativeReport.totalPassed}/{nativeReport.totalCases}) · SDK {nativeReport.sdkInt}
+          </Text>
+          <Text style={styles.monoLine}>AES/GCM: {nativeReport.aesGcmProvider}</Text>
+          <Text style={styles.monoLine}>HmacSHA256: {nativeReport.hmacSha256Provider}</Text>
+          <Text style={styles.detailLine}>
+            Providers ({nativeReport.providers.length}): {nativeReport.providers.join(', ')}
+          </Text>
+          {nativeReport.groups.map((g) => (
+            <Text
+              key={g.group}
+              style={[styles.monoLine, g.passed === g.total ? styles.passText : styles.failText]}
+            >
+              [{g.passed === g.total ? 'PASS' : 'FAIL'}] {g.group}: {g.passed}/{g.total}
+            </Text>
+          ))}
+          {nativeReport.benchmarks && (
+            <>
+              <Text style={styles.sectionLabel}>NATIVE THROUGHPUT (DEV)</Text>
+              <Text style={styles.monoLine}>
+                VOICE 60B (20k): {nativeReport.benchmarks.voice60AvgMs.toFixed(4)} ms/pkt (
+                {nativeReport.benchmarks.voice60TotalMs.toFixed(1)} ms)
+              </Text>
+              <Text style={styles.monoLine}>
+                64 KiB (50x): seal {nativeReport.benchmarks.record64kSealAvgMs.toFixed(3)} ms · open{' '}
+                {nativeReport.benchmarks.record64kOpenAvgMs.toFixed(3)} ms
+              </Text>
+              <Text style={styles.monoLine}>
+                8 MiB bulk: seal {nativeReport.benchmarks.bulk8MiBSealMs.toFixed(1)} ms (
+                {nativeReport.benchmarks.bulk8MiBSealMBps.toFixed(1)} MB/s) · open{' '}
+                {nativeReport.benchmarks.bulk8MiBOpenMs.toFixed(1)} ms (
+                {nativeReport.benchmarks.bulk8MiBOpenMBps.toFixed(1)} MB/s)
+              </Text>
+            </>
+          )}
+        </View>
+      )}
 
       {copiedNotice !== null && <Text style={styles.noticeText}>{copiedNotice}</Text>}
       {runError !== null && <Text style={styles.errorText}>Error: {runError}</Text>}
@@ -233,6 +349,9 @@ const styles = StyleSheet.create({
     paddingVertical: theme.spacing.sm,
     paddingHorizontal: theme.spacing.md,
     alignItems: 'center',
+  },
+  nativeBtnFlex: {
+    flex: 1,
   },
   btnDisabled: {
     opacity: 0.55,

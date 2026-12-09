@@ -1,4 +1,6 @@
 import type {
+  DevCryptoCasesRequest,
+  DevCryptoCasesResponse,
   EngineEventPayload,
   EngineStartOptions,
   EngineStartResult,
@@ -6,6 +8,7 @@ import type {
   EngineStopResult,
 } from '../../../modules/wt-engine';
 import {
+  devRunNativeCryptoCases,
   getEngineStatus,
   isEngineAvailable,
   openBatterySettings,
@@ -22,6 +25,7 @@ interface MockNativeModule {
   start: jest.Mock<Promise<EngineStartResult>, [EngineStartOptions | null]>;
   stop: jest.Mock<Promise<EngineStopResult>, []>;
   openBatterySettings: jest.Mock<boolean, []>;
+  devRunCryptoCases: jest.Mock<Promise<DevCryptoCasesResponse>, [DevCryptoCasesRequest]>;
   addListener: jest.Mock<{ remove: () => void }, [string, (payload: EngineEventPayload) => void]>;
 }
 
@@ -50,6 +54,18 @@ function createMockNativeModule(overrides?: Partial<MockNativeModule>): MockNati
     })),
     stop: jest.fn(async () => ({ ok: true as const })),
     openBatterySettings: jest.fn(() => true),
+    devRunCryptoCases: jest.fn(
+      async (_req: DevCryptoCasesRequest): Promise<DevCryptoCasesResponse> => ({
+        sdkInt: 36,
+        providers: ['AndroidOpenSSL 1.0'],
+        aesGcmProvider: 'AndroidOpenSSL 1.0',
+        hmacSha256Provider: 'AndroidOpenSSL 1.0',
+        envelopeResults: [],
+        negativeResults: [],
+        recordResults: [],
+        malformedResults: [],
+      })
+    ),
     addListener: jest.fn((_name: string, listener: (payload: EngineEventPayload) => void) => {
       capturedListener = listener;
       return {
@@ -133,6 +149,15 @@ describe('services/engine & state/useEngineStore', () => {
     expect(await startEngine()).toEqual({ ok: false, reason: 'BRIDGE_UNAVAILABLE' });
     expect(await stopEngine()).toEqual({ ok: true });
     expect(openBatterySettings()).toBe(false);
+    expect(
+      await devRunNativeCryptoCases({
+        envelopeCases: [],
+        negativeCases: [],
+        recordCases: [],
+        malformedSessionFrames: [],
+        runBenchmarks: false,
+      })
+    ).toEqual({ ok: false, error: 'BRIDGE_UNAVAILABLE' });
 
     const sub = subscribeToEngineEvents(() => undefined);
     expect(() => sub.remove()).not.toThrow();
@@ -155,6 +180,11 @@ describe('services/engine & state/useEngineStore', () => {
       openBatterySettings: jest.fn((): boolean => {
         throw new Error('settings boom');
       }),
+      devRunCryptoCases: jest.fn(
+        async (_req: DevCryptoCasesRequest): Promise<DevCryptoCasesResponse> => {
+          throw new Error('crypto boom');
+        }
+      ),
       addListener: jest.fn(
         (
           _name: string,
@@ -170,6 +200,15 @@ describe('services/engine & state/useEngineStore', () => {
     expect(await startEngine()).toEqual({ ok: false, reason: 'BRIDGE_ERROR' });
     expect(await stopEngine()).toEqual({ ok: true });
     expect(openBatterySettings()).toBe(false);
+    expect(
+      await devRunNativeCryptoCases({
+        envelopeCases: [],
+        negativeCases: [],
+        recordCases: [],
+        malformedSessionFrames: [],
+        runBenchmarks: false,
+      })
+    ).toEqual({ ok: false, error: 'crypto boom' });
 
     const sub = subscribeToEngineEvents(() => undefined);
     expect(() => sub.remove()).not.toThrow();

@@ -1,5 +1,13 @@
 export { default } from './src/WtEngineModule';
 export type {
+  DevCryptoBenchmarks,
+  DevCryptoCaseResult,
+  DevCryptoCasesRequest,
+  DevCryptoCasesResponse,
+  DevCryptoEnvelopeCase,
+  DevCryptoMalformedSessionCase,
+  DevCryptoNegativeCase,
+  DevCryptoRecordCase,
   EngineErrorEvent,
   EngineEventPayload,
   EngineLifecycleState,
