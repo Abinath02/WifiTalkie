@@ -14,9 +14,21 @@ android {
     versionCode 1
     versionName "0.1.0"
   }
+  sourceSets {
+    test.resources.srcDirs += "$projectDir/../../../spec/vectors"
+  }
+  testOptions {
+    unitTests.all {
+      systemProperty(
+        "wt.engineCoreSrcDir",
+        file("src/main/java/com/abinath/wifitalkie/wtengine/engine/core").absolutePath
+      )
+    }
+  }
 }
 
 dependencies {
   implementation "androidx.core:core-ktx:1.13.1"
   testImplementation "junit:junit:4.13.2"
+  testImplementation "org.jetbrains.kotlinx:kotlinx-serialization-json:1.6.3"
 }

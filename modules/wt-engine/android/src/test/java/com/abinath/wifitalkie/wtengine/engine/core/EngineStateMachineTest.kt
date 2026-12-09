@@ -52,6 +52,7 @@ class EngineStateMachineTest {
     assertEquals(EngineState.STOPPED, sm.snapshot().state)
 
     val stateEvents = events.filterIsInstance<EngineEvent.StateChanged>()
+    assertEquals(4, events.size)
     assertEquals(
       listOf(
         EngineState.STARTING,
@@ -113,6 +114,7 @@ class EngineStateMachineTest {
     assertEquals(0, locks.acquireCount.get())
     assertEquals(0, locks.releaseCount.get())
 
+    assertEquals(3, events.size)
     val errorEvent = events.filterIsInstance<EngineEvent.ErrorOccurred>().single()
     assertEquals("START_NOT_ALLOWED", errorEvent.code)
     assertEquals("Foreground service start not allowed in background", errorEvent.message)
@@ -124,8 +126,9 @@ class EngineStateMachineTest {
 
   @Test
   fun hundredConcurrentStartsProduceExactlyOneStoppedToRunningTransition() {
+    val clock = AtomicLong(10_000L)
     val locks = FakeLockSet()
-    val sm = EngineStateMachine(locks) { System.currentTimeMillis() }
+    val sm = EngineStateMachine(locks) { clock.incrementAndGet() }
     val events = CopyOnWriteArrayList<EngineEvent>()
     sm.addListener { events.add(it) }
 
@@ -163,6 +166,8 @@ class EngineStateMachineTest {
     assertEquals(1, locks.acquireCount.get())
     assertEquals(0, locks.releaseCount.get())
 
+    assertEquals(2, events.size)
+    assertEquals(0, events.filterIsInstance<EngineEvent.ErrorOccurred>().size)
     val states = events.filterIsInstance<EngineEvent.StateChanged>().map { it.state }
     assertEquals(listOf(EngineState.STARTING, EngineState.RUNNING), states)
   }

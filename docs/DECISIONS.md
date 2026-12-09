@@ -251,3 +251,16 @@ Running record of significant architectural, tooling, and platform decisions.
   5. **`WifiLock` mode**: On API 29+, `LockManager` creates `wt:wifi` with `WifiManager.WIFI_MODE_FULL_LOW_LATENCY` (falling back to `WIFI_MODE_FULL_HIGH_PERF` only on API 24–28). Verified against local Android 36 SDK source (`WifiManager.java:1877–1916`): `WIFI_MODE_FULL_HIGH_PERF` is deprecated and automatically mapped to `WIFI_MODE_FULL_LOW_LATENCY`, which is active only while AP-connected, screen-on, and app-foregrounded.
   6. **Bridge `start()` / `stop()` startup timeout (`5,000 ms`)**: `EngineRuntime.requestStart()` resolves pending JS promises as soon as `EngineService` transitions to `RUNNING` or `STOPPED`. If `EngineService.onStartCommand()` never arrives within `5,000 ms` (e.g., OEM task suppression), the runtime transitions back to `STOPPED` with `SERVICE_START_FAILED` so JS promises never hang indefinitely.
   7. **Android manifest placement**: Engine permissions (`WAKE_LOCK`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MICROPHONE`, `RECORD_AUDIO`, `POST_NOTIFICATIONS`) and the `<service>` entry live strictly in `modules/wt-engine/android/src/main/AndroidManifest.xml` (merged by Gradle) so CNG `android/` is never hand-edited and `app.json` needs no churn.
+
+---
+
+## ADR-020: Kotlin Protocol & Floor Port Choices (`engine-protocol`, step 5b-1)
+
+- **Date**: 2026-12-09
+- **Status**: Accepted
+- **Context**: Step 5b-1 ports `src/core/protocol` and `src/core/floor` to pure Kotlin/JVM (`engine.core.protocol`, `engine.core.floor`) verified against `spec/vectors/{packets,floor,floor_traces}.json` under `:wt-engine:testDebugUnitTest`.
+- **Decisions (simplest options taken)**:
+  1. **JSON parser for JVM tests (`kotlinx-serialization-json:1.6.3`)**: Chosen over `org.json:json` because `org.jetbrains.kotlinx:kotlinx-serialization-json:1.6.3` is already cached/resolved in Gradle, has zero collision with `android.jar`'s stub `org.json.*` classes on the Android Library unit-test classpath, and its dynamic tree API (`Json.parseToJsonElement`) requires no Kotlin compiler plugin.
+  2. **Working-directory-independent vector loading & source scan**: `modules/wt-engine/android/build.gradle` adds `"$projectDir/../../../spec/vectors"` to `android.sourceSets.test.resources.srcDirs` (matching `spec/vectors/README.md`) and exposes `wt.engineCoreSrcDir` via `testOptions.unitTests.all { systemProperty ... }` so the `import android.` guard test finds `engine/core` regardless of working directory.
+  3. **Unsigned integer types in Kotlin**: Use `Long` (`0L..0xFFFFFFFFL`) for `u32` fields (`roomId`, `sessionId`, `seq`, `timestamp`) and `Int` (`0..0xFF` / `0..0xFFFF`) for `u8` / `u16` fields (`flags`, `keyEpoch`, `codec`, `action`, `priority`, `floorSeq`) instead of Kotlin experimental/inline `UInt`/`UShort` so Java interop and Gradle/JUnit test ergonomics stay simple and explicit.
+  4. **Golden floor-trace sizing (`spec/vectors/floor_traces.json`)**: Store compact JSON (single-line or minimal whitespace per trace/file) for 300 seeded traces (up to 60 steps each, 3 remote peers + local, including local shortIds with first byte `>= 0x80`), keeping the committed file well under the 1.5 MB budget while preserving full expected state and effects at every step.

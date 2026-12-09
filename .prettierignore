@@ -5,3 +5,4 @@ modules/*/android/build/
 .expo/
 dist/
 package-lock.json
+spec/vectors/floor_traces.json
