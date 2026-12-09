@@ -170,3 +170,39 @@ Verified on `SM-A165F` (`ro.build.version.release = 16`, `ro.build.version.sdk =
 - **Process priority (`oom_score_adj`)**: Backgrounded with engine `RUNNING`, `curProcState=4` (`oom: cur=50` immediately after Home, `cur=200` after 3 minutes). Backgrounded without the engine running, `curProcState=15` (`oom: cur=700`).
 - **Swipe from Recents (`onTaskRemoved`)**: `EngineService.onTaskRemoved()` fired cleanly, emitted `STOPPED` (`reason: 'task_removed'`), removed the notification, released all locks, and stopped the service; the cached process itself remained alive in the background without crashing.
 - **`POST_NOTIFICATIONS` denied**: `EngineService` still enters `RUNNING` (`isForeground=true`, `types=0x00000080`) with no crash, while Android 16 suppresses the notification from the notification shade (`importance=NONE`).
+
+---
+
+## 11. Protocol Port (Step 5b-1)
+
+Step 5b-1 ports the wire packet codec (`src/core/protocol`) and the per-room floor-control state machine (`src/core/floor`) into pure Kotlin/JVM under `modules/wt-engine/android/src/main/java/com/abinath/wifitalkie/wtengine/engine/core/`:
+
+- **`engine.core.protocol`**:
+  - `ProtocolConstants.kt`: protocol magic (`0x57`), version (`1`), ports, size caps (`1200`, `21`, `32`, `16`, `1168`, `1152`, `29`, `45`), `PacketFlags`, `PacketType`, `AudioCodec`, `FloorAction`, `FloorPriority`.
+  - `ProtocolTypes.kt`: `CommonHeader`, `ProtocolPacket` (`VoicePacket`, `FloorPacket`), `DecodeErrorReason` (exact 14 reason strings from TypeScript), `DecodeResult` (`Ok` / `Err`).
+  - `ProtocolHelpers.kt`: `isNewer` (u32), `isNewerU16` (u16), `bytesToHex`, `hexToBytes`, `compareBytes` (unsigned), `bytesEqual`.
+  - `ProtocolCodec.kt`: `encode`, `encodeVoice`, `encodeFloor`, and never-throwing `decode` (including structural `SECURE` envelope handling with 16-byte `tag`; AEAD verification and replay window arrive in step 5b-2).
+- **`engine.core.floor`**:
+  - `FloorTypes.kt`: `FloorTimingDefaults`, `FloorConfig`, `FloorStatus`, `FloorHolder`, `PeerFloorSeqRecord`, `FloorState`, `FloorEvent`, `FloorEffect`, `FloorTransition`.
+  - `FloorReducer.kt`: pure, immutable `createInitialState(config)` and `reduce(state, event, nowMs)` matching the exact TypeScript rules (a)–(h) and canonical effect ordering.
+
+### Contract & Purity Rules
+
+- **TypeScript + `spec/vectors` are the contract**: `src/core/protocol`, `src/core/floor`, `spec/vectors/packets.json`, `spec/vectors/floor.json`, and `spec/vectors/floor_traces.json` define the normative behavior; Kotlin conforms to them identically.
+- **No Android imports**: Nothing under `engine/core/**` may contain `import android.`; this is enforced automatically by a JVM unit test (`NoAndroidImportInEngineCoreTest`) scanning the `engine/core` source tree.
+- **Pure & deterministic**: No coroutines, no timers, and no `Date`/`System` clock calls inside `engine.core.protocol` or `engine.core.floor` — time is always passed explicitly via `nowMs: Long`.
+
+### Vector Consumption in JVM Tests
+
+- `modules/wt-engine/android/build.gradle` registers `"$projectDir/../../../spec/vectors"` in `android.sourceSets.test.resources.srcDirs`, so JVM unit tests load `/packets.json`, `/floor.json`, and `/floor_traces.json` via `ClassLoader.getResourceAsStream(...)` independently of the current working directory.
+- Tests parse JSON using `testImplementation "org.jetbrains.kotlinx:kotlinx-serialization-json:1.6.3"` via `Json.parseToJsonElement(...)` (`JsonObject`/`JsonArray`/`JsonPrimitive`), avoiding Android's `android.jar` `org.json` stub collision on the JVM test classpath without needing the Kotlin serialization compiler plugin.
+
+### JVM / Kotlin Pitfalls Handled & Tested
+
+| Pitfall                     | Handling in `engine.core`                                                                                                                | Explicit Test Coverage                                                                           |
+| :-------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------- |
+| Signed `Byte` (`-128..127`) | `compareBytes` compares `(a[i].toInt() and 0xFF)` vs `(b[i].toInt() and 0xFF)`                                                           | `0x80` vs `0x7F` unsigned tie-break in both `ProtocolHelpers` and `FloorReducer`                 |
+| Unsigned `u32` fields       | Stored as `Long`, validated in `0L..0xFFFFFFFFL`, read/written big-endian with `& 0xFFL` masking                                         | Max-`u32` vectors (`4294967295`) in `packets.json` and boundary tests                            |
+| Unsigned `u16` `floorSeq`   | Stored as `Int` masked to `0xFFFF`; local increments wrap via `(current + 1) and 0xFFFF`                                                 | Wraparound test `65535 -> 0` and stale-sequence checks                                           |
+| RFC 1982 wraparound         | `isNewer(a, b)` masks to 32-bit unsigned and checks `diff != 0L && diff < 0x80000000L`; `isNewerU16` checks `diff != 0 && diff < 0x8000` | Exact half-space (`0x80000000L` / `0x8000`) returns `false`; `0` vs `0xFFFFFFFFL` returns `true` |
+| Untrusted UDP bytes         | `ProtocolCodec.decode(bytes)` never throws on any byte array                                                                             | All 22 malformed vectors + 10,000-input seeded fuzz test + all lengths `0..64` with valid magic  |
