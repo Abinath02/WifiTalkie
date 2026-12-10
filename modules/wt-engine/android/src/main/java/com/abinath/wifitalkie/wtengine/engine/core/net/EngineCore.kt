@@ -389,6 +389,14 @@ class EngineCore(
 
   fun getRoomFloorState(roomId: Long): FloorState? = floorStates[roomId]
 
+  fun listRoomFloorStates(): List<FloorState> = floorStates.values.sortedBy { it.config.roomId }
+
+  fun clearKeys() {
+    keyring.clear()
+    subkeyCache.clear()
+    replayTable.clear()
+  }
+
   fun getPeersSnapshot(): List<PeerEntry> = peerTable?.snapshot() ?: emptyList()
 
   fun currentSessionId(): Long = sessionId

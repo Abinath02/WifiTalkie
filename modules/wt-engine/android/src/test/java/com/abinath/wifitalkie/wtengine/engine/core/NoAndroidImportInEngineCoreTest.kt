@@ -22,7 +22,11 @@ class NoAndroidImportInEngineCoreTest {
     for (file in sourceFiles) {
       file.readLines().forEachIndexed { idx, rawLine ->
         val line = rawLine.trim()
-        if (line.startsWith("import android.") || line.startsWith("import androidx.")) {
+        if (
+          line.startsWith("import android.") ||
+          line.startsWith("import androidx.") ||
+          line.startsWith("import java.net.")
+        ) {
           violations.add("${file.relativeTo(root)}:${idx + 1}: $line")
         }
       }
