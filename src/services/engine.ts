@@ -310,6 +310,41 @@ export function getEngineNetSnapshot(): EngineNetSnapshot {
       peers: Array.isArray(raw.peers) ? raw.peers : [],
       floors: Array.isArray(raw.floors) ? raw.floors : [],
       voiceRxStats: Array.isArray(raw.voiceRxStats) ? raw.voiceRxStats : [],
+      voiceTxStats: raw.voiceTxStats
+        ? {
+            framesSent:
+              typeof raw.voiceTxStats.framesSent === 'number' ? raw.voiceTxStats.framesSent : 0,
+            intervalMeanMs:
+              typeof raw.voiceTxStats.intervalMeanMs === 'number'
+                ? raw.voiceTxStats.intervalMeanMs
+                : 0,
+            intervalP95Ms:
+              typeof raw.voiceTxStats.intervalP95Ms === 'number'
+                ? raw.voiceTxStats.intervalP95Ms
+                : 0,
+            intervalMaxMs:
+              typeof raw.voiceTxStats.intervalMaxMs === 'number'
+                ? raw.voiceTxStats.intervalMaxMs
+                : 0,
+            lateCount:
+              typeof raw.voiceTxStats.lateCount === 'number' ? raw.voiceTxStats.lateCount : 0,
+          }
+        : { framesSent: 0, intervalMeanMs: 0, intervalP95Ms: 0, intervalMaxMs: 0, lateCount: 0 },
+      voiceRxAccounting: raw.voiceRxAccounting
+        ? {
+            framesReceived:
+              typeof raw.voiceRxAccounting.framesReceived === 'number'
+                ? raw.voiceRxAccounting.framesReceived
+                : 0,
+            framesForwarded:
+              typeof raw.voiceRxAccounting.framesForwarded === 'number'
+                ? raw.voiceRxAccounting.framesForwarded
+                : 0,
+            dropsByReason: raw.voiceRxAccounting.dropsByReason
+              ? { ...raw.voiceRxAccounting.dropsByReason }
+              : {},
+          }
+        : { framesReceived: 0, framesForwarded: 0, dropsByReason: {} },
       stats: raw.stats
         ? {
             ...EMPTY_NET_STATS,
