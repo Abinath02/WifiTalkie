@@ -1,11 +1,15 @@
 import { NativeModule, requireOptionalNativeModule } from 'expo-modules-core';
 
 import type {
+  CloseLinkParams,
+  ConnectLinkParams,
   DevCryptoCasesRequest,
   DevCryptoCasesResponse,
   DevPttDownParams,
   DevPttUpParams,
   DevSendFloorTestParams,
+  DevSyntheticVoiceParams,
+  EngineConnectLinkResult,
   EngineNetActionResult,
   EngineNetSnapshot,
   EngineStartOptions,
@@ -13,8 +17,12 @@ import type {
   EngineStatus,
   EngineStopResult,
   RemoveRoomKeyParams,
+  SendHandshakeFrameParams,
+  SendMessageParams,
   SetLocalIdentityParams,
+  SetPeerAuthenticatedParams,
   SetRoomKeyParams,
+  SetSessionKeysParams,
   WtEngineModuleEvents,
 } from './WtEngine.types';
 
@@ -29,9 +37,18 @@ declare class WtEngineNativeModule extends NativeModule<WtEngineModuleEvents> {
   removeRoomKey(params: RemoveRoomKeyParams): Promise<{ ok: true }>;
   startDiscovery(): Promise<EngineNetActionResult>;
   stopDiscovery(): Promise<{ ok: true }>;
+  connectLink(params: ConnectLinkParams): Promise<EngineConnectLinkResult>;
+  sendHandshakeFrame(params: SendHandshakeFrameParams): Promise<EngineNetActionResult>;
+  setSessionKeys(params: SetSessionKeysParams): Promise<EngineNetActionResult>;
+  sendMessage(params: SendMessageParams): Promise<EngineNetActionResult>;
+  closeLink(params: CloseLinkParams): Promise<{ ok: true }>;
+  setPeerAuthenticated(params: SetPeerAuthenticatedParams): Promise<EngineNetActionResult>;
   devPttDown(params: DevPttDownParams): Promise<EngineNetActionResult>;
   devPttUp(params: DevPttUpParams): Promise<EngineNetActionResult>;
   devSendFloorTest(params: DevSendFloorTestParams): Promise<EngineNetActionResult>;
+  devStartSyntheticVoice(params: DevSyntheticVoiceParams): Promise<EngineNetActionResult>;
+  devStopSyntheticVoice(params: DevSyntheticVoiceParams): Promise<{ ok: true }>;
+  devResetVoiceRxStats(): Promise<{ ok: true }>;
   openBatterySettings(): boolean;
   devRunCryptoCases(request: DevCryptoCasesRequest): Promise<DevCryptoCasesResponse>;
 }

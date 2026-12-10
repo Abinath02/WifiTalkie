@@ -5,6 +5,9 @@ import {
   devEnginePttDown,
   devEnginePttUp,
   devEngineSendFloorTest,
+  devResetEngineVoiceRxStats,
+  devStartEngineSyntheticVoice,
+  devStopEngineSyntheticVoice,
   getEngineNetSnapshot,
   getEngineStatus,
   openBatterySettings as openNativeBatterySettings,
@@ -12,6 +15,7 @@ import {
   startEngineDiscovery,
   stopEngine,
   stopEngineDiscovery,
+  type EngineConnectLinkResult,
   type EngineEventPayload,
   type EngineLifecycleState,
   type EngineNetActionResult,
@@ -21,6 +25,7 @@ import {
   type EngineStartOptions,
   type EngineStartResult,
 } from '../services/engine';
+import { linkService, type PublicLinkServiceState } from '../services/link';
 import {
   requestLocalNetworkPermission,
   requestNearbyWifiDevicesPermission,
@@ -50,6 +55,10 @@ interface PublicEngineStoreState {
   sdkInt: number;
   events: EngineEventPayload[];
   netSnapshot: EngineNetSnapshot;
+  linkState: PublicLinkServiceState;
+  floorLostCount: number;
+  discoveryStartedAtMs: number | null;
+  firstPeerLatencyMs: number | null;
   devIdentity: PublicDevIdentityInfo | null;
   devKeyInfo: PublicDevKeyInfo | null;
   lastPingResult: string | null;
@@ -63,15 +72,27 @@ interface PublicEngineStoreState {
   setLastError: (error: string | null) => void;
   setDevIdentity: (identity: PublicDevIdentityInfo | null) => void;
   setDevKeyInfo: (info: PublicDevKeyInfo | null) => void;
+  setLinkState: (linkState: PublicLinkServiceState) => void;
   handleEngineEvent: (event: EngineEventPayload) => void;
   refreshStatus: () => void;
   refreshNetSnapshot: () => void;
   start: (options?: EngineStartOptions) => Promise<EngineStartResult>;
   stop: () => Promise<void>;
+  syncRealIdentity: () => Promise<EngineNetActionResult>;
   startDiscovery: () => Promise<EngineNetActionResult>;
   stopDiscovery: () => Promise<void>;
+  connectPeer: (peerIdHex: string) => Promise<EngineConnectLinkResult>;
+  disconnectLink: (linkId: string) => Promise<void>;
+  sendHello: (linkId: string) => Promise<EngineNetActionResult>;
+  sendTestBatch: (
+    linkId: string,
+    helloCount?: number
+  ) => Promise<{ ok: boolean; sent: number; failedAt?: number; reason?: string }>;
   devPttDown: (roomId: number, priority?: number) => Promise<EngineNetActionResult>;
   devPttUp: (roomId: number) => Promise<EngineNetActionResult>;
+  devStartSyntheticVoice: (roomId: number) => Promise<EngineNetActionResult>;
+  devStopSyntheticVoice: (roomId: number) => Promise<void>;
+  devResetVoiceRxStats: () => Promise<void>;
   devSendFloorTest: (
     roomId: number,
     priority?: number,
@@ -99,6 +120,10 @@ function makeInitialData() {
     sdkInt: 0,
     events: [] as EngineEventPayload[],
     netSnapshot: createEmptyNetSnapshot(),
+    linkState: linkService.getPublicState(),
+    floorLostCount: 0,
+    discoveryStartedAtMs: null as number | null,
+    firstPeerLatencyMs: null as number | null,
     devIdentity: null as PublicDevIdentityInfo | null,
     devKeyInfo: null as PublicDevKeyInfo | null,
     lastPingResult: null as string | null,
@@ -123,7 +148,11 @@ export const useEngineStore = create<PublicEngineStoreState>((set, get) => ({
 
   setDevKeyInfo: (info) => set({ devKeyInfo: info }),
 
-  handleEngineEvent: (event) =>
+  setLinkState: (linkState) => set({ linkState }),
+
+  handleEngineEvent: (event) => {
+    linkService.handleEngineEvent(event);
+    const nextLinkState = linkService.getPublicState();
     set((prev) => {
       const nextEvents = [event, ...prev.events].slice(0, MAX_RECENT_EVENTS);
       if (event.type === 'state') {
@@ -131,6 +160,7 @@ export const useEngineStore = create<PublicEngineStoreState>((set, get) => ({
           ...prev,
           state: event.state,
           sinceMs: event.tsMs,
+          linkState: nextLinkState,
           lastEvent: event,
           events: nextEvents,
         };
@@ -138,14 +168,23 @@ export const useEngineStore = create<PublicEngineStoreState>((set, get) => ({
       if (event.type === 'error') {
         return {
           ...prev,
+          linkState: nextLinkState,
           lastEvent: event,
           lastError: `${event.code}: ${event.message}`,
           events: nextEvents,
         };
       }
       if (event.type === 'peers') {
+        const firstPeerLatencyMs =
+          prev.firstPeerLatencyMs === null &&
+          prev.discoveryStartedAtMs !== null &&
+          event.peers.length > 0
+            ? Math.max(0, Date.now() - prev.discoveryStartedAtMs)
+            : prev.firstPeerLatencyMs;
         return {
           ...prev,
+          linkState: nextLinkState,
+          firstPeerLatencyMs,
           lastEvent: event,
           events: nextEvents,
           netSnapshot: {
@@ -167,6 +206,9 @@ export const useEngineStore = create<PublicEngineStoreState>((set, get) => ({
         ].sort((a, b) => a.roomId - b.roomId);
         return {
           ...prev,
+          linkState: nextLinkState,
+          floorLostCount:
+            event.event === 'floor_lost' ? prev.floorLostCount + 1 : prev.floorLostCount,
           lastEvent: event,
           events: nextEvents,
           netSnapshot: {
@@ -178,22 +220,26 @@ export const useEngineStore = create<PublicEngineStoreState>((set, get) => ({
       if (event.type === 'stats') {
         return {
           ...prev,
+          linkState: nextLinkState,
           lastEvent: event,
           events: nextEvents,
           netSnapshot: {
             ...prev.netSnapshot,
             stats: event.stats,
             tcpStats: event.tcpStats,
+            voiceRxStats: event.voiceRxStats ?? prev.netSnapshot.voiceRxStats ?? [],
             schedulerWakeups: event.schedulerWakeups,
           },
         };
       }
       return {
         ...prev,
+        linkState: nextLinkState,
         lastEvent: event,
         events: nextEvents,
       };
-    }),
+    });
+  },
 
   refreshStatus: () => {
     const status = getEngineStatus();
@@ -216,8 +262,13 @@ export const useEngineStore = create<PublicEngineStoreState>((set, get) => ({
   start: async (options) => {
     set({ busy: true });
     const result = await startEngine(options);
+    if (result.ok) {
+      // Automatically push real IdentityService team identity & room keys if present
+      await linkService.syncIdentityToEngine(true);
+    }
     const status = getEngineStatus();
     const netSnapshot = getEngineNetSnapshot();
+    const linkState = linkService.getPublicState();
     if (result.ok) {
       set({
         busy: false,
@@ -227,6 +278,7 @@ export const useEngineStore = create<PublicEngineStoreState>((set, get) => ({
         batteryOptimizationIgnored: status.batteryOptimizationIgnored,
         sdkInt: status.sdkInt,
         netSnapshot,
+        linkState,
         lastStartReason: null,
         lastError: null,
       });
@@ -239,6 +291,7 @@ export const useEngineStore = create<PublicEngineStoreState>((set, get) => ({
         batteryOptimizationIgnored: status.batteryOptimizationIgnored,
         sdkInt: status.sdkInt,
         netSnapshot,
+        linkState,
         lastStartReason: result.reason,
         lastError: result.reason,
       });
@@ -249,6 +302,7 @@ export const useEngineStore = create<PublicEngineStoreState>((set, get) => ({
   stop: async () => {
     set({ busy: true });
     await stopEngine();
+    linkService.resetRuntimeLinks();
     const status = getEngineStatus();
     const netSnapshot = getEngineNetSnapshot();
     set({
@@ -259,15 +313,38 @@ export const useEngineStore = create<PublicEngineStoreState>((set, get) => ({
       batteryOptimizationIgnored: status.batteryOptimizationIgnored,
       sdkInt: status.sdkInt,
       netSnapshot,
+      linkState: linkService.getPublicState(),
+      discoveryStartedAtMs: null,
+      firstPeerLatencyMs: null,
       devKeyInfo: null,
     });
   },
 
+  syncRealIdentity: async () => {
+    const running = getEngineStatus().state === 'RUNNING';
+    const res = await linkService.syncIdentityToEngine(running);
+    set({
+      netSnapshot: getEngineNetSnapshot(),
+      linkState: linkService.getPublicState(),
+      lastNetReason: res.ok ? null : res.reason,
+      lastError: res.ok ? null : `syncIdentity: ${res.reason}`,
+    });
+    return res;
+  },
+
   startDiscovery: async () => {
+    const startedAt = Date.now();
     const res = await startEngineDiscovery();
     const netSnapshot = getEngineNetSnapshot();
+    if (res.ok && netSnapshot.peers.length > 0) {
+      linkService.handlePeersUpdated(netSnapshot.peers);
+    }
     set({
       netSnapshot,
+      linkState: linkService.getPublicState(),
+      discoveryStartedAtMs: res.ok ? startedAt : null,
+      firstPeerLatencyMs:
+        res.ok && netSnapshot.peers.length > 0 ? Math.max(0, Date.now() - startedAt) : null,
       lastNetReason: res.ok ? null : res.reason,
       lastError: res.ok ? get().lastError : res.reason,
     });
@@ -276,7 +353,50 @@ export const useEngineStore = create<PublicEngineStoreState>((set, get) => ({
 
   stopDiscovery: async () => {
     await stopEngineDiscovery();
-    set({ netSnapshot: getEngineNetSnapshot(), lastNetReason: null });
+    set({
+      netSnapshot: getEngineNetSnapshot(),
+      discoveryStartedAtMs: null,
+      firstPeerLatencyMs: null,
+      lastNetReason: null,
+    });
+  },
+
+  connectPeer: async (peerIdHex) => {
+    const res = await linkService.connectPeer(peerIdHex);
+    set({
+      linkState: linkService.getPublicState(),
+      netSnapshot: getEngineNetSnapshot(),
+      lastNetReason: res.ok ? null : res.reason,
+    });
+    return res;
+  },
+
+  disconnectLink: async (linkId) => {
+    await linkService.disconnectLink(linkId);
+    set({
+      linkState: linkService.getPublicState(),
+      netSnapshot: getEngineNetSnapshot(),
+    });
+  },
+
+  sendHello: async (linkId) => {
+    const res = await linkService.sendHello(linkId);
+    set({
+      linkState: linkService.getPublicState(),
+      netSnapshot: getEngineNetSnapshot(),
+      lastNetReason: res.ok ? null : res.reason,
+    });
+    return res;
+  },
+
+  sendTestBatch: async (linkId, helloCount = 100) => {
+    const res = await linkService.sendTestBatch(linkId, helloCount);
+    set({
+      linkState: linkService.getPublicState(),
+      netSnapshot: getEngineNetSnapshot(),
+      lastNetReason: res.ok ? null : (res.reason ?? 'BATCH_FAILED'),
+    });
+    return res;
   },
 
   devPttDown: async (roomId, priority) => {
@@ -295,6 +415,25 @@ export const useEngineStore = create<PublicEngineStoreState>((set, get) => ({
       lastNetReason: res.ok ? null : res.reason,
     });
     return res;
+  },
+
+  devStartSyntheticVoice: async (roomId) => {
+    const res = await devStartEngineSyntheticVoice({ roomId });
+    set({
+      netSnapshot: getEngineNetSnapshot(),
+      lastNetReason: res.ok ? null : res.reason,
+    });
+    return res;
+  },
+
+  devStopSyntheticVoice: async (roomId) => {
+    await devStopEngineSyntheticVoice({ roomId });
+    set({ netSnapshot: getEngineNetSnapshot() });
+  },
+
+  devResetVoiceRxStats: async () => {
+    await devResetEngineVoiceRxStats();
+    set({ netSnapshot: getEngineNetSnapshot(), floorLostCount: 0 });
   },
 
   devSendFloorTest: async (roomId, priority, holdMs) => {

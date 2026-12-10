@@ -190,6 +190,20 @@ export interface PublicIdentityState {
   deviceShortId: string | null;
 }
 
+/**
+ * Services-layer-only handshake credentials (contains device Ed25519 signingPrivateKey).
+ * NEVER store in Zustand, emit in events, or log.
+ */
+export interface HandshakeCredentials {
+  signingPrivateKey: Uint8Array;
+  ownCertBytes: Uint8Array;
+  rootPub: Uint8Array;
+  peerId: Uint8Array;
+  shortId: Uint8Array;
+  teamId: Uint8Array;
+  role: MemberRoleValue;
+}
+
 export type IdentityErrorCode =
   | 'STORAGE_CORRUPTED'
   | 'INVALID_NAME'

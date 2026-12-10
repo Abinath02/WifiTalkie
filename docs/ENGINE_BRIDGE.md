@@ -107,32 +107,42 @@ export type EngineEventPayload =
 
 ---
 
-## 5. Network & Discovery Bridge Contract (Step 5c-2a — Hex-Encoded Binary Fields)
+## 5. Network, Discovery & Link Bridge Contract (Steps 5c-2a & 5c-2b — Hex-Encoded Binary Fields)
 
-Per ADR-023, all binary fields (`peerIdHex`, `shortIdHex`, `teamIdHex`, `keyHex`, and future handshake/record frames) cross the Expo bridge as **lowercase hexadecimal strings**. All `EngineCore` mutations execute sequentially on the `wt-engine` `HandlerThread`; snapshots are immutable value maps. Commands never throw uncaught exceptions across the bridge (returning `{ ok: false, reason }` instead).
+Per ADR-023, all binary fields (`peerIdHex`, `shortIdHex`, `teamIdHex`, `keyHex`, `sendKeyHex`, `recvKeyHex`, `frameHex`, `messageHex`) cross the Expo bridge as **lowercase hexadecimal strings**. All `EngineCore` mutations execute sequentially on the `wt-engine` `HandlerThread`; snapshots are immutable value maps. Commands never throw uncaught exceptions across the bridge (returning `{ ok: false, reason }` instead). **Secret keys (`keyHex`, `sendKeyHex`, `recvKeyHex`) are never logged, emitted in events, stored in Zustand, or included in error messages.**
 
-### 5.1 Implemented Commands (Step 5c-2a)
+### 5.1 Implemented Commands (Steps 5c-2a & 5c-2b)
 
-| Command                    | Mode              | Arguments                                                                               | Return Value                     | Semantics                                                                                                                                                                                                                                                                                                                                                                    |
-| :------------------------- | :---------------- | :-------------------------------------------------------------------------------------- | :------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `setLocalIdentity(params)` | Async             | `{ peerIdHex: string, shortIdHex: string, teamIdHex: string, defaultPriority: number }` | `Promise<EngineNetActionResult>` | Validates hex lengths (64/16/64) and configures local identity + `"WT1/disc"` discovery tag on `EngineCore` (retained across start/stop in `EngineRuntime`).                                                                                                                                                                                                                 |
-| `setRoomKey(params)`       | Async             | `{ roomId: number, keyEpoch: number, keyHex: string }`                                  | `Promise<EngineNetActionResult>` | Installs a 32-byte room key (64 hex) in volatile memory (`RoomKeyring`); never logged, never emitted in events, never persisted to disk (ADR-022).                                                                                                                                                                                                                           |
-| `removeRoomKey(params)`    | Async             | `{ roomId: number, keyEpoch?: number }`                                                 | `Promise<{ ok: true }>`          | Removes one epoch (or entire room if `keyEpoch` omitted), scrubbing key arrays and evicting cached subkeys.                                                                                                                                                                                                                                                                  |
-| `startDiscovery()`         | Async             | none                                                                                    | `Promise<EngineNetActionResult>` | Requires engine `RUNNING`, local identity configured, and runtime discovery permission (`NEARBY_WIFI_DEVICES` on API 33+, `ACCESS_LOCAL_NETWORK` on API 37+). Registers `_wifitalkie._tcp` and starts NSD browsing. Failure reasons: `ENGINE_NOT_RUNNING`, `IDENTITY_NOT_SET`, `PERMISSION_NEARBY_WIFI_DENIED`, `PERMISSION_LOCAL_NETWORK_DENIED`, `DISCOVERY_START_FAILED`. |
-| `stopDiscovery()`          | Async             | none                                                                                    | `Promise<{ ok: true }>`          | Unregisters NSD service, stops browsing, and unregisters all `ServiceInfoCallback` listeners (idempotent).                                                                                                                                                                                                                                                                   |
-| `getNetSnapshot()`         | Sync (`Function`) | none                                                                                    | `EngineNetSnapshot`              | Returns immutable snapshot: `{ running, discoveryActive, udpPort, tcpPort, boundAddress, instanceName, schedulerWakeups, peers, floors, stats, tcpStats }`.                                                                                                                                                                                                                  |
-| `devPttDown(params)`       | Async             | `{ roomId: number, priority?: number }`                                                 | `Promise<EngineNetActionResult>` | **`__DEV__`-only** (`FLAG_DEBUGGABLE` enforced natively). Triggers `EngineCore.pttDown` on the engine thread.                                                                                                                                                                                                                                                                |
-| `devPttUp(params)`         | Async             | `{ roomId: number }`                                                                    | `Promise<EngineNetActionResult>` | **`__DEV__`-only** (`FLAG_DEBUGGABLE` enforced natively). Triggers `EngineCore.pttUp` on the engine thread.                                                                                                                                                                                                                                                                  |
-| `devSendFloorTest(params)` | Async             | `{ roomId: number, priority?: number, holdMs?: number }`                                | `Promise<EngineNetActionResult>` | **`__DEV__`-only** (`FLAG_DEBUGGABLE` enforced natively). Triggers a brief PTT burst (`pttDown` + optional delayed `pttUp`) for single-phone UDP verification.                                                                                                                                                                                                               |
+| Command                          | Mode              | Arguments                                                                                                          | Return Value                       | Semantics                                                                                                                                                                                                                                                                                                                                                                    |
+| :------------------------------- | :---------------- | :----------------------------------------------------------------------------------------------------------------- | :--------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `setLocalIdentity(params)`       | Async             | `{ peerIdHex: string, shortIdHex?: string, teamIdHex: string, defaultPriority: number }` (`priority` alias ok)     | `Promise<EngineNetActionResult>`   | Validates hex lengths (`peerIdHex` 64, `teamIdHex` 64; `shortIdHex` optional and defaults to `peerIdHex.slice(0, 16)`) and configures local identity + `"WT1/disc"` discovery tag + default floor priority on `EngineCore` (retained across start/stop in `EngineRuntime`).                                                                                                  |
+| `setRoomKey(params)`             | Async             | `{ roomId: number, keyEpoch: number, keyHex: string }`                                                             | `Promise<EngineNetActionResult>`   | Installs a 32-byte room key (64 hex) in volatile memory (`RoomKeyring`); never logged, never emitted in events, never persisted to disk (ADR-022).                                                                                                                                                                                                                           |
+| `removeRoomKey(params)`          | Async             | `{ roomId: number, keyEpoch?: number }`                                                                            | `Promise<{ ok: true }>`            | Removes one epoch (or entire room if `keyEpoch` omitted), scrubbing key arrays and evicting cached subkeys.                                                                                                                                                                                                                                                                  |
+| `startDiscovery()`               | Async             | none                                                                                                               | `Promise<EngineNetActionResult>`   | Requires engine `RUNNING`, local identity configured, and runtime discovery permission (`NEARBY_WIFI_DEVICES` on API 33+, `ACCESS_LOCAL_NETWORK` on API 37+). Registers `_wifitalkie._tcp` and starts NSD browsing. Failure reasons: `ENGINE_NOT_RUNNING`, `IDENTITY_NOT_SET`, `PERMISSION_NEARBY_WIFI_DENIED`, `PERMISSION_LOCAL_NETWORK_DENIED`, `DISCOVERY_START_FAILED`. |
+| `stopDiscovery()`                | Async             | none                                                                                                               | `Promise<{ ok: true }>`            | Unregisters NSD service, stops browsing, and unregisters all `ServiceInfoCallback` listeners (idempotent).                                                                                                                                                                                                                                                                   |
+| `connectLink(params)`            | Async             | `{ peerIdHex: string }`                                                                                            | `Promise<EngineConnectLinkResult>` | Opens an outbound TCP link to the discovered peer's `(ip, tcpPort)` (bound to Wi-Fi `Network` when available, 5 s connect timeout). Returns `{ ok: true, linkId }` or `{ ok: false, reason }` (`ENGINE_NOT_RUNNING`, `PEER_NOT_FOUND`, `LINK_CAP_REACHED`, `HANDSHAKE_CAP_REACHED`, `CONNECT_FAILED`, `INVALID_PEER_ID`). Emits `linkOpened` on connection.                  |
+| `sendHandshakeFrame(params)`     | Async             | `{ linkId: string, frameHex: string }`                                                                             | `Promise<EngineNetActionResult>`   | Relays a raw handshake frame (`HS1`/`HS2`/`HS3`, types 16–18) verbatim onto the link's bounded write queue while the link is in `HANDSHAKE`. Reasons: `LINK_NOT_FOUND`, `INVALID_PHASE`, `INVALID_FRAME`, `WRITE_QUEUE_FULL`.                                                                                                                                                |
+| `setSessionKeys(params)`         | Async             | `{ linkId: string, role: 'initiator' \| 'responder', sendKeyHex: string, recvKeyHex: string, peerIdHex?: string }` | `Promise<EngineNetActionResult>`   | Installs 32-byte `SecureChannel` keys **once** while the link is in `HANDSHAKE` and transitions the link to `ESTABLISHED` (type 19 `RECORD` only). Enforces one established link per authenticated `peerIdHex` (duplicate closes the newer link with `DUPLICATE_LINK`). Emits `linkEstablished`. Key arrays scrubbed immediately after handoff / on close.                   |
+| `sendMessage(params)`            | Async             | `{ linkId: string, messageHex: string }`                                                                           | `Promise<EngineNetActionResult>`   | Seals an application payload (**max 4,096 bytes** in Step 5c-2b) via `SecureChannel.seal` and enqueues the resulting `RECORD` frame(s) onto the link's bounded write queue. Reasons: `LINK_NOT_FOUND`, `INVALID_PHASE`, `MESSAGE_TOO_LARGE`, `INVALID_HEX`, `WRITE_QUEUE_FULL`, `CHANNEL_CLOSED`.                                                                            |
+| `closeLink(params)`              | Async             | `{ linkId: string, reason?: string }`                                                                              | `Promise<{ ok: true }>`            | Closes the TCP socket, scrubs `SecureChannel` keys, and emits `linkClosed` (idempotent).                                                                                                                                                                                                                                                                                     |
+| `setPeerAuthenticated(params)`   | Async             | `{ peerIdHex: string, authenticated: boolean }`                                                                    | `Promise<EngineNetActionResult>`   | Marks a discovered peer authenticated/unauthenticated in `PeerTable` (preserved across discovery refreshes) and emits updated `peers`.                                                                                                                                                                                                                                       |
+| `getNetSnapshot()`               | Sync (`Function`) | none                                                                                                               | `EngineNetSnapshot`                | Returns immutable snapshot: `{ running, discoveryActive, udpPort, tcpPort, boundAddress, instanceName, schedulerWakeups, peers, floors, voiceRxStats, stats, tcpStats }`.                                                                                                                                                                                                    |
+| `devPttDown(params)`             | Async             | `{ roomId: number, priority?: number }`                                                                            | `Promise<EngineNetActionResult>`   | **`__DEV__`-only** (`FLAG_DEBUGGABLE` enforced natively). Triggers `EngineCore.pttDown` on the engine thread.                                                                                                                                                                                                                                                                |
+| `devPttUp(params)`               | Async             | `{ roomId: number }`                                                                                               | `Promise<EngineNetActionResult>`   | **`__DEV__`-only** (`FLAG_DEBUGGABLE` enforced natively). Stops any active synthetic voice ticker for `roomId` and triggers `EngineCore.pttUp`.                                                                                                                                                                                                                              |
+| `devStartSyntheticVoice(params)` | Async             | `{ roomId: number }`                                                                                               | `Promise<EngineNetActionResult>`   | **`__DEV__`-only** (`FLAG_DEBUGGABLE` enforced natively). Starts a `20 ms` synthetic 60-byte `VOICE` frame generator for `roomId` while local device is `TALKING`.                                                                                                                                                                                                           |
+| `devStopSyntheticVoice(params)`  | Async             | `{ roomId: number }`                                                                                               | `Promise<{ ok: true }>`            | **`__DEV__`-only** (`FLAG_DEBUGGABLE` enforced natively). Stops the synthetic voice generator for `roomId` (idempotent).                                                                                                                                                                                                                                                     |
+| `devSendFloorTest(params)`       | Async             | `{ roomId: number, priority?: number, holdMs?: number }`                                                           | `Promise<EngineNetActionResult>`   | **`__DEV__`-only** (`FLAG_DEBUGGABLE` enforced natively). Triggers a brief PTT burst (`pttDown` + optional delayed `pttUp`) for UDP verification.                                                                                                                                                                                                                            |
 
-> **Deferred to Step 5c-2b (TCP handshake relay)**: `linkConnect`, `linkSendHandshakeFrame`, `linkSetSessionKeys`, `linkSendMessage`, `linkClose`, and `link_handshake_frame` / `link_message` events remain planned for 5c-2b once two-phone handshake integration is wired. In 5c-2a, `TcpLinkManager` accepts inbound TCP connections, runs `FrameAssembler(HANDSHAKE)`, enforces 16-link / 4-handshake / deadline limits, updates `tcpStats`, and emits coarse `tcp_link` events.
+### 5.2 Implemented Network & Link Events on `onEngineEvent` (Steps 5c-2a & 5c-2b)
 
-### 5.2 Implemented Network Events on `onEngineEvent` (Step 5c-2a)
-
-Events are emitted from `wt-engine` `HandlerThread` (verified safe via `JNIUtils.cpp:183–234` `jsInvoker->invokeAsync`). Peer updates are throttled (`>= 250 ms`) and stats snapshots are throttled to **at most 2/sec** (`>= 500 ms` interval). Zero key bytes ever appear in any event payload.
+Events are emitted from `wt-engine` `HandlerThread` (verified safe via `JNIUtils.cpp:183–234` `jsInvoker->invokeAsync`). Peer updates are throttled (`>= 250 ms`) and stats snapshots are throttled to **at most 2/sec** (`>= 500 ms` interval). Link lifecycle/handshake/message events are emitted immediately without throttling. Zero key bytes ever appear in any event payload.
 
 ```ts
 export type EngineNetActionResult = { ok: true } | { ok: false; reason: string };
+
+export type EngineConnectLinkResult = { ok: true; linkId: string } | { ok: false; reason: string };
+
+export type EngineLinkRole = 'initiator' | 'responder';
 
 export interface EnginePeerSnapshot {
   peerIdHex: string;
@@ -141,6 +151,8 @@ export interface EnginePeerSnapshot {
   udpPort: number;
   tcpPort: number;
   authenticated: boolean;
+  nsdPresent: boolean;
+  linkOpen: boolean;
   shortIdCollision: boolean;
   lastSeenMs: number;
 }
@@ -150,6 +162,16 @@ export interface EngineRoomFloorSnapshot {
   status: 'IDLE' | 'TALKING' | 'RECEIVING';
   holderShortIdHex: string | null;
   priority: number | null;
+}
+
+export interface EngineVoiceRxSenderStats {
+  roomId: number;
+  senderShortIdHex: string;
+  framesReceived: number;
+  seqGaps: number;
+  interArrivalMeanMs: number;
+  interArrivalP95Ms: number;
+  interArrivalMaxMs: number;
 }
 
 export interface EngineNetStats {
@@ -170,12 +192,17 @@ export interface EngineNetStats {
 export interface EngineTcpStats {
   activeLinks: number;
   handshakeLinks: number;
+  establishedLinks: number;
   acceptedTotal: number;
+  outboundTotal: number;
   rejectedLinkCap: number;
   rejectedHandshakeCap: number;
+  duplicateLinksClosed: number;
   closedFatal: number;
   closedTimeout: number;
   framesAssembled: number;
+  messagesSent: number;
+  messagesReceived: number;
 }
 
 export interface EngineNetSnapshot {
@@ -188,6 +215,7 @@ export interface EngineNetSnapshot {
   schedulerWakeups: number;
   peers: EnginePeerSnapshot[];
   floors: EngineRoomFloorSnapshot[];
+  voiceRxStats: EngineVoiceRxSenderStats[];
   stats: EngineNetStats;
   tcpStats: EngineTcpStats;
 }
@@ -204,12 +232,14 @@ export type NetEngineEventPayload =
       status: 'IDLE' | 'TALKING' | 'RECEIVING';
       holderShortIdHex: string | null;
       priority: number | null;
+      event?: 'floor_lost' | 'busy' | 'idle' | 'state';
       tsMs: number;
     }
   | {
       type: 'stats';
       stats: EngineNetStats;
       tcpStats: EngineTcpStats;
+      voiceRxStats: EngineVoiceRxSenderStats[];
       schedulerWakeups: number;
       tsMs: number;
     }
@@ -218,6 +248,37 @@ export type NetEngineEventPayload =
       action: 'accepted' | 'closed' | 'rejected';
       linkId: string;
       reason?: string;
+      tsMs: number;
+    }
+  | {
+      type: 'linkOpened';
+      linkId: string;
+      role: EngineLinkRole;
+      claimedPeerIdHex?: string;
+      tsMs: number;
+    }
+  | {
+      type: 'linkHandshakeFrame';
+      linkId: string;
+      frameHex: string;
+      tsMs: number;
+    }
+  | {
+      type: 'linkEstablished';
+      linkId: string;
+      peerIdHex?: string;
+      tsMs: number;
+    }
+  | {
+      type: 'linkMessage';
+      linkId: string;
+      messageHex: string;
+      tsMs: number;
+    }
+  | {
+      type: 'linkClosed';
+      linkId: string;
+      reason: string;
       tsMs: number;
     };
 ```

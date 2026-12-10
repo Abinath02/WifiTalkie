@@ -26,7 +26,8 @@ import java.util.concurrent.Executor
 class NsdAdapter(
   context: Context,
   private val engineHandler: Handler,
-  private val onPeerResolved: (record: DiscoveryRecord, ip: String) -> Unit,
+  private val onPeerResolved: (record: DiscoveryRecord, ip: String, instanceChanged: Boolean) -> Unit,
+  private val onPeerLost: (peerIdHex: String) -> Unit = {},
   private val onError: (code: String, message: String) -> Unit
 ) {
   companion object {
@@ -50,6 +51,10 @@ class NsdAdapter(
   // API < 34 strict single-in-flight resolve queue + pending retry runnables
   private val resolveQueue = NsdResolveQueue<NsdServiceInfo>(keyOf = { it.serviceName })
   private val pendingRetryRunnables = mutableListOf<Runnable>()
+
+  // Tracks serviceName <-> peerIdHex so onServiceLost notifies PeerTable and instance restarts are detected
+  private val serviceNameToPeerId = LinkedHashMap<String, String>()
+  private val peerIdToServiceName = LinkedHashMap<String, String>()
 
   fun isActive(): Boolean = active
 
@@ -166,6 +171,8 @@ class NsdAdapter(
       unregisterAllInfoCallbacksApi34(mgr)
     }
     infoCallbacks.clear()
+    serviceNameToPeerId.clear()
+    peerIdToServiceName.clear()
 
     val disc = discoveryListener
     discoveryListener = null
@@ -204,6 +211,13 @@ class NsdAdapter(
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
       unregisterSingleInfoCallbackApi34(mgr, serviceName)
     }
+    val lostPeerId = serviceNameToPeerId.remove(serviceName)
+    if (lostPeerId != null && peerIdToServiceName[lostPeerId] == serviceName) {
+      peerIdToServiceName.remove(lostPeerId)
+      if (active) {
+        onPeerLost(lostPeerId)
+      }
+    }
   }
 
   @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
@@ -223,7 +237,13 @@ class NsdAdapter(
       }
 
       override fun onServiceLost() {
-        // Peer expiry handled by PeerTable TTL; keep callback clean if unregistered on stop
+        val lostPeerId = serviceNameToPeerId.remove(name)
+        if (lostPeerId != null && peerIdToServiceName[lostPeerId] == name) {
+          peerIdToServiceName.remove(lostPeerId)
+          if (active) {
+            onPeerLost(lostPeerId)
+          }
+        }
       }
 
       override fun onServiceInfoCallbackUnregistered() {
@@ -248,6 +268,8 @@ class NsdAdapter(
   private fun unregisterAllInfoCallbacksApi34(mgr: NsdManager) {
     val copy = infoCallbacks.values.toList()
     infoCallbacks.clear()
+    serviceNameToPeerId.clear()
+    peerIdToServiceName.clear()
     for (item in copy) {
       val cb = item as? NsdManager.ServiceInfoCallback ?: continue
       runCatching { mgr.unregisterServiceInfoCallback(cb) }
@@ -312,7 +334,19 @@ class NsdAdapter(
     val attrs: Map<String, ByteArray?> = info.attributes
     val decoded = DiscoveryCodec.decode(attrs)
     if (decoded is DiscoveryDecodeResult.Ok) {
-      onPeerResolved(decoded.record, ip)
+      val peerIdHex = decoded.record.peerIdHex
+      val svcName = info.serviceName
+      var instanceChanged = false
+      if (!svcName.isNullOrEmpty()) {
+        val prevName = peerIdToServiceName[peerIdHex]
+        if (prevName != null && prevName != svcName) {
+          instanceChanged = true
+          serviceNameToPeerId.remove(prevName)
+        }
+        peerIdToServiceName[peerIdHex] = svcName
+        serviceNameToPeerId[svcName] = peerIdHex
+      }
+      onPeerResolved(decoded.record, ip, instanceChanged)
     }
   }
 

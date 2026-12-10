@@ -253,3 +253,86 @@ Pure Node.js (built-in `dgram`, `net`, `fs` only; excluded from the Expo app bun
 - Key hygiene: 0 key matches across 31.3 MB of full device `logcat` for all 21 loaded vector room keys.
 - Permission denial: revoking `NEARBY_WIFI_DEVICES` returns typed `PERMISSION_NEARBY_WIFI_DENIED` without crashing.
 - Not verified: no-Wi-Fi-network case, PC `dns-sd` browse, and Android API 24–33 / API 37 runtime behavior.
+
+---
+
+## 13. Links and Liveness (Step 5c-2b)
+
+### 13.1 Peer Liveness Policy (ADR-024)
+
+Android `NsdManager` resolves a peer once and does **not** re-announce it periodically while idle. Under ADR-022's standalone 30 s TTL, two quiet phones on the same Wi-Fi LAN would drop each other after 30 s even while healthy.
+
+In Step 5c-2b, a discovered peer entry in `PeerTable` is considered **alive** if **any** of the following holds:
+
+1. **NSD present (`nsdPresent == true`)**: NSD resolved the peer after our last network change and has not reported `onServiceLost` for that service instance.
+2. **Open authenticated link (`linkOpen == true`)**: Native currently holds an `ESTABLISHED` TCP link associated with that `peerId`.
+3. **Fallback TTL (`nowMs - lastSeenMs < peerTtlMs`, default `30_000 ms`)**: Applies when neither (1) nor (2) holds (for example after `onServiceLost` or link close). `lastSeenMs` is refreshed by NSD updates **and** by any authenticated UDP packet (`PacketCrypto.openPacket` succeeded) arriving from the peer's exact `(ip, udpPort)` (addresses are still discovery-only; a UDP packet from a mismatched source never mutates `PeerTable` and increments `addressMismatches`).
+
+**Network-change reset**: `EngineRuntime` registers a `ConnectivityManager.NetworkCallback` for `TRANSPORT_WIFI`. When the active Wi-Fi network is lost or switches to a different network/IPv4 address:
+
+- `EngineCore.onNetworkChanged()` clears all stale peer addresses from `PeerTable` (`peers` event emitted).
+- `TcpLinkManager` closes all active TCP links (`reason = "NETWORK_CHANGED"`).
+- `UdpAdapter` re-binds to the new Wi-Fi network (or hotspot wildcard fallback) when connectivity returns.
+- If discovery was requested, `NsdAdapter` stops and restarts registration + browsing so all peers are freshly re-resolved on the new network.
+
+**Idle TCP link keepalive (ADR-024)**:
+
+- **Choice**: Native uses a 1-byte inner framing tag inside `SecureChannel` (`0x00` = native keepalive PING, `0x01 || payload` = application message preserving 0-byte payloads, `0x02` = native keepalive PONG) and sends **one** encrypted `[0x00]` keepalive `RECORD` frame (`24 bytes` on the wire: `6 B header + 1 B flag + 1 B tag + 16 B AES-GCM tag`) after **60 seconds** (`60_000 ms`) of link inactivity (no RX/TX), alongside TCP `SO_KEEPALIVE`. Upon receiving `[0x00]`, the peer replies silently with `[0x02]` (`24 bytes`) without waking JS, refreshing both sides' `lastRxMs`.
+- **Battery impact**: Once a link enters `ESTABLISHED`, its reader socket timeout switches from `500 ms` (used only during `HANDSHAKE` to enforce the 10 s deadline) to `60_000 ms`, so an idle link causes at most **1 exchange per 60 s** (`48 bytes/min` round-trip) with **zero** JS wake-ups. When no links exist, zero timers run. Battery impact is measured in Step 5c-3.
+- If `2` consecutive keepalive intervals (`120_000 ms`) pass without any received frame or a write fails, the link closes with `KEEPALIVE_TIMEOUT` / `IO_ERROR`.
+
+### 13.2 Native TCP Link State Machine
+
+```
+                  connectLink(peerId)
+   [NONE] ─────────────────────────────────► CONNECTING (outbound, Wi-Fi bound, 5s timeout)
+      │                                           │
+      │ inbound accept()                          │ TCP connected
+      ▼                                           ▼
+   HANDSHAKE ◄────────────────────────────────────┘
+      │  • FrameAssembler(HANDSHAKE): accepts ONLY types 16..18 (HS1/HS2/HS3)
+      │  • 10 s deadline from open -> HANDSHAKE_TIMEOUT
+      │  • Relays frames byte-exact to/from JS (never inspects handshake bodies)
+      │  • setSessionKeys(linkId, role, sendKeyHex, recvKeyHex) — ONCE, only in HANDSHAKE
+      ▼
+   ESTABLISHED
+      │  • SecureChannel(sendKey, recvKey) + FrameAssembler(ESTABLISHED, type 19 only)
+      │  • Application messages (<= 4,096 B in 5c-2b) decrypted and emitted via linkMessage
+      │  • 0-byte opened RECORD treated as keepalive (not forwarded to JS)
+      │  • Any bad tag, gap, duplicate, bad flag, or handshake frame -> RECORD_FATAL
+      ▼
+   CLOSED (reason emitted via linkClosed; SecureChannel keys scrubbed)
+```
+
+**Initiator & duplicate-link rules**:
+
+- **Initiator**: Between any two team peers, the device with the **strictly lower 32-byte `peerId`** (unsigned byte-by-byte lexicographic comparison, `0x00 < ... < 0xFF`) initiates `connectLink(peerIdHex)`. The higher `peerId` only accepts inbound connections.
+- **One link per authenticated peer pair**: When `setSessionKeys` promotes a link for `peerIdHex` into `ESTABLISHED`, if another `ESTABLISHED` link already exists for that same `peerIdHex`, native **keeps the existing link**, closes the **newer** link with `reason = "DUPLICATE_LINK"`, increments `duplicateLinksClosed`, and enqueues an immediate 0-byte keepalive probe on the existing link so any half-open stale socket triggers an immediate TCP `RST` from the reconnecting peer.
+- **Limits (unchanged from ADR-022)**: Max `16` active links total (`LINK_CAP_REACHED`), max `4` concurrent links in `CONNECTING`/`HANDSHAKE` (`HANDSHAKE_CAP_REACHED`), outbound connect timeout `5_000 ms`, handshake deadline `10_000 ms` (`HANDSHAKE_TIMEOUT`), per-link bounded write queue (`32` frames).
+
+### 13.3 Role-to-Floor-Priority Mapping
+
+JS derives the local floor priority from the verified member certificate (`IdentityService`) and pushes it via `setLocalIdentity`:
+
+| Member Cert `role` | Floor Priority | Value | Notes                                                                       |
+| :----------------- | :------------- | ----: | :-------------------------------------------------------------------------- |
+| `member` (`0`)     | `NORMAL`       |   `0` | Default member priority                                                     |
+| `supervisor` (`1`) | `SUPERVISOR`   |   `1` | Preempts `member`                                                           |
+| `admin` (`2`)      | `ADMIN`        |   `2` | Preempts `supervisor` and `member`                                          |
+| DEV override only  | `EMERGENCY`    |   `3` | Never assigned from cert; only via `__DEV__` `devPttDown(roomId, priority)` |
+
+### 13.4 JS `LinkService` Policy (`src/services/link.ts`)
+
+- **Real identity sync**: On engine start and after any team creation, welcome acceptance, or room-key rotation, `EngineIdentitySync` reads local identity + every room key/epoch from `IdentityService` and pushes `setLocalIdentity` and `setRoomKey` to native (computing only a 4-byte SHA-256 fingerprint for public UI display; zero keys in Zustand/logs).
+- **Concurrency cap**: At most **2** JS SIGMA handshakes run concurrently (inbound or outbound); additional pending handshakes queue in FIFO order (bounded by native's 4-handshake cap) to avoid saturating the JS thread (~250 ms/handshake).
+- **Retry backoff**: Failed outbound attempts or peer failures (including `expectedPeerId` mismatch) close the link and place that `peerId` on exponential backoff: **`5 s -> 10 s -> 20 s -> 40 s -> 80 s -> 160 s -> 300 s` (cap 5 min)**, reset upon successful `ESTABLISHED` or peer IP/network change.
+- **Core verification**: All handshakes run through `src/core/session/Handshake` and `MemberDirectory` (pinned team `rootPub`, `expectedPeerId` for outbound, cert verification, revocation check, self-connection rejection). After `Handshake` completes, JS pushes `(role, sendKeyHex, recvKeyHex)` via `setSessionKeys` and marks the peer authenticated via `setPeerAuthenticated(peerIdHex, true)`.
+
+### 13.5 DEV Synthetic Voice & Per-Sender Receiver Statistics
+
+- **`devStartSyntheticVoice(roomId)` / `devStopSyntheticVoice(roomId)`** (`__DEV__` + `FLAG_DEBUGGABLE` only): Runs a `20 ms` periodic task on `wt-engine` `HandlerThread` **only while talking** in `roomId`, sealing and sending a 60-byte synthetic `VOICE` payload through `EngineCore.sendVoiceFrame` (automatically stopped on `pttUp`, `FloorLost`, `StopCapture`, or engine `stop()`).
+- **Wake-up cost**: Wakes the `wt-engine` `HandlerThread` every `20 ms` (`50 Hz`) **only** during active synthetic transmission; schedules **0** wake-ups when not transmitting.
+- **Per-sender receiver stats (`VoiceRxSenderStats`, pure Kotlin in `EngineCore`)**: Tracked per `(roomId, senderShortId)` for delivered `VOICE` packets:
+  - `framesReceived`: total delivered voice frames from this sender.
+  - `seqGaps`: count of missing `u32` voice sequence numbers detected (`delta > 1` within same `sessionId`, reset when `sessionId` rotates).
+  - `interArrivalMeanMs`, `interArrivalP95Ms`, `interArrivalMaxMs`: computed from a bounded ring of inter-arrival deltas (last `2,048` deltas, `nowMs - prevArrivalMs` within the same `sessionId`).

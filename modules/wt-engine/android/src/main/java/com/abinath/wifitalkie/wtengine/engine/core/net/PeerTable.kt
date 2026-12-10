@@ -8,7 +8,9 @@ data class PeerEntry(
   val tcpPort: Int,
   val lastSeenMs: Long,
   val authenticated: Boolean,
-  val shortIdCollision: Boolean
+  val shortIdCollision: Boolean,
+  val nsdPresent: Boolean = false,
+  val linkOpen: Boolean = false
 )
 
 sealed class PeerUpsertResult {
@@ -41,7 +43,7 @@ sealed class PeerUpsertResult {
  *   mismatches are counted without mutating any peer entry.
  */
 class PeerTable(
-  private val localTeamTagHex: String,
+  val localTeamTagHex: String,
   private val localPeerIdHex: String? = null,
   val peerTtlMs: Long = DEFAULT_PEER_TTL_MS,
   val maxPeers: Int = MAX_PEERS
@@ -80,9 +82,12 @@ class PeerTable(
 
   fun snapshot(): List<PeerEntry> = peers.values.sortedBy { it.peerIdHex }
 
+  fun isAlive(entry: PeerEntry, nowMs: Long): Boolean =
+    entry.nsdPresent || entry.linkOpen || (nowMs - entry.lastSeenMs < peerTtlMs)
+
   fun livePeers(nowMs: Long): List<PeerEntry> =
     peers.values
-      .filter { nowMs - it.lastSeenMs < peerTtlMs }
+      .filter { isAlive(it, nowMs) }
       .sortedBy { it.peerIdHex }
 
   fun findByShortId(shortIdHex: String): List<PeerEntry> =
@@ -92,7 +97,12 @@ class PeerTable(
 
   fun hasShortIdCollision(): Boolean = peers.values.any { it.shortIdCollision }
 
-  fun upsertDiscovered(record: DiscoveryRecord, ip: String, nowMs: Long): PeerUpsertResult {
+  fun upsertDiscovered(
+    record: DiscoveryRecord,
+    ip: String,
+    nowMs: Long,
+    nsdPresent: Boolean = false
+  ): PeerUpsertResult {
     if (record.teamTagHex != localTeamTagHex) {
       return PeerUpsertResult.IgnoredForeignTeam
     }
@@ -111,7 +121,8 @@ class PeerTable(
         ip = ip,
         udpPort = record.udpPort,
         tcpPort = record.tcpPort,
-        lastSeenMs = nowMs
+        lastSeenMs = nowMs,
+        nsdPresent = nsdPresent || existing.nsdPresent
       )
       peers[record.peerIdHex] = updated
       return PeerUpsertResult.Updated(entry = updated, addressChanged = addressChanged)
@@ -146,7 +157,9 @@ class PeerTable(
       tcpPort = record.tcpPort,
       lastSeenMs = nowMs,
       authenticated = false,
-      shortIdCollision = collides
+      shortIdCollision = collides,
+      nsdPresent = nsdPresent,
+      linkOpen = false
     )
     peers[record.peerIdHex] = entry
     if (collides) {
@@ -167,6 +180,44 @@ class PeerTable(
     return true
   }
 
+  fun markNsdLost(peerIdHex: String, nowMs: Long): Boolean {
+    val existing = peers[peerIdHex] ?: return false
+    if (!existing.nsdPresent) {
+      return false
+    }
+    peers[peerIdHex] = existing.copy(nsdPresent = false, lastSeenMs = nowMs)
+    return true
+  }
+
+  fun markLinkOpen(
+    peerIdHex: String,
+    open: Boolean,
+    nowMs: Long,
+    clearNsdOnClose: Boolean = false
+  ): Boolean {
+    val existing = peers[peerIdHex] ?: return false
+    val nextNsd = if (!open && clearNsdOnClose) false else existing.nsdPresent
+    val changed = existing.linkOpen != open || existing.nsdPresent != nextNsd
+    peers[peerIdHex] = existing.copy(
+      linkOpen = open,
+      nsdPresent = nextNsd,
+      lastSeenMs = nowMs
+    )
+    return changed
+  }
+
+  /**
+   * Drops all cached peer addresses after a local Wi-Fi network change so peers re-resolve cleanly.
+   */
+  fun onNetworkChanged(): List<PeerEntry> {
+    if (peers.isEmpty()) {
+      return emptyList()
+    }
+    val dropped = peers.values.toList()
+    peers.clear()
+    return dropped
+  }
+
   fun remove(peerIdHex: String): PeerEntry? {
     val removed = peers.remove(peerIdHex) ?: return null
     recomputeCollisionForShortId(removed.shortIdHex)
@@ -179,7 +230,7 @@ class PeerTable(
     val iter = peers.entries.iterator()
     while (iter.hasNext()) {
       val entry = iter.next().value
-      if (nowMs - entry.lastSeenMs >= peerTtlMs) {
+      if (!isAlive(entry, nowMs)) {
         expired.add(entry)
         affectedShortIds.add(entry.shortIdHex)
         iter.remove()
@@ -193,20 +244,26 @@ class PeerTable(
 
   /**
    * Checks whether an authenticated UDP datagram from `(srcIp, srcPort)` claiming `shortIdHex`
-   * matches a live discovered peer's address. Never mutates PeerTable; increments
-   * `addressMismatches` on mismatch.
+   * matches a live discovered peer's address. Never inserts or mutates IP/port; increments
+   * `addressMismatches` on mismatch, and refreshes `lastSeenMs` on an exact address match (ADR-024).
    */
   fun verifySourceAddress(shortIdHex: String, srcIp: String, srcPort: Int, nowMs: Long): Boolean {
-    val matched = peers.values.any {
+    val matching = peers.values.filter {
       it.shortIdHex == shortIdHex &&
-        (nowMs - it.lastSeenMs < peerTtlMs) &&
+        isAlive(it, nowMs) &&
         it.ip == srcIp &&
         it.udpPort == srcPort
     }
-    if (!matched) {
+    if (matching.isEmpty()) {
       addressMismatchCount += 1L
+      return false
     }
-    return matched
+    for (entry in matching) {
+      if (nowMs > entry.lastSeenMs) {
+        peers[entry.peerIdHex] = entry.copy(lastSeenMs = nowMs)
+      }
+    }
+    return true
   }
 
   fun clear() {

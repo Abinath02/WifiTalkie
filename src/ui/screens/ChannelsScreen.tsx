@@ -4,7 +4,6 @@ import { AppState, Pressable, ScrollView, StyleSheet, Text, View } from 'react-n
 import { createLogger } from '../../core/logger';
 import {
   installDevVectorRoomKeys,
-  installRandomDevRoomKey,
   runDevStartStopCycles,
   setupDevEngineIdentity,
 } from '../../services/devNetHelpers';
@@ -13,6 +12,7 @@ import {
   subscribeToEngineEvents,
   type EngineEventPayload,
 } from '../../services/engine';
+import { linkService, roleLabel } from '../../services/link';
 import { useEngineStore } from '../../state/useEngineStore';
 import { EmptyState } from '../components/EmptyState';
 import { theme } from '../theme';
@@ -31,13 +31,29 @@ function formatEventLine(event: EngineEventPayload): string {
     return `peers · count=${event.peers.length}`;
   }
   if (event.type === 'floor') {
-    return `floor · r=${event.roomId} ${event.status}${event.holderShortIdHex ? ` (${event.holderShortIdHex.slice(0, 8)})` : ''}`;
+    const tag = event.event && event.event !== 'state' ? ` [${event.event}]` : '';
+    return `floor · r=${event.roomId} ${event.status}${tag}${event.holderShortIdHex ? ` (${event.holderShortIdHex.slice(0, 8)})` : ''}`;
   }
   if (event.type === 'stats') {
     return `stats · rxOk=${event.stats.rxOk} tcp=${event.tcpStats.activeLinks} wake=${event.schedulerWakeups}`;
   }
   if (event.type === 'tcp_link') {
     return `tcp · ${event.action} ${event.linkId}${event.reason ? ` (${event.reason})` : ''}`;
+  }
+  if (event.type === 'linkOpened') {
+    return `linkOpened · ${event.linkId} ${event.role}`;
+  }
+  if (event.type === 'linkHandshakeFrame') {
+    return `linkHS · ${event.linkId} ${event.frameHex.length / 2}B`;
+  }
+  if (event.type === 'linkEstablished') {
+    return `linkEst · ${event.linkId}${event.peerIdHex ? ` (${event.peerIdHex.slice(0, 8)})` : ''}`;
+  }
+  if (event.type === 'linkMessage') {
+    return `linkMsg · ${event.linkId} ${event.messageHex.length / 2}B`;
+  }
+  if (event.type === 'linkClosed') {
+    return `linkClosed · ${event.linkId} (${event.reason})`;
   }
   return `error · ${event.code} · ${event.message}`;
 }
@@ -54,6 +70,9 @@ export function ChannelsScreen() {
   const sdkInt = useEngineStore((s) => s.sdkInt);
   const events = useEngineStore((s) => s.events);
   const netSnapshot = useEngineStore((s) => s.netSnapshot);
+  const linkState = useEngineStore((s) => s.linkState);
+  const floorLostCount = useEngineStore((s) => s.floorLostCount);
+  const firstPeerLatencyMs = useEngineStore((s) => s.firstPeerLatencyMs);
   const devIdentity = useEngineStore((s) => s.devIdentity);
   const devKeyInfo = useEngineStore((s) => s.devKeyInfo);
   const busy = useEngineStore((s) => s.busy);
@@ -67,15 +86,24 @@ export function ChannelsScreen() {
   const setLastError = useEngineStore((s) => s.setLastError);
   const setDevIdentity = useEngineStore((s) => s.setDevIdentity);
   const setDevKeyInfo = useEngineStore((s) => s.setDevKeyInfo);
+  const setLinkState = useEngineStore((s) => s.setLinkState);
   const handleEngineEvent = useEngineStore((s) => s.handleEngineEvent);
   const refreshStatus = useEngineStore((s) => s.refreshStatus);
   const refreshNetSnapshot = useEngineStore((s) => s.refreshNetSnapshot);
   const start = useEngineStore((s) => s.start);
   const stop = useEngineStore((s) => s.stop);
+  const syncRealIdentity = useEngineStore((s) => s.syncRealIdentity);
   const startDiscovery = useEngineStore((s) => s.startDiscovery);
   const stopDiscovery = useEngineStore((s) => s.stopDiscovery);
+  const connectPeer = useEngineStore((s) => s.connectPeer);
+  const disconnectLink = useEngineStore((s) => s.disconnectLink);
+  const sendHello = useEngineStore((s) => s.sendHello);
+  const sendTestBatch = useEngineStore((s) => s.sendTestBatch);
   const devPttDown = useEngineStore((s) => s.devPttDown);
   const devPttUp = useEngineStore((s) => s.devPttUp);
+  const devStartSyntheticVoice = useEngineStore((s) => s.devStartSyntheticVoice);
+  const devStopSyntheticVoice = useEngineStore((s) => s.devStopSyntheticVoice);
+  const devResetVoiceRxStats = useEngineStore((s) => s.devResetVoiceRxStats);
   const devSendFloorTest = useEngineStore((s) => s.devSendFloorTest);
   const requestRecordAudio = useEngineStore((s) => s.requestRecordAudio);
   const requestPostNotifications = useEngineStore((s) => s.requestPostNotifications);
@@ -83,9 +111,14 @@ export function ChannelsScreen() {
   const openBatterySettings = useEngineStore((s) => s.openBatterySettings);
 
   const [cycleReport, setCycleReport] = useState<string | null>(null);
+  const [batchReport, setBatchReport] = useState<string | null>(null);
+  const [priorityOverride, setPriorityOverride] = useState<number | null>(null);
 
   useEffect(() => {
     refreshStatus();
+    const unsubLink = linkService.subscribeState((next) => {
+      setLinkState(next);
+    });
     const subscription = subscribeToEngineEvents((event) => {
       handleEngineEvent(event);
     });
@@ -96,10 +129,11 @@ export function ChannelsScreen() {
     });
 
     return () => {
+      unsubLink();
       subscription.remove();
       appStateSub.remove();
     };
-  }, [handleEngineEvent, refreshStatus]);
+  }, [handleEngineEvent, refreshStatus, setLinkState]);
 
   const handleTestEngine = () => {
     const result = pingEngine();
@@ -152,18 +186,6 @@ export function ChannelsScreen() {
     });
   };
 
-  const handleSetRandomRoomKey = () => {
-    void installRandomDevRoomKey(DEV_DEFAULT_ROOM_ID, 0).then((res) => {
-      if (res.ok) {
-        setDevKeyInfo({ label: res.label, fingerprintHex: res.fingerprintHex });
-        setLastError(null);
-      } else {
-        setLastError(`setRoomKey: ${res.reason ?? 'FAILED'}`);
-      }
-      refreshNetSnapshot();
-    });
-  };
-
   const handleLoadVectorKeys = () => {
     void installDevVectorRoomKeys(20).then((res) => {
       if (res.ok) {
@@ -187,16 +209,73 @@ export function ChannelsScreen() {
     void stopDiscovery();
   };
 
+  const handleSyncRealIdentity = () => {
+    void syncRealIdentity();
+  };
+
   const handleDevPttDown = () => {
-    void devPttDown(DEV_DEFAULT_ROOM_ID);
+    void devPttDown(DEV_DEFAULT_ROOM_ID, priorityOverride ?? undefined);
   };
 
   const handleDevPttUp = () => {
     void devPttUp(DEV_DEFAULT_ROOM_ID);
   };
 
+  const handlePttSynthStart = () => {
+    void devPttDown(DEV_DEFAULT_ROOM_ID, priorityOverride ?? undefined).then((res) => {
+      if (res.ok) {
+        void devStartSyntheticVoice(DEV_DEFAULT_ROOM_ID);
+      }
+    });
+  };
+
+  const handlePttSynthStop = () => {
+    void devStopSyntheticVoice(DEV_DEFAULT_ROOM_ID).then(() => {
+      void devPttUp(DEV_DEFAULT_ROOM_ID);
+    });
+  };
+
+  const handleCyclePriority = () => {
+    setPriorityOverride((prev) => {
+      if (prev === null) return 0;
+      if (prev >= 3) return null;
+      return prev + 1;
+    });
+  };
+
+  const handleSendHelloFirstLink = () => {
+    const target = linkState.links.find((l) => l.state === 'ESTABLISHED');
+    if (!target) {
+      setBatchReport('No ESTABLISHED link');
+      return;
+    }
+    void sendHello(target.linkId).then((res) => {
+      setBatchReport(res.ok ? `Sent hello on ${target.linkId}` : `Hello failed: ${res.reason}`);
+    });
+  };
+
+  const handleSendBatchFirstLink = () => {
+    const target = linkState.links.find((l) => l.state === 'ESTABLISHED');
+    if (!target) {
+      setBatchReport('No ESTABLISHED link');
+      return;
+    }
+    setBatchReport('Sending 100 hellos + 4KB...');
+    void sendTestBatch(target.linkId, 100).then((res) => {
+      setBatchReport(
+        res.ok
+          ? `PASS: sent ${res.sent}/101 (100+4KB)`
+          : `FAIL at #${res.failedAt}: ${res.reason ?? 'ERROR'}`
+      );
+    });
+  };
+
+  const handleResetVoiceStats = () => {
+    void devResetVoiceRxStats();
+  };
+
   const handleDevFloorTest = () => {
-    void devSendFloorTest(DEV_DEFAULT_ROOM_ID, 0, 250);
+    void devSendFloorTest(DEV_DEFAULT_ROOM_ID, priorityOverride ?? 0, 250);
   };
 
   const handleRun10Cycles = () => {
@@ -383,17 +462,39 @@ export function ChannelsScreen() {
                 {`ip=${netSnapshot.boundAddress ?? 'none'} udp=${netSnapshot.udpPort} tcp=${netSnapshot.tcpPort} disc=${netSnapshot.discoveryActive ? 'ON' : 'OFF'} inst=${netSnapshot.instanceName ?? '-'}`}
               </Text>
               <Text style={styles.eventMono} testID="net-id-summary">
-                {devIdentity
-                  ? `id=${devIdentity.shortIdHex} team=${devIdentity.teamIdHex.slice(0, 8)}`
-                  : 'id=unset'}
+                {linkState.identitySynced
+                  ? `team=${linkState.teamFingerprint ?? '-'} role=${roleLabel(linkState.role)}(p${linkState.defaultPriority}) rkFp=${linkState.roomKeyFingerprintHex ?? '-'} peer=${linkState.localShortIdHex ?? '-'}`
+                  : devIdentity
+                    ? `devId=${devIdentity.shortIdHex} team=${devIdentity.teamIdHex.slice(0, 8)}`
+                    : 'id=unset (create/join team in Settings)'}
               </Text>
               <Text style={styles.eventMono} testID="net-key-summary">
-                {devKeyInfo
-                  ? `key=${devKeyInfo.label} fp=${devKeyInfo.fingerprintHex}`
-                  : 'key=none'}
+                {linkState.identitySynced
+                  ? `fullPeer=${linkState.localPeerIdHex ?? '-'} rooms=${linkState.syncedRoomCount}`
+                  : devKeyInfo
+                    ? `key=${devKeyInfo.label} fp=${devKeyInfo.fingerprintHex}`
+                    : 'key=none'}
+              </Text>
+              <Text style={styles.eventMono} testID="net-disc-timing">
+                {`discFirstPeerMs=${firstPeerLatencyMs ?? '-'} floorLost=${floorLostCount} prioOvr=${priorityOverride === null ? 'role' : priorityOverride}`}
+              </Text>
+              <Text style={styles.eventMono} testID="net-link-metrics">
+                {`links=${linkState.links.length} connEstMs=${linkState.lastConnectToEstablishedMs ?? '-'} hsCpuMs=${linkState.lastHandshakeCpuMs ?? '-'} txM=${linkState.totalTxMessages} rxM=${linkState.totalRxMessages} fail=${linkState.failedHandshakes}${linkState.lastFailureReason ? `(${linkState.lastFailureReason})` : ''}`}
               </Text>
 
               <View style={styles.buttonRow}>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={handleSyncRealIdentity}
+                  style={({ pressed }) => [
+                    styles.smallButton,
+                    styles.flexBtn,
+                    pressed && styles.testButtonPressed,
+                  ]}
+                  testID="dev-sync-id-btn"
+                >
+                  <Text style={styles.smallButtonText}>Sync Team ID</Text>
+                </Pressable>
                 <Pressable
                   accessibilityRole="button"
                   onPress={handleSetupDevIdentity}
@@ -408,18 +509,6 @@ export function ChannelsScreen() {
                 </Pressable>
                 <Pressable
                   accessibilityRole="button"
-                  onPress={handleSetRandomRoomKey}
-                  style={({ pressed }) => [
-                    styles.smallButton,
-                    styles.flexBtn,
-                    pressed && styles.testButtonPressed,
-                  ]}
-                  testID="dev-rand-key-btn"
-                >
-                  <Text style={styles.smallButtonText}>Rand Key</Text>
-                </Pressable>
-                <Pressable
-                  accessibilityRole="button"
                   onPress={handleLoadVectorKeys}
                   style={({ pressed }) => [
                     styles.smallButton,
@@ -428,7 +517,7 @@ export function ChannelsScreen() {
                   ]}
                   testID="dev-vec-keys-btn"
                 >
-                  <Text style={styles.smallButtonText}>Vec Keys (20)</Text>
+                  <Text style={styles.smallButtonText}>Vec Keys</Text>
                 </Pressable>
               </View>
 
@@ -471,11 +560,97 @@ export function ChannelsScreen() {
                 </Pressable>
               </View>
 
+              <View style={styles.buttonRow}>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={handleSendHelloFirstLink}
+                  style={({ pressed }) => [
+                    styles.smallButton,
+                    styles.flexBtn,
+                    pressed && styles.testButtonPressed,
+                  ]}
+                  testID="dev-hello-btn"
+                >
+                  <Text style={styles.smallButtonText}>Send Hello</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={handleSendBatchFirstLink}
+                  style={({ pressed }) => [
+                    styles.smallButton,
+                    styles.flexBtn,
+                    pressed && styles.testButtonPressed,
+                  ]}
+                  testID="dev-batch-btn"
+                >
+                  <Text style={styles.smallButtonText}>Send 100+4KB</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={handleCyclePriority}
+                  style={({ pressed }) => [
+                    styles.smallButton,
+                    styles.flexBtn,
+                    pressed && styles.testButtonPressed,
+                  ]}
+                  testID="dev-prio-cycle-btn"
+                >
+                  <Text style={styles.smallButtonText}>
+                    {`Prio: ${priorityOverride === null ? 'role' : priorityOverride}`}
+                  </Text>
+                </Pressable>
+              </View>
+
+              {batchReport !== null ? (
+                <Text style={styles.eventMono} testID="dev-batch-report">
+                  {batchReport}
+                </Text>
+              ) : null}
+
               {cycleReport !== null ? (
                 <Text style={styles.eventMono} testID="dev-cycles-report">
                   {cycleReport}
                 </Text>
               ) : null}
+
+              <View style={styles.buttonRow}>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={handlePttSynthStart}
+                  style={({ pressed }) => [
+                    styles.smallButton,
+                    styles.flexBtn,
+                    pressed && styles.testButtonPressed,
+                  ]}
+                  testID="dev-ptt-synth-start-btn"
+                >
+                  <Text style={styles.smallButtonText}>PTT+Voice ON</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={handlePttSynthStop}
+                  style={({ pressed }) => [
+                    styles.smallButton,
+                    styles.flexBtn,
+                    pressed && styles.testButtonPressed,
+                  ]}
+                  testID="dev-ptt-synth-stop-btn"
+                >
+                  <Text style={styles.smallButtonText}>PTT+Voice OFF</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={handleResetVoiceStats}
+                  style={({ pressed }) => [
+                    styles.smallButton,
+                    styles.flexBtn,
+                    pressed && styles.testButtonPressed,
+                  ]}
+                  testID="dev-reset-rx-btn"
+                >
+                  <Text style={styles.smallButtonText}>Reset Rx</Text>
+                </Pressable>
+              </View>
 
               <View style={styles.buttonRow}>
                 <Pressable
@@ -525,15 +700,70 @@ export function ChannelsScreen() {
                   : `Drops: ${dropEntries.map(([k, v]) => `${k}=${v}`).join(' ')}`}
               </Text>
               <Text style={styles.eventMono} testID="net-tcp-line">
-                {`TCP act=${netSnapshot.tcpStats.activeLinks} hs=${netSnapshot.tcpStats.handshakeLinks} acc=${netSnapshot.tcpStats.acceptedTotal} rejHs=${netSnapshot.tcpStats.rejectedHandshakeCap} rejCap=${netSnapshot.tcpStats.rejectedLinkCap} fatal=${netSnapshot.tcpStats.closedFatal} to=${netSnapshot.tcpStats.closedTimeout}`}
+                {`TCP act=${netSnapshot.tcpStats.activeLinks} hs=${netSnapshot.tcpStats.handshakeLinks} est=${netSnapshot.tcpStats.establishedLinks ?? 0} acc=${netSnapshot.tcpStats.acceptedTotal} out=${netSnapshot.tcpStats.outboundTotal ?? 0} dup=${netSnapshot.tcpStats.duplicateLinksClosed ?? 0} fatal=${netSnapshot.tcpStats.closedFatal} to=${netSnapshot.tcpStats.closedTimeout}`}
               </Text>
+
+              <Text
+                style={styles.resultLabel}
+              >{`VOICE RX STATS (${(netSnapshot.voiceRxStats ?? []).length})`}</Text>
+              {(netSnapshot.voiceRxStats ?? []).length === 0 ? (
+                <Text style={styles.eventTimestamp} testID="net-voice-rx-line">
+                  No voice frames received
+                </Text>
+              ) : (
+                (netSnapshot.voiceRxStats ?? []).map((v) => (
+                  <Text
+                    key={`vrx-${v.roomId}-${v.senderShortIdHex}`}
+                    style={styles.eventMono}
+                    testID="net-voice-rx-line"
+                  >
+                    {`r=${v.roomId} ${v.senderShortIdHex.slice(0, 8)} n=${v.framesReceived} gaps=${v.seqGaps} mean=${v.interArrivalMeanMs.toFixed(1)} p95=${v.interArrivalP95Ms.toFixed(1)} max=${v.interArrivalMaxMs.toFixed(1)}ms`}
+                  </Text>
+                ))
+              )}
+
+              <Text style={styles.resultLabel}>{`LINKS (${linkState.links.length})`}</Text>
+              {linkState.links.length === 0 ? (
+                <Text style={styles.eventTimestamp} testID="net-links-empty">
+                  No active links
+                </Text>
+              ) : (
+                linkState.links.map((l) => (
+                  <View key={l.linkId} style={styles.permRow}>
+                    <Text
+                      style={[styles.eventMono, styles.flexBtn]}
+                      testID={`link-row-${l.linkId}`}
+                    >
+                      {`${l.linkId} ${l.role} ${l.state} peer=${l.shortPeerIdHex ?? '-'} tx=${l.txMessages} rx=${l.rxMessages} lastB=${l.lastRxByteLen ?? '-'}`}
+                    </Text>
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => {
+                        void disconnectLink(l.linkId);
+                      }}
+                      style={({ pressed }) => [
+                        styles.smallButton,
+                        pressed && styles.testButtonPressed,
+                      ]}
+                    >
+                      <Text style={styles.smallButtonText}>Disc</Text>
+                    </Pressable>
+                  </View>
+                ))
+              )}
 
               <Text style={styles.resultLabel}>{`FLOORS (${netSnapshot.floors.length})`}</Text>
               {netSnapshot.floors.length === 0 ? (
-                <Text style={styles.eventTimestamp}>All rooms IDLE</Text>
+                <Text style={styles.eventTimestamp} testID="net-floor-row-empty">
+                  All rooms IDLE
+                </Text>
               ) : (
                 netSnapshot.floors.map((f) => (
-                  <Text key={`floor-${f.roomId}`} style={styles.eventMono}>
+                  <Text
+                    key={`floor-${f.roomId}`}
+                    style={styles.eventMono}
+                    testID={`floor-row-${f.roomId}`}
+                  >
                     {`r=${f.roomId} ${f.status} holder=${f.holderShortIdHex ?? '-'} prio=${f.priority ?? '-'}`}
                   </Text>
                 ))
@@ -541,12 +771,31 @@ export function ChannelsScreen() {
 
               <Text style={styles.resultLabel}>{`PEERS (${netSnapshot.peers.length})`}</Text>
               {netSnapshot.peers.length === 0 ? (
-                <Text style={styles.eventTimestamp}>No discovered peers</Text>
+                <Text style={styles.eventTimestamp} testID="net-peers-empty">
+                  No discovered peers
+                </Text>
               ) : (
                 netSnapshot.peers.map((p) => (
-                  <Text key={p.peerIdHex} style={styles.eventMono}>
-                    {`${p.peerIdHex.slice(0, 12)}.. ${p.ip}:${p.udpPort} seen=${p.lastSeenMs}ms${p.authenticated ? ' AUTH' : ''}${p.shortIdCollision ? ' COL' : ''}`}
-                  </Text>
+                  <View key={p.peerIdHex} style={styles.permRow}>
+                    <Text
+                      style={[styles.eventMono, styles.flexBtn]}
+                      testID={`peer-row-${p.shortIdHex}`}
+                    >
+                      {`${p.peerIdHex} ${p.ip}:${p.udpPort}${p.authenticated ? ' AUTH' : ''}${p.nsdPresent ? ' NSD' : ''}${p.linkOpen ? ' LINK' : ''}${p.shortIdCollision ? ' COL' : ''}`}
+                    </Text>
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => {
+                        void connectPeer(p.peerIdHex);
+                      }}
+                      style={({ pressed }) => [
+                        styles.smallButton,
+                        pressed && styles.testButtonPressed,
+                      ]}
+                    >
+                      <Text style={styles.smallButtonText}>Conn</Text>
+                    </Pressable>
+                  </View>
                 ))
               )}
             </View>

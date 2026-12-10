@@ -3,15 +3,19 @@ package com.abinath.wifitalkie.wtengine.engine.android
 import android.app.ForegroundServiceStartNotAllowedException
 import android.content.Context
 import android.content.Intent
+import android.net.Network
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
+import android.util.Log
 import androidx.core.content.ContextCompat
 import com.abinath.wifitalkie.wtengine.engine.android.net.EventThrottler
 import com.abinath.wifitalkie.wtengine.engine.android.net.NsdAdapter
-import com.abinath.wifitalkie.wtengine.engine.android.net.TcpLinkEvent
+import com.abinath.wifitalkie.wtengine.engine.android.net.TcpConnectResult
+import com.abinath.wifitalkie.wtengine.engine.android.net.TcpLinkActionResult
 import com.abinath.wifitalkie.wtengine.engine.android.net.TcpLinkManager
+import com.abinath.wifitalkie.wtengine.engine.android.net.TcpManagerEvent
 import com.abinath.wifitalkie.wtengine.engine.android.net.TcpStatsSnapshot
 import com.abinath.wifitalkie.wtengine.engine.android.net.TickScheduler
 import com.abinath.wifitalkie.wtengine.engine.android.net.UdpAdapter
@@ -21,6 +25,7 @@ import com.abinath.wifitalkie.wtengine.engine.core.EngineEvent
 import com.abinath.wifitalkie.wtengine.engine.core.EngineState
 import com.abinath.wifitalkie.wtengine.engine.core.EngineStateMachine
 import com.abinath.wifitalkie.wtengine.engine.core.floor.FloorState
+import com.abinath.wifitalkie.wtengine.engine.core.floor.FloorStatus
 import com.abinath.wifitalkie.wtengine.engine.core.net.DiscoveryCodec
 import com.abinath.wifitalkie.wtengine.engine.core.net.EngineClock
 import com.abinath.wifitalkie.wtengine.engine.core.net.EngineCore
@@ -29,6 +34,7 @@ import com.abinath.wifitalkie.wtengine.engine.core.net.EngineSink
 import com.abinath.wifitalkie.wtengine.engine.core.net.EngineSinkEvent
 import com.abinath.wifitalkie.wtengine.engine.core.net.EngineStatsSnapshot
 import com.abinath.wifitalkie.wtengine.engine.core.net.PeerEntry
+import com.abinath.wifitalkie.wtengine.engine.core.net.VoiceRxSenderStatsSnapshot
 import com.abinath.wifitalkie.wtengine.engine.core.protocol.FloorPriority
 import com.abinath.wifitalkie.wtengine.engine.core.protocol.ProtocolConstants
 import com.abinath.wifitalkie.wtengine.engine.core.protocol.ProtocolHelpers
@@ -41,6 +47,8 @@ object EngineRuntime {
   private const val ENGINE_THREAD_NAME = "wt-engine"
   private const val STATS_THROTTLE_MS = 500L // at most 2/sec
   private const val PEERS_THROTTLE_MS = 250L
+  private const val SYNTHETIC_VOICE_INTERVAL_MS = 20L
+  private const val SYNTHETIC_VOICE_PAYLOAD_BYTES = 60
 
   sealed class StartResult {
     data object Success : StartResult()
@@ -50,6 +58,11 @@ object EngineRuntime {
   sealed class NetActionResult {
     data object Ok : NetActionResult()
     data class Err(val reason: String) : NetActionResult()
+  }
+
+  sealed class ConnectLinkActionResult {
+    data class Ok(val linkId: String) : ConnectLinkActionResult()
+    data class Err(val reason: String) : ConnectLinkActionResult()
   }
 
   private data class LocalIdentityConfig(
@@ -87,9 +100,14 @@ object EngineRuntime {
   private var tcpLinkManager: TcpLinkManager? = null
   private var nsdAdapter: NsdAdapter? = null
   private var tickScheduler: TickScheduler? = null
+  private var activeWifiNetwork: Network? = null
+  private var unregisterWifiCallback: (() -> Unit)? = null
   private var boundAddress: String? = null
+  private var discoveryDesired: Boolean = false
   private var statsThrottler = EventThrottler(STATS_THROTTLE_MS)
   private var peersThrottler = EventThrottler(PEERS_THROTTLE_MS)
+  private val syntheticVoiceRunnables = LinkedHashMap<Long, Runnable>()
+  private var syntheticVoiceCounter: Long = 0L
 
   @Volatile
   private var latestNetSnapshot: Map<String, Any?> = emptyNetSnapshot()
@@ -260,6 +278,9 @@ object EngineRuntime {
       )
       val instanceName = DiscoveryCodec.generateInstanceName(engineRandom)
       val started = nsd.start(record, instanceName)
+      if (started) {
+        discoveryDesired = true
+      }
       refreshNetSnapshotOnEngineThread()
       if (started) {
         onComplete(NetActionResult.Ok)
@@ -272,14 +293,268 @@ object EngineRuntime {
   fun stopDiscovery(onComplete: () -> Unit) {
     val handler = synchronized(guard) { engineHandler }
     if (handler == null || !netActive.get()) {
+      discoveryDesired = false
       onComplete()
       return
     }
     handler.post {
       runCatching {
+        discoveryDesired = false
         nsdAdapter?.stop()
         refreshNetSnapshotOnEngineThread()
       }
+      onComplete()
+    }
+  }
+
+  fun connectLink(peerIdHex: String, onComplete: (ConnectLinkActionResult) -> Unit) {
+    val normalized = peerIdHex.lowercase()
+    if (!DiscoveryCodec.isLowercaseHex(normalized, DiscoveryCodec.PEER_ID_HEX_LEN)) {
+      return onComplete(ConnectLinkActionResult.Err("INVALID_PEER_ID"))
+    }
+    val handler = synchronized(guard) { engineHandler }
+    if (handler == null || !netActive.get()) {
+      return onComplete(ConnectLinkActionResult.Err("ENGINE_NOT_RUNNING"))
+    }
+    handler.post {
+      val core = engineCore
+      val tcp = tcpLinkManager
+      if (!netActive.get() || core == null || tcp == null) {
+        onComplete(ConnectLinkActionResult.Err("ENGINE_NOT_RUNNING"))
+        return@post
+      }
+      val peer = core.getPeer(normalized)
+      if (peer == null) {
+        onComplete(ConnectLinkActionResult.Err("PEER_NOT_FOUND"))
+        return@post
+      }
+      val wifiNet = activeWifiNetwork
+      val res = tcp.connectLink(
+        ip = peer.ip,
+        port = peer.tcpPort,
+        claimedPeerIdHex = peer.peerIdHex,
+        bindSocket = { sock -> WifiNetworkBinder.bindSocketBestEffort(wifiNet, sock) }
+      )
+      refreshNetSnapshotOnEngineThread()
+      when (res) {
+        is TcpConnectResult.Ok -> onComplete(ConnectLinkActionResult.Ok(res.linkId))
+        is TcpConnectResult.Err -> onComplete(ConnectLinkActionResult.Err(res.reason))
+      }
+    }
+  }
+
+  fun sendHandshakeFrame(
+    linkId: String,
+    frameHex: String,
+    onComplete: (NetActionResult) -> Unit
+  ) {
+    val frameBytes = decodeArbitraryHex(frameHex)
+      ?: return onComplete(NetActionResult.Err("INVALID_FRAME"))
+    val handler = synchronized(guard) { engineHandler }
+    if (handler == null || !netActive.get()) {
+      return onComplete(NetActionResult.Err("ENGINE_NOT_RUNNING"))
+    }
+    handler.post {
+      val tcp = tcpLinkManager
+      if (!netActive.get() || tcp == null) {
+        onComplete(NetActionResult.Err("ENGINE_NOT_RUNNING"))
+        return@post
+      }
+      when (val res = tcp.sendHandshakeFrame(linkId, frameBytes)) {
+        is TcpLinkActionResult.Ok -> onComplete(NetActionResult.Ok)
+        is TcpLinkActionResult.Err -> onComplete(NetActionResult.Err(res.reason))
+      }
+    }
+  }
+
+  fun setSessionKeys(
+    linkId: String,
+    role: String,
+    sendKeyHex: String,
+    recvKeyHex: String,
+    peerIdHex: String?,
+    onComplete: (NetActionResult) -> Unit
+  ) {
+    val sendKey = decodeFixedHex(sendKeyHex, 32)
+      ?: return onComplete(NetActionResult.Err("INVALID_KEYS"))
+    val recvKey = decodeFixedHex(recvKeyHex, 32)
+    if (recvKey == null) {
+      sendKey.fill(0)
+      return onComplete(NetActionResult.Err("INVALID_KEYS"))
+    }
+    val normalizedPeerId = peerIdHex?.lowercase()
+    if (normalizedPeerId != null && !DiscoveryCodec.isLowercaseHex(normalizedPeerId, DiscoveryCodec.PEER_ID_HEX_LEN)) {
+      sendKey.fill(0)
+      recvKey.fill(0)
+      return onComplete(NetActionResult.Err("INVALID_PEER_ID"))
+    }
+    val handler = synchronized(guard) { engineHandler }
+    if (handler == null || !netActive.get()) {
+      sendKey.fill(0)
+      recvKey.fill(0)
+      return onComplete(NetActionResult.Err("ENGINE_NOT_RUNNING"))
+    }
+    handler.post {
+      try {
+        val tcp = tcpLinkManager
+        if (!netActive.get() || tcp == null) {
+          onComplete(NetActionResult.Err("ENGINE_NOT_RUNNING"))
+        } else {
+          when (val res = tcp.setSessionKeys(linkId, role, sendKey, recvKey, normalizedPeerId)) {
+            is TcpLinkActionResult.Ok -> {
+              refreshNetSnapshotOnEngineThread()
+              onComplete(NetActionResult.Ok)
+            }
+            is TcpLinkActionResult.Err -> {
+              refreshNetSnapshotOnEngineThread()
+              onComplete(NetActionResult.Err(res.reason))
+            }
+          }
+        }
+      } finally {
+        sendKey.fill(0)
+        recvKey.fill(0)
+      }
+    }
+  }
+
+  fun sendMessage(
+    linkId: String,
+    messageHex: String,
+    onComplete: (NetActionResult) -> Unit
+  ) {
+    val msgBytes = decodeArbitraryHex(messageHex)
+      ?: return onComplete(NetActionResult.Err("INVALID_HEX"))
+    val handler = synchronized(guard) { engineHandler }
+    if (handler == null || !netActive.get()) {
+      return onComplete(NetActionResult.Err("ENGINE_NOT_RUNNING"))
+    }
+    handler.post {
+      val tcp = tcpLinkManager
+      if (!netActive.get() || tcp == null) {
+        onComplete(NetActionResult.Err("ENGINE_NOT_RUNNING"))
+        return@post
+      }
+      when (val res = tcp.sendMessage(linkId, msgBytes)) {
+        is TcpLinkActionResult.Ok -> {
+          refreshAndMaybeEmitStatsOnEngineThread(monoClock.nowMs(), force = false)
+          onComplete(NetActionResult.Ok)
+        }
+        is TcpLinkActionResult.Err -> onComplete(NetActionResult.Err(res.reason))
+      }
+    }
+  }
+
+  fun closeLink(linkId: String, reason: String?, onComplete: () -> Unit) {
+    val handler = synchronized(guard) { engineHandler }
+    if (handler == null || !netActive.get()) {
+      onComplete()
+      return
+    }
+    handler.post {
+      runCatching {
+        tcpLinkManager?.closeLink(linkId, reason ?: "CLOSED")
+        refreshNetSnapshotOnEngineThread()
+      }
+      onComplete()
+    }
+  }
+
+  fun setPeerAuthenticated(
+    peerIdHex: String,
+    authenticated: Boolean,
+    onComplete: (NetActionResult) -> Unit
+  ) {
+    val normalized = peerIdHex.lowercase()
+    if (!DiscoveryCodec.isLowercaseHex(normalized, DiscoveryCodec.PEER_ID_HEX_LEN)) {
+      return onComplete(NetActionResult.Err("INVALID_PEER_ID"))
+    }
+    val handler = synchronized(guard) { engineHandler }
+    if (handler == null || !netActive.get()) {
+      return onComplete(NetActionResult.Err("ENGINE_NOT_RUNNING"))
+    }
+    handler.post {
+      val core = engineCore
+      if (!netActive.get() || core == null) {
+        onComplete(NetActionResult.Err("ENGINE_NOT_RUNNING"))
+        return@post
+      }
+      val ok = core.markPeerAuthenticated(normalized, authenticated)
+      refreshNetSnapshotOnEngineThread()
+      if (ok) {
+        emitPeersNowOnEngineThread()
+        onComplete(NetActionResult.Ok)
+      } else {
+        onComplete(NetActionResult.Err("PEER_NOT_FOUND"))
+      }
+    }
+  }
+
+  fun devStartSyntheticVoice(roomId: Long, onComplete: (NetActionResult) -> Unit) {
+    val handler = synchronized(guard) { engineHandler }
+    if (handler == null || !netActive.get()) {
+      return onComplete(NetActionResult.Err("ENGINE_NOT_RUNNING"))
+    }
+    if (localIdentity == null) {
+      return onComplete(NetActionResult.Err("IDENTITY_NOT_SET"))
+    }
+    handler.post {
+      val core = engineCore
+      if (!netActive.get() || core == null) {
+        onComplete(NetActionResult.Err("ENGINE_NOT_RUNNING"))
+        return@post
+      }
+      stopSyntheticVoiceOnEngineThread(roomId, handler)
+      lateinit var ticker: Runnable
+      ticker = Runnable {
+        val activeCore = engineCore
+        if (!netActive.get() || activeCore == null) {
+          syntheticVoiceRunnables.remove(roomId)
+          return@Runnable
+        }
+        val st = activeCore.getRoomFloorState(roomId)
+        if (st == null || st.status != FloorStatus.TALKING) {
+          syntheticVoiceRunnables.remove(roomId)
+          return@Runnable
+        }
+        val now = monoClock.nowMs()
+        val seqNum = syntheticVoiceCounter++
+        val payload = ByteArray(SYNTHETIC_VOICE_PAYLOAD_BYTES) { idx ->
+          ((seqNum + idx) and 0xFFL).toByte()
+        }
+        activeCore.sendVoiceFrame(roomId, payload, now)
+        refreshAndMaybeEmitStatsOnEngineThread(now, force = false)
+        if (syntheticVoiceRunnables[roomId] === ticker) {
+          handler.postDelayed(ticker, SYNTHETIC_VOICE_INTERVAL_MS)
+        }
+      }
+      syntheticVoiceRunnables[roomId] = ticker
+      handler.post(ticker)
+      onComplete(NetActionResult.Ok)
+    }
+  }
+
+  fun devStopSyntheticVoice(roomId: Long, onComplete: () -> Unit) {
+    val handler = synchronized(guard) { engineHandler }
+    if (handler == null || !netActive.get()) {
+      onComplete()
+      return
+    }
+    handler.post {
+      stopSyntheticVoiceOnEngineThread(roomId, handler)
+      onComplete()
+    }
+  }
+
+  fun devResetVoiceRxStats(onComplete: () -> Unit) {
+    val handler = synchronized(guard) { engineHandler }
+    if (handler == null || !netActive.get()) {
+      onComplete()
+      return
+    }
+    handler.post {
+      engineCore?.clearVoiceRxStats()
+      refreshAndMaybeEmitStatsOnEngineThread(monoClock.nowMs(), force = true)
       onComplete()
     }
   }
@@ -318,6 +593,7 @@ object EngineRuntime {
         onComplete(NetActionResult.Err("ENGINE_NOT_RUNNING"))
         return@post
       }
+      stopSyntheticVoiceOnEngineThread(roomId, handler)
       val now = monoClock.nowMs()
       core.pttUp(roomId, now)
       tickScheduler?.reschedule()
@@ -619,7 +895,9 @@ object EngineRuntime {
     }
 
     val wifiBinding = WifiNetworkBinder.resolveWifiBinding(appContext)
+    activeWifiNetwork = wifiBinding.network
     boundAddress = wifiBinding.localIpv4
+    discoveryDesired = false
     statsThrottler.reset()
     peersThrottler.reset()
 
@@ -657,11 +935,10 @@ object EngineRuntime {
 
     val tcp = TcpLinkManager(
       clock = monoClock,
-      onLinkEvent = { ev ->
+      onEvent = { ev ->
         handler.post {
           if (!netActive.get()) return@post
-          emitTcpLinkEventOnEngineThread(ev)
-          refreshAndMaybeEmitStatsOnEngineThread(monoClock.nowMs(), force = false)
+          handleTcpManagerEventOnEngineThread(ev)
         }
       }
     )
@@ -669,10 +946,18 @@ object EngineRuntime {
     val nsd = NsdAdapter(
       context = appContext,
       engineHandler = handler,
-      onPeerResolved = { record, ip ->
+      onPeerResolved = { record, ip, instanceChanged ->
         if (!netActive.get()) return@NsdAdapter
         val now = monoClock.nowMs()
-        coreRef.onPeerDiscovered(record, ip, now)
+        coreRef.onPeerDiscovered(record, ip, now, nsdPresent = true)
+        if (instanceChanged) {
+          tcp.probePeerLink(record.peerIdHex)
+        }
+        refreshNetSnapshotOnEngineThread()
+      },
+      onPeerLost = { peerIdHex ->
+        if (!netActive.get()) return@NsdAdapter
+        coreRef.onPeerNsdLost(peerIdHex, monoClock.nowMs())
         refreshNetSnapshotOnEngineThread()
       },
       onError = { code, message ->
@@ -709,9 +994,72 @@ object EngineRuntime {
     tcpLinkManager = tcp
     nsdAdapter = nsd
     tickScheduler = scheduler
+    unregisterWifiCallback = WifiNetworkBinder.registerWifiCallback(
+      context = appContext,
+      onWifiLost = {
+        handler.post {
+          if (!netActive.get()) return@post
+          handleWifiNetworkLostOnEngineThread()
+        }
+      },
+      onWifiAvailable = {
+        handler.post {
+          if (!netActive.get()) return@post
+          handleWifiNetworkAvailableOnEngineThread(appContext)
+        }
+      }
+    )
     netActive.set(true)
     refreshNetSnapshotOnEngineThread()
     return true
+  }
+
+  private fun handleWifiNetworkLostOnEngineThread() {
+    activeWifiNetwork = null
+    boundAddress = null
+    tcpLinkManager?.closeAllLinks("NETWORK_CHANGED")
+    engineCore?.onNetworkChanged()
+    nsdAdapter?.stop()
+    refreshAndMaybeEmitStatsOnEngineThread(monoClock.nowMs(), force = true)
+  }
+
+  private fun handleWifiNetworkAvailableOnEngineThread(appContext: Context) {
+    val wifiBinding = WifiNetworkBinder.resolveWifiBinding(appContext)
+    activeWifiNetwork = wifiBinding.network
+    boundAddress = wifiBinding.localIpv4
+    tcpLinkManager?.closeAllLinks("NETWORK_CHANGED")
+    engineCore?.onNetworkChanged()
+
+    // Re-bind UDP socket to the fresh Wi-Fi network so packets route cleanly after reconnect
+    val udp = udpAdapter
+    if (udp != null) {
+      val port = udp.localPort().takeIf { it > 0 } ?: ProtocolConstants.UDP_VOICE_FLOOR_PORT
+      runCatching {
+        udp.stop()
+        udp.start(
+          port = port,
+          bindNetwork = { sock -> WifiNetworkBinder.bindDatagramSocketBestEffort(wifiBinding.network, sock) }
+        )
+      }
+    }
+
+    // Restart NSD discovery cleanly if it was active before the Wi-Fi drop
+    val nsd = nsdAdapter
+    val id = localIdentity
+    if (discoveryDesired && nsd != null && id != null) {
+      runCatching {
+        nsd.stop()
+        val record = DiscoveryCodec.build(
+          peerId = id.peerId,
+          teamId = id.teamId,
+          udpPort = udpAdapter?.localPort()?.takeIf { it > 0 } ?: ProtocolConstants.UDP_VOICE_FLOOR_PORT,
+          tcpPort = tcpLinkManager?.localPort()?.takeIf { it > 0 } ?: ProtocolConstants.TCP_CONTROL_PORT
+        )
+        val instanceName = DiscoveryCodec.generateInstanceName(engineRandom)
+        nsd.start(record, instanceName)
+      }
+    }
+    refreshAndMaybeEmitStatsOnEngineThread(monoClock.nowMs(), force = true)
   }
 
   private fun teardownNetworkOnEngineThread() {
@@ -719,19 +1067,30 @@ object EngineRuntime {
       latestNetSnapshot = emptyNetSnapshot()
       return
     }
+    val handler = synchronized(guard) { engineHandler }
+    if (handler != null) {
+      stopAllSyntheticVoiceOnEngineThread(handler)
+    } else {
+      syntheticVoiceRunnables.clear()
+    }
+    val unregWifi = unregisterWifiCallback
     val scheduler = tickScheduler
     val nsd = nsdAdapter
     val tcp = tcpLinkManager
     val udp = udpAdapter
     val core = engineCore
 
+    unregisterWifiCallback = null
     tickScheduler = null
     nsdAdapter = null
     tcpLinkManager = null
     udpAdapter = null
     engineCore = null
+    activeWifiNetwork = null
     boundAddress = null
+    discoveryDesired = false
 
+    runCatching { unregWifi?.invoke() }
     runCatching { scheduler?.cancel() }
     runCatching { nsd?.stop() }
     runCatching { tcp?.stop() }
@@ -741,8 +1100,21 @@ object EngineRuntime {
     latestNetSnapshot = emptyNetSnapshot()
   }
 
+  private fun stopSyntheticVoiceOnEngineThread(roomId: Long, handler: Handler) {
+    val existing = syntheticVoiceRunnables.remove(roomId) ?: return
+    handler.removeCallbacks(existing)
+  }
+
+  private fun stopAllSyntheticVoiceOnEngineThread(handler: Handler) {
+    for (r in syntheticVoiceRunnables.values) {
+      handler.removeCallbacks(r)
+    }
+    syntheticVoiceRunnables.clear()
+  }
+
   private fun handleCoreSinkEventOnEngineThread(event: EngineSinkEvent) {
     val now = monoClock.nowMs()
+    val handler = synchronized(guard) { engineHandler }
     when (event) {
       is EngineSinkEvent.PeerChanged -> {
         refreshNetSnapshotOnEngineThread()
@@ -756,13 +1128,22 @@ object EngineRuntime {
           )
         }
       }
-      is EngineSinkEvent.StartCapture -> emitFloorEventIfPresentOnEngineThread(event.roomId)
-      is EngineSinkEvent.StopCapture -> emitFloorEventIfPresentOnEngineThread(event.roomId)
-      is EngineSinkEvent.StartPlayback -> emitFloorEventIfPresentOnEngineThread(event.roomId)
-      is EngineSinkEvent.StopPlayback -> emitFloorEventIfPresentOnEngineThread(event.roomId)
-      is EngineSinkEvent.Busy -> emitFloorEventIfPresentOnEngineThread(event.roomId)
-      is EngineSinkEvent.FloorLost -> emitFloorEventIfPresentOnEngineThread(event.roomId)
-      is EngineSinkEvent.Idle -> emitFloorEventIfPresentOnEngineThread(event.roomId)
+      is EngineSinkEvent.StartCapture -> emitFloorEventIfPresentOnEngineThread(event.roomId, "state")
+      is EngineSinkEvent.StopCapture -> {
+        if (handler != null) stopSyntheticVoiceOnEngineThread(event.roomId, handler)
+        emitFloorEventIfPresentOnEngineThread(event.roomId, "state")
+      }
+      is EngineSinkEvent.StartPlayback -> emitFloorEventIfPresentOnEngineThread(event.roomId, "state")
+      is EngineSinkEvent.StopPlayback -> emitFloorEventIfPresentOnEngineThread(event.roomId, "state")
+      is EngineSinkEvent.Busy -> emitFloorEventIfPresentOnEngineThread(event.roomId, "busy")
+      is EngineSinkEvent.FloorLost -> {
+        if (handler != null) stopSyntheticVoiceOnEngineThread(event.roomId, handler)
+        emitFloorEventIfPresentOnEngineThread(event.roomId, "floor_lost")
+      }
+      is EngineSinkEvent.Idle -> {
+        if (handler != null) stopSyntheticVoiceOnEngineThread(event.roomId, handler)
+        emitFloorEventIfPresentOnEngineThread(event.roomId, "idle")
+      }
       is EngineSinkEvent.VoicePayload -> {
         // Audio never crosses the JS bridge (Step 5d consumes this natively).
       }
@@ -772,32 +1153,147 @@ object EngineRuntime {
     }
   }
 
-  private fun emitFloorEventIfPresentOnEngineThread(roomId: Long) {
-    val state = engineCore?.getRoomFloorState(roomId) ?: return
+  private fun emitPeersNowOnEngineThread() {
+    val core = engineCore ?: return
     emitNetEvent(
       mapOf(
-        "type" to "floor",
-        "roomId" to roomId,
-        "status" to state.status.name,
-        "holderShortIdHex" to state.holder?.let { ProtocolHelpers.bytesToHex(it.shortId) },
-        "priority" to state.holder?.priority,
+        "type" to "peers",
+        "peers" to core.getPeersSnapshot().map(::peerToMap),
         "tsMs" to System.currentTimeMillis()
       )
     )
   }
 
-  private fun emitTcpLinkEventOnEngineThread(event: TcpLinkEvent) {
+  private fun emitFloorEventIfPresentOnEngineThread(roomId: Long, eventKind: String = "state") {
+    val state = engineCore?.getRoomFloorState(roomId) ?: return
+    val holderHex = state.holder?.let { ProtocolHelpers.bytesToHex(it.shortId) }
+    val ts = System.currentTimeMillis()
+    runCatching {
+      Log.d(
+        "WtEngine",
+        "floor r=$roomId status=${state.status.name} holder=${holderHex ?: "-"} prio=${state.holder?.priority ?: -1} ev=$eventKind ts=$ts"
+      )
+    }
     emitNetEvent(
-      buildMap {
-        put("type", "tcp_link")
-        put("action", event.action)
-        put("linkId", event.linkId)
-        if (event.reason != null) {
-          put("reason", event.reason)
-        }
-        put("tsMs", System.currentTimeMillis())
-      }
+      mapOf(
+        "type" to "floor",
+        "roomId" to roomId,
+        "status" to state.status.name,
+        "holderShortIdHex" to holderHex,
+        "priority" to state.holder?.priority,
+        "event" to eventKind,
+        "tsMs" to ts
+      )
     )
+  }
+
+  private fun handleTcpManagerEventOnEngineThread(event: TcpManagerEvent) {
+    val now = monoClock.nowMs()
+    val wallTs = System.currentTimeMillis()
+    when (event) {
+      is TcpManagerEvent.LinkOpened -> {
+        emitNetEvent(
+          buildMap {
+            put("type", "linkOpened")
+            put("linkId", event.linkId)
+            put("role", event.role)
+            if (event.claimedPeerIdHex != null) {
+              put("claimedPeerIdHex", event.claimedPeerIdHex)
+            }
+            put("tsMs", wallTs)
+          }
+        )
+        if (event.role == "responder") {
+          emitNetEvent(
+            mapOf(
+              "type" to "tcp_link",
+              "action" to "accepted",
+              "linkId" to event.linkId,
+              "tsMs" to wallTs
+            )
+          )
+        }
+        refreshAndMaybeEmitStatsOnEngineThread(now, force = false)
+      }
+      is TcpManagerEvent.HandshakeFrame -> {
+        emitNetEvent(
+          mapOf(
+            "type" to "linkHandshakeFrame",
+            "linkId" to event.linkId,
+            "frameHex" to ProtocolHelpers.bytesToHex(event.frame),
+            "tsMs" to wallTs
+          )
+        )
+      }
+      is TcpManagerEvent.LinkEstablished -> {
+        if (event.peerIdHex != null) {
+          engineCore?.setPeerLinkOpen(event.peerIdHex, open = true, nowMs = now)
+        }
+        emitNetEvent(
+          buildMap {
+            put("type", "linkEstablished")
+            put("linkId", event.linkId)
+            if (event.peerIdHex != null) {
+              put("peerIdHex", event.peerIdHex)
+            }
+            put("tsMs", wallTs)
+          }
+        )
+        refreshAndMaybeEmitStatsOnEngineThread(now, force = true)
+      }
+      is TcpManagerEvent.MessageReceived -> {
+        emitNetEvent(
+          mapOf(
+            "type" to "linkMessage",
+            "linkId" to event.linkId,
+            "messageHex" to ProtocolHelpers.bytesToHex(event.message),
+            "tsMs" to wallTs
+          )
+        )
+        refreshAndMaybeEmitStatsOnEngineThread(now, force = false)
+      }
+      is TcpManagerEvent.LinkClosed -> {
+        if (event.peerIdHex != null) {
+          val clearNsd = event.wasEstablished && event.reason != "DUPLICATE_LINK"
+          engineCore?.setPeerLinkOpen(
+            event.peerIdHex,
+            open = false,
+            nowMs = now,
+            clearNsdOnClose = clearNsd
+          )
+        }
+        emitNetEvent(
+          mapOf(
+            "type" to "linkClosed",
+            "linkId" to event.linkId,
+            "reason" to event.reason,
+            "tsMs" to wallTs
+          )
+        )
+        emitNetEvent(
+          mapOf(
+            "type" to "tcp_link",
+            "action" to "closed",
+            "linkId" to event.linkId,
+            "reason" to event.reason,
+            "tsMs" to wallTs
+          )
+        )
+        refreshAndMaybeEmitStatsOnEngineThread(now, force = false)
+      }
+      is TcpManagerEvent.LinkRejected -> {
+        emitNetEvent(
+          mapOf(
+            "type" to "tcp_link",
+            "action" to "rejected",
+            "linkId" to "none",
+            "reason" to event.reason,
+            "tsMs" to wallTs
+          )
+        )
+        refreshAndMaybeEmitStatsOnEngineThread(now, force = false)
+      }
+    }
   }
 
   private fun refreshNetSnapshotOnEngineThread() {
@@ -820,6 +1316,7 @@ object EngineRuntime {
       "schedulerWakeups" to (sched?.wakeupCount() ?: 0L),
       "peers" to core.getPeersSnapshot().map(::peerToMap),
       "floors" to core.listRoomFloorStates().map(::floorStateToMap),
+      "voiceRxStats" to core.getVoiceRxStatsSnapshot().map(::voiceRxStatsToMap),
       "stats" to statsToMap(core.getStatsSnapshot()),
       "tcpStats" to tcpStatsToMap(tcp?.statsSnapshot() ?: emptyTcpStats())
     )
@@ -836,6 +1333,7 @@ object EngineRuntime {
           "type" to "stats",
           "stats" to statsToMap(core.getStatsSnapshot()),
           "tcpStats" to tcpStatsToMap(tcp?.statsSnapshot() ?: emptyTcpStats()),
+          "voiceRxStats" to core.getVoiceRxStatsSnapshot().map(::voiceRxStatsToMap),
           "schedulerWakeups" to (sched?.wakeupCount() ?: 0L),
           "tsMs" to System.currentTimeMillis()
         )
@@ -996,6 +1494,20 @@ object EngineRuntime {
     }
   }
 
+  private fun decodeArbitraryHex(hex: String): ByteArray? {
+    if (hex.isEmpty()) {
+      return ByteArray(0)
+    }
+    if ((hex.length and 1) != 0) {
+      return null
+    }
+    return try {
+      ProtocolHelpers.hexToBytes(hex)
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
   private fun peerToMap(p: PeerEntry): Map<String, Any?> = mapOf(
     "peerIdHex" to p.peerIdHex,
     "shortIdHex" to p.shortIdHex,
@@ -1003,6 +1515,8 @@ object EngineRuntime {
     "udpPort" to p.udpPort,
     "tcpPort" to p.tcpPort,
     "authenticated" to p.authenticated,
+    "nsdPresent" to p.nsdPresent,
+    "linkOpen" to p.linkOpen,
     "shortIdCollision" to p.shortIdCollision,
     "lastSeenMs" to p.lastSeenMs
   )
@@ -1012,6 +1526,16 @@ object EngineRuntime {
     "status" to f.status.name,
     "holderShortIdHex" to f.holder?.let { ProtocolHelpers.bytesToHex(it.shortId) },
     "priority" to f.holder?.priority
+  )
+
+  private fun voiceRxStatsToMap(v: VoiceRxSenderStatsSnapshot): Map<String, Any?> = mapOf(
+    "roomId" to v.roomId,
+    "senderShortIdHex" to v.senderShortIdHex,
+    "framesReceived" to v.framesReceived,
+    "seqGaps" to v.seqGaps,
+    "interArrivalMeanMs" to v.interArrivalMeanMs,
+    "interArrivalP95Ms" to v.interArrivalP95Ms,
+    "interArrivalMaxMs" to v.interArrivalMaxMs
   )
 
   private fun statsToMap(s: EngineStatsSnapshot): Map<String, Any?> = mapOf(
@@ -1032,23 +1556,33 @@ object EngineRuntime {
   private fun tcpStatsToMap(t: TcpStatsSnapshot): Map<String, Any?> = mapOf(
     "activeLinks" to t.activeLinks,
     "handshakeLinks" to t.handshakeLinks,
+    "establishedLinks" to t.establishedLinks,
     "acceptedTotal" to t.acceptedTotal,
+    "outboundTotal" to t.outboundTotal,
     "rejectedLinkCap" to t.rejectedLinkCap,
     "rejectedHandshakeCap" to t.rejectedHandshakeCap,
+    "duplicateLinksClosed" to t.duplicateLinksClosed,
     "closedFatal" to t.closedFatal,
     "closedTimeout" to t.closedTimeout,
-    "framesAssembled" to t.framesAssembled
+    "framesAssembled" to t.framesAssembled,
+    "messagesSent" to t.messagesSent,
+    "messagesReceived" to t.messagesReceived
   )
 
   private fun emptyTcpStats(): TcpStatsSnapshot = TcpStatsSnapshot(
     activeLinks = 0,
     handshakeLinks = 0,
+    establishedLinks = 0,
     acceptedTotal = 0L,
+    outboundTotal = 0L,
     rejectedLinkCap = 0L,
     rejectedHandshakeCap = 0L,
+    duplicateLinksClosed = 0L,
     closedFatal = 0L,
     closedTimeout = 0L,
-    framesAssembled = 0L
+    framesAssembled = 0L,
+    messagesSent = 0L,
+    messagesReceived = 0L
   )
 
   private fun emptyNetSnapshot(): Map<String, Any?> = mapOf(
@@ -1061,6 +1595,7 @@ object EngineRuntime {
     "schedulerWakeups" to 0L,
     "peers" to emptyList<Map<String, Any?>>(),
     "floors" to emptyList<Map<String, Any?>>(),
+    "voiceRxStats" to emptyList<Map<String, Any?>>(),
     "stats" to mapOf(
       "rxOk" to 0L,
       "rxDropped" to emptyMap<String, Long>(),

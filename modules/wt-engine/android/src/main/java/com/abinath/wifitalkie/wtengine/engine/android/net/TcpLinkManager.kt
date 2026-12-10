@@ -4,49 +4,151 @@ import com.abinath.wifitalkie.wtengine.engine.core.net.EngineClock
 import com.abinath.wifitalkie.wtengine.engine.core.net.FrameAssembleResult
 import com.abinath.wifitalkie.wtengine.engine.core.net.FrameAssembler
 import com.abinath.wifitalkie.wtengine.engine.core.net.LinkPhase
+import com.abinath.wifitalkie.wtengine.engine.core.net.SingleFrameStepResult
+import com.abinath.wifitalkie.wtengine.engine.core.session.OpenResult
+import com.abinath.wifitalkie.wtengine.engine.core.session.SealResult
+import com.abinath.wifitalkie.wtengine.engine.core.session.SecureChannel
+import com.abinath.wifitalkie.wtengine.engine.core.session.SessionConstants
+import com.abinath.wifitalkie.wtengine.engine.core.session.SessionFrameType
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
-data class TcpLinkEvent(
-  val action: String, // "accepted" | "closed" | "rejected"
-  val linkId: String,
-  val reason: String? = null
-)
+sealed class TcpManagerEvent {
+  data class LinkOpened(
+    val linkId: String,
+    val role: String,
+    val claimedPeerIdHex: String?
+  ) : TcpManagerEvent()
+
+  data class HandshakeFrame(
+    val linkId: String,
+    val frame: ByteArray
+  ) : TcpManagerEvent()
+
+  data class LinkEstablished(
+    val linkId: String,
+    val peerIdHex: String?
+  ) : TcpManagerEvent()
+
+  data class MessageReceived(
+    val linkId: String,
+    val message: ByteArray
+  ) : TcpManagerEvent()
+
+  data class LinkClosed(
+    val linkId: String,
+    val reason: String,
+    val peerIdHex: String?,
+    val wasEstablished: Boolean
+  ) : TcpManagerEvent()
+
+  data class LinkRejected(
+    val reason: String
+  ) : TcpManagerEvent()
+}
+
+sealed class TcpLinkActionResult {
+  data object Ok : TcpLinkActionResult()
+  data class Err(val reason: String) : TcpLinkActionResult()
+}
+
+sealed class TcpConnectResult {
+  data class Ok(val linkId: String) : TcpConnectResult()
+  data class Err(val reason: String) : TcpConnectResult()
+}
 
 /**
- * TCP control-plane server and inbound link manager (Step 5c-2a).
+ * TCP control-plane server and outbound/inbound link manager (Step 5c-2b).
  *
- * - ServerSocket bound with SO_REUSEADDR on the TCP control port.
- * - Enforces TcpLinkPolicy caps (16 total links, 4 concurrent HANDSHAKE links, deadline).
- * - Per-link reader thread feeds FrameAssembler(HANDSHAKE); Fatal closes socket immediately.
- * - Bounded per-link write queue (32 frames) so slow peers never block the engine thread.
- * - Deterministic, idempotent stop(): closes ServerSocket and all client sockets, joins threads.
+ * Lifecycle per link: CONNECTING -> HANDSHAKE -> ESTABLISHED -> CLOSED.
+ * - HANDSHAKE: FrameAssembler(HANDSHAKE) relays HS1/HS2/HS3 frames byte-exact to/from JS.
+ *   Responder pauses socket reads after HS3 until JS installs session keys (eliminating HS3+RECORD race).
+ * - ESTABLISHED: SecureChannel(sendKey, recvKey) + FrameAssembler(ESTABLISHED, type 19 only).
+ *   Inner 1-byte framing tag inside SecureChannel: 0x00 = native keepalive (24 B wire),
+ *   0x01 || payload = application message (0..4,096 B, preserving 0-byte app messages).
+ * - Enforces 16 total links, 4 concurrent HANDSHAKE/CONNECTING links, 5s connect timeout,
+ *   10s handshake deadline, 1 established link per authenticated peer (keeps existing, closes newer),
+ *   60s idle encrypted keepalive, and deterministic cleanup on every stop path.
  */
 class TcpLinkManager(
   private val clock: EngineClock,
-  private val onLinkEvent: (TcpLinkEvent) -> Unit,
+  private val onEvent: (TcpManagerEvent) -> Unit,
   val policy: TcpLinkPolicy = TcpLinkPolicy(),
-  private val socketReadPollMs: Int = DEFAULT_READ_POLL_MS
+  private val socketReadPollMs: Int = DEFAULT_READ_POLL_MS,
+  private val connectTimeoutMs: Int = DEFAULT_CONNECT_TIMEOUT_MS,
+  private val keepaliveIdleMs: Long = DEFAULT_KEEPALIVE_IDLE_MS
 ) {
   companion object {
     const val DEFAULT_READ_POLL_MS: Int = 500
-    const val READ_BUFFER_BYTES: Int = 4_096
-    const val WRITE_QUEUE_CAPACITY: Int = 32
+    const val DEFAULT_CONNECT_TIMEOUT_MS: Int = 5_000
+    const val DEFAULT_KEEPALIVE_IDLE_MS: Long = 60_000L
+    const val KEEPALIVE_MAX_MISSED: Int = 2
+    const val MAX_APP_MESSAGE_BYTES: Int = 4_096
+    const val READ_BUFFER_BYTES: Int = 8_192
+    const val WRITE_QUEUE_CAPACITY: Int = 64
     const val THREAD_JOIN_TIMEOUT_MS: Long = 1_500L
     const val ACCEPT_THREAD_NAME: String = "wt-tcp-accept"
+
+    const val REASON_RECORD_FATAL: String = "RECORD_FATAL"
+    const val REASON_CONNECT_FAILED: String = "CONNECT_FAILED"
+    const val REASON_KEEPALIVE_TIMEOUT: String = "KEEPALIVE_TIMEOUT"
+    const val REASON_WRITE_QUEUE_FULL: String = "WRITE_QUEUE_FULL"
+    const val REASON_INVALID_FRAME: String = "INVALID_FRAME"
+    const val REASON_INVALID_KEYS: String = "INVALID_KEYS"
+    const val REASON_INVALID_ROLE: String = "INVALID_ROLE"
+    const val REASON_MESSAGE_TOO_LARGE: String = "MESSAGE_TOO_LARGE"
+    const val REASON_CHANNEL_CLOSED: String = "CHANNEL_CLOSED"
+    const val REASON_ENGINE_NOT_RUNNING: String = "ENGINE_NOT_RUNNING"
+
+    private const val INNER_TAG_KEEPALIVE_PING: Byte = 0x00
+    private const val INNER_TAG_APP_MESSAGE: Byte = 0x01
+    private const val INNER_TAG_KEEPALIVE_PONG: Byte = 0x02
+    private val WRITE_STOP_SENTINEL = ByteArray(0)
   }
 
   private class ActiveLink(
     val linkId: String,
+    val role: String,
+    val claimedPeerIdHex: String?,
     val socket: Socket,
-    val writeQueue: ArrayBlockingQueue<ByteArray> = ArrayBlockingQueue(WRITE_QUEUE_CAPACITY),
+    val writeQueue: ArrayBlockingQueue<ByteArray> = ArrayBlockingQueue(WRITE_QUEUE_CAPACITY)
+  ) {
+    val phaseMonitor = Object()
+    val sendLock = Any()
+
+    @Volatile var established: Boolean = false
+    @Volatile var authenticatedPeerIdHex: String? = null
+    @Volatile var channel: SecureChannel? = null
+    @Volatile var closed: Boolean = false
+    @Volatile var lastRxMs: Long = 0L
+    @Volatile var lastTxMs: Long = 0L
     @Volatile var readerThread: Thread? = null
-  )
+    @Volatile var writerThread: Thread? = null
+    val closeEmitted = AtomicBoolean(false)
+
+    fun wakePhaseWaiter() {
+      synchronized(phaseMonitor) {
+        phaseMonitor.notifyAll()
+      }
+    }
+
+    fun closeResources() {
+      closed = true
+      val ch = channel
+      channel = null
+      runCatching { ch?.close() }
+      wakePhaseWaiter()
+      writeQueue.clear()
+      writeQueue.offer(WRITE_STOP_SENTINEL)
+      runCatching { socket.close() }
+    }
+  }
 
   private val guard = Any()
   private val running = AtomicBoolean(false)
@@ -96,20 +198,210 @@ class TcpLinkManager(
   }
 
   /**
-   * Non-blocking enqueue onto a link's bounded write queue (ready for 5c-2b handshake relay).
-   * Returns false if link missing or queue full (slow peer cannot block engine thread).
+   * Opens an outbound TCP link to `(ip, port)` for `claimedPeerIdHex`.
+   * Connection runs asynchronously on the link's own thread (bound via `bindSocket` when provided).
    */
-  fun enqueueWrite(linkId: String, frame: ByteArray): Boolean {
+  fun connectLink(
+    ip: String,
+    port: Int,
+    claimedPeerIdHex: String,
+    bindSocket: (Socket) -> Unit = {}
+  ): TcpConnectResult {
+    if (!running.get()) {
+      return TcpConnectResult.Err(REASON_ENGINE_NOT_RUNNING)
+    }
+    if (ip.isBlank() || port !in 1..65535) {
+      return TcpConnectResult.Err(REASON_CONNECT_FAILED)
+    }
+    val admit = policy.tryAdmitOutbound(clock.nowMs(), claimedPeerIdHex)
+    if (admit is TcpAdmitResult.Rejected) {
+      safeEmit(TcpManagerEvent.LinkRejected(admit.reason))
+      return TcpConnectResult.Err(admit.reason)
+    }
+    val linkId = (admit as TcpAdmitResult.Admitted).slot.linkId
+    val socket = Socket()
+    val link = ActiveLink(
+      linkId = linkId,
+      role = "initiator",
+      claimedPeerIdHex = claimedPeerIdHex,
+      socket = socket
+    )
+    activeLinks[linkId] = link
+
+    val reader = Thread(
+      { runOutboundConnectAndRead(link, ip, port, bindSocket) },
+      "wt-tcp-rx-$linkId"
+    ).apply {
+      isDaemon = true
+    }
+    link.readerThread = reader
+    reader.start()
+
+    return TcpConnectResult.Ok(linkId)
+  }
+
+  /**
+   * Sends a raw handshake frame (HS1/HS2/HS3, types 16..18) onto the link's bounded write queue.
+   */
+  fun sendHandshakeFrame(linkId: String, frame: ByteArray): TcpLinkActionResult {
+    val link = activeLinks[linkId] ?: return TcpLinkActionResult.Err(TcpLinkPolicy.REASON_LINK_NOT_FOUND)
+    if (link.closed || link.established) {
+      return TcpLinkActionResult.Err(TcpLinkPolicy.REASON_INVALID_PHASE)
+    }
+    if (frame.size < SessionConstants.SESSION_FRAME_HEADER_SIZE) {
+      return TcpLinkActionResult.Err(REASON_INVALID_FRAME)
+    }
+    val frameType = frame[0].toInt() and 0xFF
+    val frameVersion = frame[1].toInt() and 0xFF
+    if (
+      frameVersion != SessionConstants.SESSION_FRAME_VERSION ||
+      (frameType != SessionFrameType.HS1 && frameType != SessionFrameType.HS2 && frameType != SessionFrameType.HS3)
+    ) {
+      return TcpLinkActionResult.Err(REASON_INVALID_FRAME)
+    }
+    val slot = policy.getSlot(linkId)
+    if (slot == null || slot.state != TcpLinkState.HANDSHAKE) {
+      return TcpLinkActionResult.Err(TcpLinkPolicy.REASON_INVALID_PHASE)
+    }
+    val queued = link.writeQueue.offer(frame.copyOf())
+    if (!queued) {
+      return TcpLinkActionResult.Err(REASON_WRITE_QUEUE_FULL)
+    }
+    link.lastTxMs = clock.nowMs()
+    return TcpLinkActionResult.Ok
+  }
+
+  /**
+   * Installs 32-byte session keys ONCE while in HANDSHAKE and transitions the link to ESTABLISHED.
+   * Caller-supplied key arrays are copied into SecureChannel and never logged or emitted.
+   */
+  fun setSessionKeys(
+    linkId: String,
+    role: String,
+    sendKey: ByteArray,
+    recvKey: ByteArray,
+    peerIdHex: String? = null
+  ): TcpLinkActionResult {
+    if (role != "initiator" && role != "responder") {
+      return TcpLinkActionResult.Err(REASON_INVALID_ROLE)
+    }
+    if (sendKey.size != 32 || recvKey.size != 32) {
+      return TcpLinkActionResult.Err(REASON_INVALID_KEYS)
+    }
+    val link = activeLinks[linkId] ?: return TcpLinkActionResult.Err(TcpLinkPolicy.REASON_LINK_NOT_FOUND)
+    if (link.closed || link.established || link.channel != null) {
+      return TcpLinkActionResult.Err(TcpLinkPolicy.REASON_INVALID_PHASE)
+    }
+    if (link.role != role) {
+      return TcpLinkActionResult.Err(REASON_INVALID_ROLE)
+    }
+
+    val resolvedPeerId = peerIdHex ?: link.claimedPeerIdHex
+    when (val res = policy.markEstablishedForPeer(linkId, resolvedPeerId)) {
+      is TcpEstablishResult.Invalid -> {
+        return TcpLinkActionResult.Err(res.reason)
+      }
+      is TcpEstablishResult.Duplicate -> {
+        // Keep existing link (and probe it so any half-open socket fast-fails on RST); close newer.
+        probeLink(res.existingLinkId)
+        closeLinkInternal(link, TcpLinkPolicy.REASON_DUPLICATE_LINK, fatal = false, timeout = false)
+        return TcpLinkActionResult.Err(TcpLinkPolicy.REASON_DUPLICATE_LINK)
+      }
+      is TcpEstablishResult.Ok -> {
+        val ch = SecureChannel(sendKey = sendKey, recvKey = recvKey)
+        val now = clock.nowMs()
+        synchronized(link.phaseMonitor) {
+          if (link.closed) {
+            ch.close()
+            return TcpLinkActionResult.Err(REASON_CHANNEL_CLOSED)
+          }
+          link.channel = ch
+          link.authenticatedPeerIdHex = resolvedPeerId
+          link.lastRxMs = now
+          link.lastTxMs = now
+          link.established = true
+          link.phaseMonitor.notifyAll()
+        }
+        safeEmit(TcpManagerEvent.LinkEstablished(linkId = linkId, peerIdHex = resolvedPeerId))
+        return TcpLinkActionResult.Ok
+      }
+    }
+  }
+
+  /**
+   * Seals an application message (0..4,096 B) via SecureChannel and enqueues RECORD frame(s).
+   */
+  fun sendMessage(linkId: String, message: ByteArray): TcpLinkActionResult {
+    val link = activeLinks[linkId] ?: return TcpLinkActionResult.Err(TcpLinkPolicy.REASON_LINK_NOT_FOUND)
+    if (link.closed || !link.established) {
+      return TcpLinkActionResult.Err(TcpLinkPolicy.REASON_INVALID_PHASE)
+    }
+    if (message.size > MAX_APP_MESSAGE_BYTES) {
+      return TcpLinkActionResult.Err(REASON_MESSAGE_TOO_LARGE)
+    }
+    val ch = link.channel ?: return TcpLinkActionResult.Err(REASON_CHANNEL_CLOSED)
+
+    val framed = ByteArray(1 + message.size)
+    framed[0] = INNER_TAG_APP_MESSAGE
+    message.copyInto(framed, destinationOffset = 1)
+
+    return synchronized(link.sendLock) {
+      try {
+        if (link.closed || !link.established) {
+          return@synchronized TcpLinkActionResult.Err(TcpLinkPolicy.REASON_INVALID_PHASE)
+        }
+        val activeCh = link.channel ?: return@synchronized TcpLinkActionResult.Err(REASON_CHANNEL_CLOSED)
+        // Check queue capacity BEFORE sealing so a full queue never consumes a SecureChannel counter!
+        if (link.writeQueue.remainingCapacity() < 1) {
+          return@synchronized TcpLinkActionResult.Err(REASON_WRITE_QUEUE_FULL)
+        }
+        when (val sealed = activeCh.seal(framed)) {
+          is SealResult.Err -> {
+            if (sealed.reason.name == "COUNTER_LIMIT" || sealed.reason.name == "CHANNEL_CLOSED") {
+              closeLinkInternal(link, REASON_RECORD_FATAL, fatal = true, timeout = false)
+            }
+            TcpLinkActionResult.Err(sealed.reason.name)
+          }
+          is SealResult.Ok -> {
+            for (recFrame in sealed.frames) {
+              link.writeQueue.offer(recFrame)
+            }
+            link.lastTxMs = clock.nowMs()
+            policy.recordMessageSent()
+            TcpLinkActionResult.Ok
+          }
+        }
+      } finally {
+        framed.fill(0)
+      }
+    }
+  }
+
+  /**
+   * Enqueues one 24-byte encrypted keepalive probe on an established link for `peerIdHex` (best-effort).
+   */
+  fun probePeerLink(peerIdHex: String): Boolean {
+    val linkId = policy.findEstablishedLinkIdForPeer(peerIdHex) ?: return false
+    return probeLink(linkId)
+  }
+
+  fun probeLink(linkId: String): Boolean {
     val link = activeLinks[linkId] ?: return false
-    return link.writeQueue.offer(frame.copyOf())
+    if (link.closed || !link.established) {
+      return false
+    }
+    return sendKeepaliveInternal(link)
   }
 
   fun closeLink(linkId: String, reason: String = "CLOSED") {
-    val link = activeLinks.remove(linkId) ?: return
-    runCatching { link.socket.close() }
-    val removed = policy.removeLink(linkId)
-    if (removed) {
-      safeEmit(TcpLinkEvent(action = "closed", linkId = linkId, reason = reason))
+    val link = activeLinks[linkId] ?: return
+    closeLinkInternal(link, reason, fatal = false, timeout = false)
+  }
+
+  fun closeAllLinks(reason: String) {
+    val snapshot = activeLinks.values.toList()
+    for (link in snapshot) {
+      closeLinkInternal(link, reason, fatal = false, timeout = false)
     }
   }
 
@@ -131,7 +423,7 @@ class TcpLinkManager(
 
     runCatching { serverToClose?.close() }
     for (link in linksSnapshot) {
-      runCatching { link.socket.close() }
+      link.closeResources()
     }
 
     if (acceptToJoin != null && acceptToJoin !== Thread.currentThread()) {
@@ -143,6 +435,66 @@ class TcpLinkManager(
       if (reader != null && reader !== Thread.currentThread()) {
         reader.interrupt()
         runCatching { reader.join(THREAD_JOIN_TIMEOUT_MS) }
+      }
+      val writer = link.writerThread
+      if (writer != null && writer !== Thread.currentThread()) {
+        writer.interrupt()
+        runCatching { writer.join(THREAD_JOIN_TIMEOUT_MS) }
+      }
+    }
+  }
+
+  private fun sendKeepaliveInternal(link: ActiveLink, tag: Byte = INNER_TAG_KEEPALIVE_PING): Boolean {
+    return synchronized(link.sendLock) {
+      if (link.closed || !link.established) return@synchronized false
+      val ch = link.channel ?: return@synchronized false
+      if (link.writeQueue.remainingCapacity() < 1) return@synchronized false
+      val payload = byteArrayOf(tag)
+      val sealed = ch.seal(payload)
+      if (sealed is SealResult.Ok) {
+        for (f in sealed.frames) {
+          link.writeQueue.offer(f)
+        }
+        link.lastTxMs = clock.nowMs()
+        true
+      } else {
+        false
+      }
+    }
+  }
+
+  private fun startWriterThread(link: ActiveLink) {
+    val writer = Thread(
+      { runWriterLoop(link) },
+      "wt-tcp-tx-${link.linkId}"
+    ).apply {
+      isDaemon = true
+    }
+    link.writerThread = writer
+    writer.start()
+  }
+
+  private fun runWriterLoop(link: ActiveLink) {
+    try {
+      val out = link.socket.getOutputStream()
+      while (running.get() && !link.closed && !link.socket.isClosed) {
+        val frame = try {
+          link.writeQueue.poll(250, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {
+          break
+        }
+        if (frame == null) {
+          continue
+        }
+        if (frame === WRITE_STOP_SENTINEL) {
+          break
+        }
+        out.write(frame)
+        out.flush()
+      }
+    } catch (_: Throwable) {
+      if (running.get() && !link.closed) {
+        closeLinkInternal(link, "IO_ERROR", fatal = false, timeout = false)
       }
     }
   }
@@ -166,13 +518,29 @@ class TcpLinkManager(
       when (val admit = policy.tryAdmitInbound(clock.nowMs())) {
         is TcpAdmitResult.Rejected -> {
           runCatching { client.close() }
-          safeEmit(TcpLinkEvent(action = "rejected", linkId = "none", reason = admit.reason))
+          safeEmit(TcpManagerEvent.LinkRejected(admit.reason))
         }
         is TcpAdmitResult.Admitted -> {
+          runCatching {
+            client.tcpNoDelay = true
+            client.keepAlive = true
+          }
           val linkId = admit.slot.linkId
-          val active = ActiveLink(linkId = linkId, socket = client)
+          val active = ActiveLink(
+            linkId = linkId,
+            role = "responder",
+            claimedPeerIdHex = null,
+            socket = client
+          )
           activeLinks[linkId] = active
-          safeEmit(TcpLinkEvent(action = "accepted", linkId = linkId))
+          startWriterThread(active)
+          safeEmit(
+            TcpManagerEvent.LinkOpened(
+              linkId = linkId,
+              role = "responder",
+              claimedPeerIdHex = null
+            )
+          )
 
           val reader = Thread(
             { runReaderLoop(active) },
@@ -187,25 +555,90 @@ class TcpLinkManager(
     }
   }
 
+  private fun runOutboundConnectAndRead(
+    link: ActiveLink,
+    ip: String,
+    port: Int,
+    bindSocket: (Socket) -> Unit
+  ) {
+    try {
+      runCatching { bindSocket(link.socket) }
+      link.socket.connect(InetSocketAddress(ip, port), connectTimeoutMs)
+      if (!running.get() || link.closed) {
+        closeLinkInternal(link, if (running.get()) "CLOSED" else "STOPPED", fatal = false, timeout = false)
+        return
+      }
+      runCatching {
+        link.socket.tcpNoDelay = true
+        link.socket.keepAlive = true
+      }
+      if (!policy.markConnected(link.linkId, clock.nowMs())) {
+        closeLinkInternal(link, "CLOSED", fatal = false, timeout = false)
+        return
+      }
+      startWriterThread(link)
+      safeEmit(
+        TcpManagerEvent.LinkOpened(
+          linkId = link.linkId,
+          role = "initiator",
+          claimedPeerIdHex = link.claimedPeerIdHex
+        )
+      )
+      runReaderLoop(link)
+    } catch (_: Throwable) {
+      closeLinkInternal(link, REASON_CONNECT_FAILED, fatal = false, timeout = false)
+    }
+  }
+
   private fun runReaderLoop(link: ActiveLink) {
     val assembler = FrameAssembler(LinkPhase.HANDSHAKE)
     val buf = ByteArray(READ_BUFFER_BYTES)
     var closeReason = "EOF"
     var closedFatal = false
     var closedTimeout = false
+    var switchedToEstablished = false
 
     try {
       link.socket.soTimeout = socketReadPollMs
       val input = link.socket.getInputStream()
 
-      while (running.get() && !link.socket.isClosed) {
+      while (running.get() && !link.closed && !link.socket.isClosed) {
+        // Check if JS promoted this link to ESTABLISHED while idle between reads
+        if (!switchedToEstablished && link.established) {
+          assembler.transitionToEstablished()
+          link.socket.soTimeout = keepaliveIdleMs.coerceIn(50L, 60_000L).toInt()
+          switchedToEstablished = true
+        }
+
         val read = try {
           input.read(buf)
         } catch (_: SocketTimeoutException) {
-          if (policy.isHandshakeExpired(link.linkId, clock.nowMs())) {
-            closeReason = TcpLinkPolicy.REASON_HANDSHAKE_TIMEOUT
-            closedTimeout = true
+          if (link.closed) {
+            closeReason = "CLOSED"
             break
+          }
+          if (!switchedToEstablished && link.established) {
+            assembler.transitionToEstablished()
+            link.socket.soTimeout = keepaliveIdleMs.coerceIn(50L, 60_000L).toInt()
+            switchedToEstablished = true
+            continue
+          }
+          if (!switchedToEstablished) {
+            if (policy.isHandshakeExpired(link.linkId, clock.nowMs())) {
+              closeReason = TcpLinkPolicy.REASON_HANDSHAKE_TIMEOUT
+              closedTimeout = true
+              break
+            }
+          } else {
+            val now = clock.nowMs()
+            if (now - link.lastRxMs >= keepaliveIdleMs * KEEPALIVE_MAX_MISSED) {
+              closeReason = REASON_KEEPALIVE_TIMEOUT
+              closedTimeout = true
+              break
+            }
+            if (now - maxOf(link.lastTxMs, link.lastRxMs) >= keepaliveIdleMs) {
+              sendKeepaliveInternal(link)
+            }
           }
           continue
         }
@@ -218,37 +651,186 @@ class TcpLinkManager(
           continue
         }
 
-        when (val res = assembler.push(buf, 0, read)) {
-          is FrameAssembleResult.Fatal -> {
-            closeReason = res.reason.name
-            closedFatal = true
-            break
+        var cursor = 0
+        var shouldBreak = false
+        while (cursor < read && !link.closed) {
+          if (!switchedToEstablished && link.established) {
+            assembler.transitionToEstablished()
+            link.socket.soTimeout = keepaliveIdleMs.coerceIn(50L, 60_000L).toInt()
+            switchedToEstablished = true
           }
-          is FrameAssembleResult.Frames -> {
-            if (res.frames.isNotEmpty()) {
-              policy.recordFramesAssembled(res.frames.size)
+
+          if (!switchedToEstablished) {
+            when (val step = assembler.pushSingleFrame(buf, cursor, read - cursor)) {
+              is SingleFrameStepResult.Fatal -> {
+                closeReason = step.reason.name
+                closedFatal = true
+                shouldBreak = true
+                break
+              }
+              is SingleFrameStepResult.Ok -> {
+                cursor += step.consumed
+                val frame = step.frame
+                if (frame != null) {
+                  policy.recordFramesAssembled(1)
+                  safeEmit(TcpManagerEvent.HandshakeFrame(linkId = link.linkId, frame = frame))
+                  val frameType = frame[0].toInt() and 0xFF
+                  // Responder pauses after HS3 until JS installs session keys or deadline expires
+                  if (link.role == "responder" && frameType == SessionFrameType.HS3) {
+                    val outcome = awaitEstablishedOrDeadline(link)
+                    if (outcome == WaitOutcome.ESTABLISHED) {
+                      assembler.transitionToEstablished()
+                      link.socket.soTimeout = keepaliveIdleMs.coerceIn(50L, 60_000L).toInt()
+                      switchedToEstablished = true
+                    } else if (outcome == WaitOutcome.TIMEOUT) {
+                      closeReason = TcpLinkPolicy.REASON_HANDSHAKE_TIMEOUT
+                      closedTimeout = true
+                      shouldBreak = true
+                      break
+                    } else {
+                      closeReason = "CLOSED"
+                      shouldBreak = true
+                      break
+                    }
+                  } else if (policy.isHandshakeExpired(link.linkId, clock.nowMs())) {
+                    closeReason = TcpLinkPolicy.REASON_HANDSHAKE_TIMEOUT
+                    closedTimeout = true
+                    shouldBreak = true
+                    break
+                  }
+                } else if (step.consumed == 0) {
+                  break
+                }
+              }
             }
-            if (policy.isHandshakeExpired(link.linkId, clock.nowMs())) {
-              closeReason = TcpLinkPolicy.REASON_HANDSHAKE_TIMEOUT
-              closedTimeout = true
-              break
+          } else {
+            when (val res = assembler.push(buf, cursor, read - cursor)) {
+              is FrameAssembleResult.Fatal -> {
+                closeReason = REASON_RECORD_FATAL
+                closedFatal = true
+                shouldBreak = true
+                break
+              }
+              is FrameAssembleResult.Frames -> {
+                cursor = read
+                if (res.frames.isNotEmpty()) {
+                  policy.recordFramesAssembled(res.frames.size)
+                  val ch = link.channel
+                  if (ch == null) {
+                    closeReason = REASON_CHANNEL_CLOSED
+                    shouldBreak = true
+                    break
+                  }
+                  for (recFrame in res.frames) {
+                    when (val opened = ch.open(recFrame)) {
+                      is OpenResult.Pending -> Unit
+                      is OpenResult.Fatal -> {
+                        closeReason = REASON_RECORD_FATAL
+                        closedFatal = true
+                        shouldBreak = true
+                        break
+                      }
+                      is OpenResult.Opened -> {
+                        link.lastRxMs = clock.nowMs()
+                        val inner = opened.message
+                        if (inner.isEmpty()) {
+                          closeReason = REASON_RECORD_FATAL
+                          closedFatal = true
+                          shouldBreak = true
+                          break
+                        }
+                        when (inner[0]) {
+                          INNER_TAG_KEEPALIVE_PING -> {
+                            // Native idle keepalive PING -> reply PONG silently; zero JS wake-ups.
+                            sendKeepaliveInternal(link, INNER_TAG_KEEPALIVE_PONG)
+                          }
+                          INNER_TAG_KEEPALIVE_PONG -> {
+                            // Native idle keepalive PONG -> lastRxMs refreshed; zero JS wake-ups.
+                          }
+                          INNER_TAG_APP_MESSAGE -> {
+                            val appPayload = inner.copyOfRange(1, inner.size)
+                            policy.recordMessageReceived()
+                            safeEmit(TcpManagerEvent.MessageReceived(linkId = link.linkId, message = appPayload))
+                          }
+                          else -> {
+                            closeReason = REASON_RECORD_FATAL
+                            closedFatal = true
+                            shouldBreak = true
+                            break
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
             }
           }
         }
+        if (shouldBreak) {
+          break
+        }
       }
     } catch (_: Throwable) {
-      closeReason = if (running.get()) "IO_ERROR" else "STOPPED"
+      closeReason = if (running.get() && !link.closed) "IO_ERROR" else "CLOSED"
     } finally {
-      runCatching { link.socket.close() }
-      activeLinks.remove(link.linkId)
-      val removed = policy.removeLink(link.linkId, fatal = closedFatal, timeout = closedTimeout)
-      if (removed) {
-        safeEmit(TcpLinkEvent(action = "closed", linkId = link.linkId, reason = closeReason))
+      closeLinkInternal(link, closeReason, fatal = closedFatal, timeout = closedTimeout)
+      val writer = link.writerThread
+      if (writer != null && writer !== Thread.currentThread()) {
+        writer.interrupt()
       }
     }
   }
 
-  private fun safeEmit(event: TcpLinkEvent) {
-    runCatching { onLinkEvent(event) }
+  private enum class WaitOutcome {
+    ESTABLISHED,
+    TIMEOUT,
+    CLOSED
+  }
+
+  private fun awaitEstablishedOrDeadline(link: ActiveLink): WaitOutcome {
+    synchronized(link.phaseMonitor) {
+      while (running.get() && !link.closed && !link.established) {
+        if (policy.isHandshakeExpired(link.linkId, clock.nowMs())) {
+          return WaitOutcome.TIMEOUT
+        }
+        try {
+          link.phaseMonitor.wait(50L)
+        } catch (_: InterruptedException) {
+          return WaitOutcome.CLOSED
+        }
+      }
+      return when {
+        link.established && !link.closed -> WaitOutcome.ESTABLISHED
+        else -> WaitOutcome.CLOSED
+      }
+    }
+  }
+
+  private fun closeLinkInternal(
+    link: ActiveLink,
+    reason: String,
+    fatal: Boolean,
+    timeout: Boolean
+  ) {
+    val wasEstablished = link.established
+    val peerId = link.authenticatedPeerIdHex ?: link.claimedPeerIdHex
+    link.closeResources()
+    activeLinks.remove(link.linkId)
+    policy.removeLink(link.linkId, fatal = fatal, timeout = timeout)
+    if (link.closeEmitted.compareAndSet(false, true)) {
+      safeEmit(
+        TcpManagerEvent.LinkClosed(
+          linkId = link.linkId,
+          reason = reason,
+          peerIdHex = peerId,
+          wasEstablished = wasEstablished
+        )
+      )
+    }
+  }
+
+  private fun safeEmit(event: TcpManagerEvent) {
+    runCatching { onEvent(event) }
   }
 }

@@ -14,6 +14,11 @@ sealed class FrameAssembleResult {
   data class Fatal(val reason: SessionFrameErrorReason) : FrameAssembleResult()
 }
 
+sealed class SingleFrameStepResult {
+  data class Ok(val consumed: Int, val frame: ByteArray?) : SingleFrameStepResult()
+  data class Fatal(val reason: SessionFrameErrorReason) : SingleFrameStepResult()
+}
+
 /**
  * Pure, phase-aware TCP frame assembler for WifiTalkie session wire frames:
  *   header = type u8 | version u8 (1) | length u32 BE (6 bytes)
@@ -132,6 +137,72 @@ class FrameAssembler(initialPhase: LinkPhase = LinkPhase.HANDSHAKE) {
     }
 
     return FrameAssembleResult.Frames(completed)
+  }
+
+  /**
+   * Consumes bytes from [offset, offset + length) stopping immediately once a single complete
+   * frame is assembled. Allows a caller (e.g., TCP responder after HS3) to transition phases
+   * before parsing trailing bytes that arrived in the same read() segment.
+   */
+  fun pushSingleFrame(
+    bytes: ByteArray,
+    offset: Int = 0,
+    length: Int = bytes.size - offset
+  ): SingleFrameStepResult {
+    fatalReason?.let { return SingleFrameStepResult.Fatal(it) }
+    if (length <= 0 || offset < 0 || offset >= bytes.size) {
+      return SingleFrameStepResult.Ok(consumed = 0, frame = null)
+    }
+    val end = minOf(bytes.size, offset + length)
+    var cursor = offset
+
+    while (cursor < end) {
+      val activeFrame = frameBuf
+      if (activeFrame == null) {
+        val headerNeed = SessionConstants.SESSION_FRAME_HEADER_SIZE - headerPos
+        val take = minOf(headerNeed, end - cursor)
+        bytes.copyInto(headerBuf, destinationOffset = headerPos, startIndex = cursor, endIndex = cursor + take)
+        headerPos += take
+        cursor += take
+
+        if (headerPos < SessionConstants.SESSION_FRAME_HEADER_SIZE) {
+          break
+        }
+
+        val err = validateHeader(headerBuf, currentPhase)
+        if (err != null) {
+          enterFatal(err)
+          return SingleFrameStepResult.Fatal(err)
+        }
+
+        val bodyLen = readU32Be(headerBuf, 2).toInt()
+        val totalLen = SessionConstants.SESSION_FRAME_HEADER_SIZE + bodyLen
+        val buf = ByteArray(totalLen)
+        headerBuf.copyInto(buf, destinationOffset = 0)
+        if (bodyLen > peakBodyAllocationBytes) {
+          peakBodyAllocationBytes = bodyLen
+        }
+        frameBuf = buf
+        framePos = SessionConstants.SESSION_FRAME_HEADER_SIZE
+        expectedFrameSize = totalLen
+        headerPos = 0
+      } else {
+        val remaining = expectedFrameSize - framePos
+        val take = minOf(remaining, end - cursor)
+        bytes.copyInto(activeFrame, destinationOffset = framePos, startIndex = cursor, endIndex = cursor + take)
+        framePos += take
+        cursor += take
+
+        if (framePos == expectedFrameSize) {
+          frameBuf = null
+          framePos = 0
+          expectedFrameSize = 0
+          return SingleFrameStepResult.Ok(consumed = cursor - offset, frame = activeFrame)
+        }
+      }
+    }
+
+    return SingleFrameStepResult.Ok(consumed = cursor - offset, frame = null)
   }
 
   private fun enterFatal(reason: SessionFrameErrorReason): FrameAssembleResult.Fatal {

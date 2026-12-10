@@ -40,6 +40,7 @@ import {
   MemberRole,
   type Clock,
   type DeviceIdentity,
+  type HandshakeCredentials,
   type IdentityError,
   type IdentityErrorCode,
   type IdentityResult,
@@ -994,6 +995,61 @@ export class IdentityService {
     return {
       ok: true,
       value: pinnedRes.value !== null ? pinnedRes.value.rootPub.slice() : null,
+    };
+  }
+
+  /**
+   * Services-layer-only accessor for SIGMA handshake credentials (includes a copy of
+   * device signingPrivateKey alongside verified cert and pinned rootPub).
+   * Caller must zeroize `signingPrivateKey` on teardown and NEVER log or store in UI/Zustand.
+   */
+  public async getHandshakeCredentials(): Promise<IdentityResult<HandshakeCredentials | null>> {
+    const deviceRes = await this.readDeviceIdentityIfPresent();
+    if (!deviceRes.ok) {
+      return deviceRes;
+    }
+    const pinnedRes = await this.readPinnedInvite();
+    if (!pinnedRes.ok) {
+      return pinnedRes;
+    }
+    const certBytesRes = await this.readOwnCertBytes();
+    if (!certBytesRes.ok) {
+      return certBytesRes;
+    }
+
+    const device = deviceRes.value;
+    const pinned = pinnedRes.value;
+    const certBytes = certBytesRes.value;
+    if (device === null || pinned === null || certBytes === null) {
+      return { ok: true, value: null };
+    }
+
+    const verified = verifyCert(certBytes, pinned.rootPub, clampU32(this.clock.nowSec()));
+    if (!verified.ok) {
+      return err(
+        'STORAGE_CORRUPTED',
+        'Stored member certificate failed verification',
+        verified.reason
+      );
+    }
+    if (
+      !constantTimeEqual(verified.cert.signingPub, device.signingPublicKey) ||
+      !constantTimeEqual(verified.cert.agreementPub, device.agreementPublicKey)
+    ) {
+      return err('STORAGE_CORRUPTED', 'Stored member certificate does not match device keys');
+    }
+
+    return {
+      ok: true,
+      value: {
+        signingPrivateKey: device.signingPrivateKey.slice(),
+        ownCertBytes: certBytes.slice(),
+        rootPub: pinned.rootPub.slice(),
+        peerId: device.peerId.slice(),
+        shortId: device.senderShortId.slice(),
+        teamId: pinned.teamId.slice(),
+        role: verified.cert.role,
+      },
     };
   }
 
