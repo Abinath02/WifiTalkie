@@ -182,3 +182,63 @@ Verified directly against installed Android SDK sources (`C:\Android\Sdk\sources
 - **Existing manifest permissions (API 24–36)**: `INTERNET`, `ACCESS_NETWORK_STATE` (required by `NsdManager.discoverServices`), `CHANGE_WIFI_MULTICAST_STATE` (for `WifiManager.MulticastLock`, which `NsdManager.java` notes the system manages automatically in foreground from T-ext-7 onward, though still needed in background / older APIs).
 - **`NEARBY_WIFI_DEVICES` (API 33+)**: Runtime permission for Wi-Fi Direct / Aware / RTT; verify in 5c-2 whether NSD on API 33–36 requires it on target hardware (NSD multicast discovery itself documents `ACCESS_NETWORK_STATE`).
 - **Android 17 / API 37 `ACCESS_LOCAL_NETWORK`**: `android-37.0/android/net/nsd/NsdManager.java` (lines 126–152) documents that apps **targeting API 37+** face restricted local-network access and generally require `android.Manifest.permission.ACCESS_LOCAL_NETWORK` to communicate freely with local LAN peers (or `DiscoveryRequest.FLAG_SHOW_PICKER` for single-device user selection). Not yet enforced on our current API 36 device/target, but step 5c-2 must verify live NSD + UDP/TCP behavior on API 36 and plan for `ACCESS_LOCAL_NETWORK` before raising `targetSdkVersion` to 37.
+
+---
+
+## 12. Android Adapters (Step 5c-2a — Verified Against Installed Sources)
+
+### 12.1 `expo-modules-core` Binary Type Mapping & Bridge Encoding Decision
+
+Verified in installed `node_modules/expo-modules-core/android`:
+
+- **Function/AsyncFunction arguments**: `ByteArrayTypeConverter.kt:8–14` + `TypeConverterProvider.kt:240` map Kotlin `ByteArray` to `CppType.UINT8_TYPED_ARRAY` (`Uint8Array` in JS).
+- **Return values & `sendEvent` payloads**: `ReturnType.kt:35`, `JSTypeConverter.kt:93–100`, `JSTypeConverterProvider.kt:45,73`, and `FollyDynamicExtensionConverter.kt:9–39` serialize `ByteArray` into an internal `"__expo_dynamic_extension__#<id>"` string indirection for JSI unpacking rather than a plain map value.
+- **Decision (ADR-023)**: All binary bridge fields (32-byte room keys, 32-byte `peerId`/`teamId`, 8-byte `shortId`, and future ~300-byte handshake frames) cross the JS <-> Kotlin bridge as **lowercase hex strings** (`String`). Control payloads are tiny, hex strings require zero `FollyDynamicExtensionConverter` indirection, work uniformly across `Function`/`AsyncFunction`/`sendEvent`, and stay trivially mockable in Jest.
+
+### 12.2 `sendEvent` Thread Safety From the Engine `HandlerThread`
+
+- **Verdict: SAFE** to invoke `sendEvent("onEngineEvent", payload)` directly from the `wt-engine` `HandlerThread` (non-JS, non-main thread).
+- **Source proof**:
+  1. `node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/modules/Module.kt:50–51`: `sendEvent(name, body: Map<String, Any?>)` calls `moduleEventEmitter?.emit(name, body)`.
+  2. `node_modules/expo-modules-core/android/src/main/java/expo/modules/kotlin/events/KModuleEventEmitterWrapper.kt:42–51`: converts the map via `toJSValueExperimental()` and calls `JNIUtils.emitEvent(jsObject, runtimeContext.jsiContext, eventName, eventBody)`.
+  3. `node_modules/expo-modules-core/android/src/main/cpp/JNIUtils.cpp:183–205` and `218–234`: `jsiContext->runtimeHolder->jsInvoker->invokeAsync([...] { ... EventEmitter::emitEvent(rt, ...); });` dispatches asynchronously onto React Native's JS thread (`jsInvoker->invokeAsync`), never touching `jsi::Runtime` on the calling thread.
+- `WtEngineModule` additionally wraps `sendEvent` in `runCatching` to stay safe during React context teardown/reload.
+
+### 12.3 `NsdManager` API Matrix (Installed Android 36 & 37 SDK Sources)
+
+| Topic                    | Verified SDK Fact (Source Citation)                                                                                                                                                                                                                                                                                                                       | `NsdAdapter` Strategy                                                                                                                                                                                                                                       |
+| :----------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Deprecated resolve API   | `resolveService(info, listener)` (`android-36/.../NsdManager.java:1619–1622`) and `resolveService(info, executor, listener)` (`1638–1648`) are `@Deprecated` (one-shot, may miss addresses or go stale).                                                                                                                                                  | Use legacy `resolveService` **only** on API 24–33 through a strict **single-in-flight queue** with bounded retry + backoff on `FAILURE_ALREADY_ACTIVE` (`3`, line 870).                                                                                     |
+| API 34+ replacement      | `registerServiceInfoCallback(info, executor, callback)` (`NsdManager.java:1693`) + `unregisterServiceInfoCallback(callback)` (`1720`). Live `onServiceUpdated`, `onServiceLost`, `onServiceInfoCallbackRegistrationFailed`, `onServiceInfoCallbackUnregistered`.                                                                                          | On API 34+, register a tracked `ServiceInfoCallback` per discovered service instance (capped to prevent unbounded registrations) and unregister every callback on `onServiceLost` and `stop()`.                                                             |
+| Host & TXT attributes    | `NsdServiceInfo.getHost()` is `@Deprecated` (`NsdServiceInfo.java:142–145`); API 34+ uses `getHostAddresses()` (`180`). `setAttribute(String, byte[])` is `@UnsupportedAppUsage` hidden (`357–358`); public API is `setAttribute(String, String)` (`408`) and `getAttributes(): Map<String, byte[]>` (`428`).                                             | Use `setAttribute(k, v.toString(US_ASCII))` when advertising `DiscoveryCodec.encode(...)` and pass `getAttributes()` directly into `DiscoveryCodec.decode(...)`. Prefer IPv4 from `getHostAddresses()` on API 34+, falling back to `getHost()` on API < 34. |
+| Multicast lock           | `android-37.0/.../NsdManager.java:118–123`: required on API < 33 (or T ext < 7) even in foreground; system manages foreground multicast from T ext 7 onward, but background FGS operation still benefits from `MulticastLock`.                                                                                                                            | Already held by `LockManager` (`CHANGE_WIFI_MULTICAST_STATE`) while engine is `RUNNING` and released deterministically on every stop path.                                                                                                                  |
+| Permissions by API level | **API 24–32**: `INTERNET`, `ACCESS_NETWORK_STATE`, `CHANGE_WIFI_MULTICAST_STATE` (install-time). **API 33–36**: plus runtime `NEARBY_WIFI_DEVICES` (`neverForLocation`, no location required). **API 37+**: plus runtime `ACCESS_LOCAL_NETWORK` (`android-37.0/.../NsdManager.java:126–152, 1309–1317`; missing returns `FAILURE_PERMISSION_DENIED = 7`). | Check `NEARBY_WIFI_DEVICES` on API 33+ and `ACCESS_LOCAL_NETWORK` on API 37+ before starting NSD discovery; return typed permission error without crashing when denied.                                                                                     |
+
+### 12.4 Wi-Fi Socket Binding & Hotspot Fallback
+
+- `ConnectivityManager.allNetworks` is inspected for an active `Network` having `NetworkCapabilities.TRANSPORT_WIFI` (non-VPN).
+- When a Wi-Fi client `Network` is active:
+  - `UdpAdapter` binds its `DatagramSocket` (created with `SO_REUSEADDR`) via `wifiNetwork.bindSocket(socket)` (`android-36/.../Network.java:381`) so outbound UDP packets route over Wi-Fi even if cellular data is active.
+  - `ServerSocket` binds to wildcard `0.0.0.0:tcpPort` with `SO_REUSEADDR` (accepting connections on the local Wi-Fi IPv4 address), while outbound client sockets (5c-2b) will use `wifiNetwork.bindSocket(socket)` (`Network.java:400`).
+  - Local Wi-Fi IPv4 address is read from `ConnectivityManager.getLinkProperties(wifiNetwork)` for `getNetSnapshot().boundAddress`.
+- **Hotspot mode (phone is itself the Wi-Fi AP)**: No `TRANSPORT_WIFI` client `Network` exists in `ConnectivityManager`. Both `DatagramSocket` and `ServerSocket` remain bound to wildcard `0.0.0.0` (`SO_REUSEADDR`) without failing startup, and `boundAddress` falls back to scanning `NetworkInterface.getNetworkInterfaces()` for an up, non-loopback IPv4 interface (`wlan*`/`ap*`/`swlan*`).
+
+### 12.5 Module Manifest & JS Runtime Permissions
+
+**Module manifest (`modules/wt-engine/android/src/main/AndroidManifest.xml`)**:
+
+- Install-time: `WAKE_LOCK`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MICROPHONE`, `INTERNET`, `ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE`, `CHANGE_WIFI_MULTICAST_STATE`.
+- Runtime: `RECORD_AUDIO`, `POST_NOTIFICATIONS` (API 33+), `NEARBY_WIFI_DEVICES` (`android:usesPermissionFlags="neverForLocation"`, API 33+), `ACCESS_LOCAL_NETWORK` (API 37+).
+
+**JS runtime permission requests (`src/services/permissions.ts`)**:
+
+- API 24–32: `RECORD_AUDIO` (engine start).
+- API 33–36: `RECORD_AUDIO`, `POST_NOTIFICATIONS`, `NEARBY_WIFI_DEVICES`.
+- API 37+: additionally `ACCESS_LOCAL_NETWORK`.
+
+### 12.6 PC Test Peer Scripts (`scripts/dev/`)
+
+Pure Node.js (built-in `dgram`, `net`, `fs` only; excluded from the Expo app bundle) test harnesses for one-phone verification against the PC on the same Wi-Fi subnet:
+
+- `scripts/dev/udp-inject.mjs`: sends exact sealed packets from `spec/vectors/envelope_random.json` or `spec/vectors/crypto.json`, prints `(roomId, keyEpoch, roomKeyHex)` for DEV loading, and supports replay, single-bit tamper, unknown-room, and wrong-epoch injection.
+- `scripts/dev/tcp-probe.mjs`: exercises the 5 `TcpLinkManager` / `FrameAssembler` hostile scenarios (oversize header, `RECORD` during `HANDSHAKE`, 6 idle connections vs 4-handshake cap + deadline, random garbage, and 17+ connection link cap).
