@@ -460,8 +460,32 @@ export class LinkService {
       case 'linkClosed':
         this.handleLinkClosed(event.linkId, event.reason);
         break;
+      case 'networkChanged':
+        this.handleNetworkChanged(event.available);
+        break;
       default:
         break;
+    }
+  }
+
+  public handleNetworkChanged(available: boolean): void {
+    // Network state changed: clear all per-peer backoff and pending retry timers.
+    this.peerBackoff.clear();
+    for (const cancel of this.retryTimers.values()) {
+      cancel();
+    }
+    this.retryTimers.clear();
+    if (!available) {
+      return;
+    }
+    const localId = this.publicState.localPeerIdHex;
+    if (!localId || !this.credentials) {
+      return;
+    }
+    for (const peerId of this.knownPeers.keys()) {
+      if (comparePeerIdsUnsigned(localId, peerId) < 0) {
+        void this.maybeAutoConnectPeer(peerId);
+      }
     }
   }
 
@@ -471,9 +495,15 @@ export class LinkService {
       const id = peer.peerIdHex.toLowerCase();
       incomingIds.add(id);
       const ipPort = `${peer.ip}:${peer.tcpPort}`;
+      const prevPeer = this.knownPeers.get(id);
       const existingBackoff = this.peerBackoff.get(id);
-      if (existingBackoff && existingBackoff.lastIpPort !== ipPort) {
-        // Peer IP/port changed (e.g. Wi-Fi reconnect) -> clear backoff immediately
+      const appeared = !prevPeer;
+      const addrChanged =
+        (prevPeer !== undefined &&
+          (prevPeer.ip !== peer.ip || prevPeer.tcpPort !== peer.tcpPort)) ||
+        (existingBackoff !== undefined && existingBackoff.lastIpPort !== ipPort);
+      if (appeared || addrChanged) {
+        // Peer appeared or its address changed -> reset backoff and try at once.
         this.peerBackoff.delete(id);
         this.cancelRetryTimer(id);
       }
@@ -512,7 +542,16 @@ export class LinkService {
     try {
       const res = await this.bridge.connectLink({ peerIdHex: normalized });
       if (!res.ok) {
-        this.recordPeerFailure(normalized, res.reason);
+        if (res.reason === 'PEER_NOT_FOUND') {
+          // No address known yet: do NOT increase backoff; wait for peer appearance/network change.
+          this.publicState = {
+            ...this.publicState,
+            lastFailureReason: res.reason,
+          };
+          this.emitState();
+        } else {
+          this.recordPeerFailure(normalized, res.reason);
+        }
         return res;
       }
       this.connectStartedAtByLink.set(res.linkId, startMs);
@@ -987,7 +1026,9 @@ export class LinkService {
       if (!wasEstablished) {
         this.recordPeerFailure(peerId, reason);
       } else {
-        // Previously established link dropped (e.g., remote Wi-Fi toggle) -> retry promptly if still discovered & initiator
+        // Previously established link closed remotely -> clear backoff and retry after 1 s
+        // (subsequent failures fall back to normal exponential backoff 5 s -> 300 s).
+        this.peerBackoff.delete(peerId);
         const localId = this.publicState.localPeerIdHex;
         if (localId && comparePeerIdsUnsigned(localId, peerId) < 0 && this.knownPeers.has(peerId)) {
           this.ensureRetryScheduled(peerId, 1_000);
@@ -998,6 +1039,9 @@ export class LinkService {
   }
 
   private recordPeerFailure(peerIdHex: string, reason: string): void {
+    if (reason === 'PEER_NOT_FOUND') {
+      return;
+    }
     const peer = this.knownPeers.get(peerIdHex);
     const ipPort = peer ? `${peer.ip}:${peer.tcpPort}` : '';
     const prev = this.peerBackoff.get(peerIdHex);

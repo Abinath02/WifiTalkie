@@ -140,6 +140,27 @@ export interface EngineVoiceRxSenderStats {
   interArrivalMaxMs: number;
 }
 
+export interface EngineVoiceTxStats {
+  framesSent: number;
+  intervalMeanMs: number;
+  intervalP95Ms: number;
+  intervalMaxMs: number;
+  lateCount: number;
+}
+
+export interface EngineVoiceRxAccounting {
+  framesReceived: number;
+  framesForwarded: number;
+  dropsByReason: Record<string, number>;
+}
+
+export interface EngineResourceSnapshot {
+  totalFds: number;
+  fdsByType: Record<string, number>;
+  totalThreads: number;
+  threadsByPrefix: Record<string, number>;
+}
+
 export interface EngineNetStats {
   rxOk: number;
   rxDropped: Record<string, number>;
@@ -182,6 +203,8 @@ export interface EngineNetSnapshot {
   peers: EnginePeerSnapshot[];
   floors: EngineRoomFloorSnapshot[];
   voiceRxStats?: EngineVoiceRxSenderStats[];
+  voiceTxStats?: EngineVoiceTxStats;
+  voiceRxAccounting?: EngineVoiceRxAccounting;
   stats: EngineNetStats;
   tcpStats: EngineTcpStats;
 }
@@ -228,7 +251,16 @@ export interface EngineStatsEvent {
   stats: EngineNetStats;
   tcpStats: EngineTcpStats;
   voiceRxStats?: EngineVoiceRxSenderStats[];
+  voiceTxStats?: EngineVoiceTxStats;
+  voiceRxAccounting?: EngineVoiceRxAccounting;
   schedulerWakeups: number;
+  tsMs: number;
+}
+
+export interface EngineNetworkChangedEvent {
+  type: 'networkChanged';
+  available: boolean;
+  boundAddress: string | null;
   tsMs: number;
 }
 
@@ -288,7 +320,8 @@ export type EngineEventPayload =
   | EngineLinkHandshakeFrameEvent
   | EngineLinkEstablishedEvent
   | EngineLinkMessageEvent
-  | EngineLinkClosedEvent;
+  | EngineLinkClosedEvent
+  | EngineNetworkChangedEvent;
 
 export interface DevCryptoEnvelopeCase {
   id: string;
