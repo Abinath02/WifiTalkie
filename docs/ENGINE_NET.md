@@ -328,11 +328,18 @@ JS derives the local floor priority from the verified member certificate (`Ident
 - **Retry backoff**: Failed outbound attempts or peer failures (including `expectedPeerId` mismatch) close the link and place that `peerId` on exponential backoff: **`5 s -> 10 s -> 20 s -> 40 s -> 80 s -> 160 s -> 300 s` (cap 5 min)**, reset upon successful `ESTABLISHED` or peer IP/network change.
 - **Core verification**: All handshakes run through `src/core/session/Handshake` and `MemberDirectory` (pinned team `rootPub`, `expectedPeerId` for outbound, cert verification, revocation check, self-connection rejection). After `Handshake` completes, JS pushes `(role, sendKeyHex, recvKeyHex)` via `setSessionKeys` and marks the peer authenticated via `setPeerAuthenticated(peerIdHex, true)`.
 
-### 13.5 DEV Synthetic Voice & Per-Sender Receiver Statistics
+### 13.5 DEV Synthetic Voice, Sender/Receiver Accounting & Diagnostics (Step 5c-2c)
 
-- **`devStartSyntheticVoice(roomId)` / `devStopSyntheticVoice(roomId)`** (`__DEV__` + `FLAG_DEBUGGABLE` only): Runs a `20 ms` periodic task on `wt-engine` `HandlerThread` **only while talking** in `roomId`, sealing and sending a 60-byte synthetic `VOICE` payload through `EngineCore.sendVoiceFrame` (automatically stopped on `pttUp`, `FloorLost`, `StopCapture`, or engine `stop()`).
-- **Wake-up cost**: Wakes the `wt-engine` `HandlerThread` every `20 ms` (`50 Hz`) **only** during active synthetic transmission; schedules **0** wake-ups when not transmitting.
-- **Per-sender receiver stats (`VoiceRxSenderStats`, pure Kotlin in `EngineCore`)**: Tracked per `(roomId, senderShortId)` for delivered `VOICE` packets:
-  - `framesReceived`: total delivered voice frames from this sender.
-  - `seqGaps`: count of missing `u32` voice sequence numbers detected (`delta > 1` within same `sessionId`, reset when `sessionId` rotates).
-  - `interArrivalMeanMs`, `interArrivalP95Ms`, `interArrivalMaxMs`: computed from a bounded ring of inter-arrival deltas (last `2,048` deltas, `nowMs - prevArrivalMs` within the same `sessionId`).
+- **`devStartSyntheticVoice(roomId)` / `devStopSyntheticVoice(roomId)`** (`__DEV__` + `FLAG_DEBUGGABLE` only): Uses `AbsoluteVoiceScheduler` (`engine.core.net`) with `Handler.postAtTime(start + n * 20 ms)` on `SystemClock.uptimeMillis()` **only while talking** in `roomId`, sealing and sending a 60-byte synthetic `VOICE` payload through `EngineCore.sendVoiceFrame` with zero drift accumulation. Wake-ups more than `2` periods (`40 ms`) late skip missed frames rather than bursting and increment `lateCount`.
+- **Sender stats (`VoiceTxStatsSnapshot`)**: Exported in `netSnapshot.voiceTxStats` and `stats` events: `framesSent`, `intervalMeanMs`, `intervalP95Ms`, `intervalMaxMs`, `lateCount`.
+- **Per-sender receiver stats (`VoiceRxSenderStats`, pure Kotlin in `EngineCore`)**: Tracked per `(roomId, senderShortId)` for forwarded `VOICE` packets (`framesReceived`, `seqGaps`, `interArrivalMeanMs`, `interArrivalP95Ms`, `interArrivalMaxMs` over last `2,048` deltas).
+- **Explicit receiver voice accounting (`VoiceRxAccountingSnapshot`)**: Exported in `netSnapshot.voiceRxAccounting` and `stats` events (`framesReceived`, `framesForwarded`, `dropsByReason` including `after_stop`, `not_holder_yet`, `self_echo`, `other_not_holder`, and pre-auth header-identified VOICE drops). `EngineRuntime` force-flushes a `stats` event on `EngineSinkEvent.Idle` (`FLOOR STOP` / watchdog).
+- **DEV resource snapshot (`devResourceSnapshot()`)**: `FLAG_DEBUGGABLE`-only bridge function that reads `/proc/self/fd` (`Os.readlink`) and `/proc/self/task/*/comm` for its own process and returns `{ totalFds, fdsByType, totalThreads, threadsByPrefix }`.
+- **Logcat hygiene scanner (`scripts/dev/scan-logcat.mjs`)**: Node built-ins only; reads `adb -s <serial> logcat -d` on stdin and prints total bytes scanned plus every distinct 64-hex-character string and count for public/secret classification.
+
+### 13.6 DEV Paste Relay (`scripts/dev/paste-relay.mjs`)
+
+- **Purpose**: Moves onboarding text payloads (`WTINV1:`, `WTREQ1:`, `WTWEL1:`) between two USB-connected test phones without manual typing or flaky `adb shell input text`.
+- **Host server**: `node scripts/dev/paste-relay.mjs` binds strictly to `127.0.0.1:8099` (Node built-ins only, `PUT /slot/<name>` and `GET /slot/<name>`, plain text, max `64 KiB`).
+- **Device wiring**: Run `adb -s <serial> reverse tcp:8099 tcp:8099` for each phone. Debug builds already enable `android:usesCleartextTraffic="true"` in `android/app/src/debug/AndroidManifest.xml` (release builds do not, and all relay UI/fetch code on `IdentityDebugScreen` is gated under `__DEV__`).
+- **UI**: `IdentityDebugScreen` exposes `"Put to relay"` / `"Get from relay"` buttons for slots `invite`, `request`, and `welcome`.

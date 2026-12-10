@@ -94,6 +94,54 @@ export function IdentityDebugScreen({ onClose }: IdentityDebugScreenProps) {
     setter(clip);
   };
 
+  const handleRelayPut = async (slot: 'invite' | 'request' | 'welcome', value: string) => {
+    if (!__DEV__) {
+      return;
+    }
+    const trimmed = value.trim();
+    if (trimmed.length === 0) {
+      notify(`Nothing to put to relay slot "${slot}".`);
+      return;
+    }
+    try {
+      const resp = await fetch(`http://127.0.0.1:8099/slot/${slot}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+        body: trimmed,
+      });
+      if (!resp.ok) {
+        notify(`Relay PUT ${slot} failed (HTTP ${resp.status}).`);
+        return;
+      }
+      notify(`Put ${slot} (${trimmed.length} chars) to dev relay.`);
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e);
+      notify(`Relay PUT ${slot} error: ${msg}`);
+    }
+  };
+
+  const handleRelayGet = async (
+    slot: 'invite' | 'request' | 'welcome',
+    setter: (value: string) => void
+  ) => {
+    if (!__DEV__) {
+      return;
+    }
+    try {
+      const resp = await fetch(`http://127.0.0.1:8099/slot/${slot}`);
+      if (!resp.ok) {
+        notify(`Relay GET ${slot} failed (HTTP ${resp.status}).`);
+        return;
+      }
+      const text = (await resp.text()).trim();
+      setter(text);
+      notify(`Got ${slot} (${text.length} chars) from dev relay.`);
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e);
+      notify(`Relay GET ${slot} error: ${msg}`);
+    }
+  };
+
   const handleCreateTeam = async () => {
     setStatusMessage(null);
     const ok = await createTeam(teamNameInput.trim(), adminNameInput.trim());
@@ -306,13 +354,29 @@ export function IdentityDebugScreen({ onClose }: IdentityDebugScreenProps) {
               <Text style={styles.mono} selectable numberOfLines={3}>
                 {lastInviteText}
               </Text>
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => void handleCopy(lastInviteText, 'invite')}
-                style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}
-              >
-                <Text style={styles.secondaryBtnText}>Copy Invite</Text>
-              </Pressable>
+              <View style={styles.rowGap}>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => void handleCopy(lastInviteText, 'invite')}
+                  style={({ pressed }) => [
+                    styles.secondaryBtn,
+                    styles.flex1,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <Text style={styles.secondaryBtnText}>Copy Invite</Text>
+                </Pressable>
+                {__DEV__ && (
+                  <Pressable
+                    testID="relay-put-invite"
+                    accessibilityRole="button"
+                    onPress={() => void handleRelayPut('invite', lastInviteText)}
+                    style={({ pressed }) => [styles.smallBtn, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.smallBtnText}>Put to relay</Text>
+                  </Pressable>
+                )}
+              </View>
             </View>
           )}
         </View>
@@ -337,6 +401,16 @@ export function IdentityDebugScreen({ onClose }: IdentityDebugScreenProps) {
             >
               <Text style={styles.smallBtnText}>Paste</Text>
             </Pressable>
+            {__DEV__ && (
+              <Pressable
+                testID="relay-get-invite"
+                accessibilityRole="button"
+                onPress={() => void handleRelayGet('invite', setInvitePasteInput)}
+                style={({ pressed }) => [styles.smallBtn, pressed && styles.pressed]}
+              >
+                <Text style={styles.smallBtnText}>Get from relay</Text>
+              </Pressable>
+            )}
           </View>
 
           <Pressable
@@ -386,13 +460,29 @@ export function IdentityDebugScreen({ onClose }: IdentityDebugScreenProps) {
               <Text style={styles.mono} selectable numberOfLines={3}>
                 {lastJoinRequestText}
               </Text>
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => void handleCopy(lastJoinRequestText, 'join request')}
-                style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}
-              >
-                <Text style={styles.secondaryBtnText}>Copy Join Request</Text>
-              </Pressable>
+              <View style={styles.rowGap}>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => void handleCopy(lastJoinRequestText, 'join request')}
+                  style={({ pressed }) => [
+                    styles.secondaryBtn,
+                    styles.flex1,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <Text style={styles.secondaryBtnText}>Copy Join Request</Text>
+                </Pressable>
+                {__DEV__ && (
+                  <Pressable
+                    testID="relay-put-request"
+                    accessibilityRole="button"
+                    onPress={() => void handleRelayPut('request', lastJoinRequestText)}
+                    style={({ pressed }) => [styles.smallBtn, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.smallBtnText}>Put to relay</Text>
+                  </Pressable>
+                )}
+              </View>
             </View>
           )}
         </View>
@@ -417,6 +507,16 @@ export function IdentityDebugScreen({ onClose }: IdentityDebugScreenProps) {
             >
               <Text style={styles.smallBtnText}>Paste</Text>
             </Pressable>
+            {__DEV__ && (
+              <Pressable
+                testID="relay-get-request"
+                accessibilityRole="button"
+                onPress={() => void handleRelayGet('request', setJoinReqPasteInput)}
+                style={({ pressed }) => [styles.smallBtn, pressed && styles.pressed]}
+              >
+                <Text style={styles.smallBtnText}>Get from relay</Text>
+              </Pressable>
+            )}
           </View>
 
           {inspectedJoinReq !== null && (
@@ -480,13 +580,29 @@ export function IdentityDebugScreen({ onClose }: IdentityDebugScreenProps) {
               <Text style={styles.mono} selectable numberOfLines={3}>
                 {lastWelcomeText}
               </Text>
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => void handleCopy(lastWelcomeText, 'welcome bundle')}
-                style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}
-              >
-                <Text style={styles.secondaryBtnText}>Copy Welcome</Text>
-              </Pressable>
+              <View style={styles.rowGap}>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => void handleCopy(lastWelcomeText, 'welcome bundle')}
+                  style={({ pressed }) => [
+                    styles.secondaryBtn,
+                    styles.flex1,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <Text style={styles.secondaryBtnText}>Copy Welcome</Text>
+                </Pressable>
+                {__DEV__ && (
+                  <Pressable
+                    testID="relay-put-welcome"
+                    accessibilityRole="button"
+                    onPress={() => void handleRelayPut('welcome', lastWelcomeText)}
+                    style={({ pressed }) => [styles.smallBtn, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.smallBtnText}>Put to relay</Text>
+                  </Pressable>
+                )}
+              </View>
             </View>
           )}
         </View>
@@ -511,6 +627,16 @@ export function IdentityDebugScreen({ onClose }: IdentityDebugScreenProps) {
             >
               <Text style={styles.smallBtnText}>Paste</Text>
             </Pressable>
+            {__DEV__ && (
+              <Pressable
+                testID="relay-get-welcome"
+                accessibilityRole="button"
+                onPress={() => void handleRelayGet('welcome', setWelcomePasteInput)}
+                style={({ pressed }) => [styles.smallBtn, pressed && styles.pressed]}
+              >
+                <Text style={styles.smallBtnText}>Get from relay</Text>
+              </Pressable>
+            )}
           </View>
 
           <Pressable

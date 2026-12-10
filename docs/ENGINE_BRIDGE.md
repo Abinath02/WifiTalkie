@@ -240,7 +240,15 @@ export type NetEngineEventPayload =
       stats: EngineNetStats;
       tcpStats: EngineTcpStats;
       voiceRxStats: EngineVoiceRxSenderStats[];
+      voiceTxStats?: EngineVoiceTxStats;
+      voiceRxAccounting?: EngineVoiceRxAccounting;
       schedulerWakeups: number;
+      tsMs: number;
+    }
+  | {
+      type: 'networkChanged';
+      available: boolean;
+      boundAddress: string | null;
       tsMs: number;
     }
   | {

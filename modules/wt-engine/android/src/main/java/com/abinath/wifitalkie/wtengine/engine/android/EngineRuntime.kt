@@ -26,6 +26,7 @@ import com.abinath.wifitalkie.wtengine.engine.core.EngineState
 import com.abinath.wifitalkie.wtengine.engine.core.EngineStateMachine
 import com.abinath.wifitalkie.wtengine.engine.core.floor.FloorState
 import com.abinath.wifitalkie.wtengine.engine.core.floor.FloorStatus
+import com.abinath.wifitalkie.wtengine.engine.core.net.AbsoluteVoiceScheduler
 import com.abinath.wifitalkie.wtengine.engine.core.net.DiscoveryCodec
 import com.abinath.wifitalkie.wtengine.engine.core.net.EngineClock
 import com.abinath.wifitalkie.wtengine.engine.core.net.EngineCore
@@ -34,7 +35,10 @@ import com.abinath.wifitalkie.wtengine.engine.core.net.EngineSink
 import com.abinath.wifitalkie.wtengine.engine.core.net.EngineSinkEvent
 import com.abinath.wifitalkie.wtengine.engine.core.net.EngineStatsSnapshot
 import com.abinath.wifitalkie.wtengine.engine.core.net.PeerEntry
+import com.abinath.wifitalkie.wtengine.engine.core.net.VoiceRxAccountingSnapshot
 import com.abinath.wifitalkie.wtengine.engine.core.net.VoiceRxSenderStatsSnapshot
+import com.abinath.wifitalkie.wtengine.engine.core.net.VoiceTxStatsSnapshot
+import com.abinath.wifitalkie.wtengine.engine.core.net.VoiceTxStatsTracker
 import com.abinath.wifitalkie.wtengine.engine.core.protocol.FloorPriority
 import com.abinath.wifitalkie.wtengine.engine.core.protocol.ProtocolConstants
 import com.abinath.wifitalkie.wtengine.engine.core.protocol.ProtocolHelpers
@@ -108,6 +112,7 @@ object EngineRuntime {
   private var peersThrottler = EventThrottler(PEERS_THROTTLE_MS)
   private val syntheticVoiceRunnables = LinkedHashMap<Long, Runnable>()
   private var syntheticVoiceCounter: Long = 0L
+  private val voiceTxStats = VoiceTxStatsTracker()
 
   @Volatile
   private var latestNetSnapshot: Map<String, Any?> = emptyNetSnapshot()
@@ -490,6 +495,9 @@ object EngineRuntime {
     }
   }
 
+  fun devResourceSnapshot(): Map<String, Any?> =
+    ResourceSnapshotReader.toMap(ResourceSnapshotReader.capture())
+
   fun devStartSyntheticVoice(roomId: Long, onComplete: (NetActionResult) -> Unit) {
     val handler = synchronized(guard) { engineHandler }
     if (handler == null || !netActive.get()) {
@@ -505,6 +513,11 @@ object EngineRuntime {
         return@post
       }
       stopSyntheticVoiceOnEngineThread(roomId, handler)
+      val scheduler = AbsoluteVoiceScheduler(
+        startMs = SystemClock.uptimeMillis(),
+        periodMs = SYNTHETIC_VOICE_INTERVAL_MS
+      )
+      voiceTxStats.startNewBurst()
       lateinit var ticker: Runnable
       ticker = Runnable {
         val activeCore = engineCore
@@ -517,19 +530,22 @@ object EngineRuntime {
           syntheticVoiceRunnables.remove(roomId)
           return@Runnable
         }
+        val uptimeNow = SystemClock.uptimeMillis()
+        val step = scheduler.onTick(uptimeNow)
         val now = monoClock.nowMs()
         val seqNum = syntheticVoiceCounter++
         val payload = ByteArray(SYNTHETIC_VOICE_PAYLOAD_BYTES) { idx ->
           ((seqNum + idx) and 0xFFL).toByte()
         }
         activeCore.sendVoiceFrame(roomId, payload, now)
+        voiceTxStats.recordSend(uptimeNow, step.skippedLate)
         refreshAndMaybeEmitStatsOnEngineThread(now, force = false)
         if (syntheticVoiceRunnables[roomId] === ticker) {
-          handler.postDelayed(ticker, SYNTHETIC_VOICE_INTERVAL_MS)
+          handler.postAtTime(ticker, step.nextDueMs)
         }
       }
       syntheticVoiceRunnables[roomId] = ticker
-      handler.post(ticker)
+      handler.postAtTime(ticker, scheduler.startMs)
       onComplete(NetActionResult.Ok)
     }
   }
@@ -554,6 +570,7 @@ object EngineRuntime {
     }
     handler.post {
       engineCore?.clearVoiceRxStats()
+      voiceTxStats.clear()
       refreshAndMaybeEmitStatsOnEngineThread(monoClock.nowMs(), force = true)
       onComplete()
     }
@@ -1020,6 +1037,15 @@ object EngineRuntime {
     tcpLinkManager?.closeAllLinks("NETWORK_CHANGED")
     engineCore?.onNetworkChanged()
     nsdAdapter?.stop()
+    emitPeersNowOnEngineThread()
+    emitNetEvent(
+      mapOf(
+        "type" to "networkChanged",
+        "available" to false,
+        "boundAddress" to null,
+        "tsMs" to System.currentTimeMillis()
+      )
+    )
     refreshAndMaybeEmitStatsOnEngineThread(monoClock.nowMs(), force = true)
   }
 
@@ -1059,6 +1085,14 @@ object EngineRuntime {
         nsd.start(record, instanceName)
       }
     }
+    emitNetEvent(
+      mapOf(
+        "type" to "networkChanged",
+        "available" to true,
+        "boundAddress" to boundAddress,
+        "tsMs" to System.currentTimeMillis()
+      )
+    )
     refreshAndMaybeEmitStatsOnEngineThread(monoClock.nowMs(), force = true)
   }
 
@@ -1143,6 +1177,7 @@ object EngineRuntime {
       is EngineSinkEvent.Idle -> {
         if (handler != null) stopSyntheticVoiceOnEngineThread(event.roomId, handler)
         emitFloorEventIfPresentOnEngineThread(event.roomId, "idle")
+        refreshAndMaybeEmitStatsOnEngineThread(now, force = true)
       }
       is EngineSinkEvent.VoicePayload -> {
         // Audio never crosses the JS bridge (Step 5d consumes this natively).
@@ -1317,6 +1352,8 @@ object EngineRuntime {
       "peers" to core.getPeersSnapshot().map(::peerToMap),
       "floors" to core.listRoomFloorStates().map(::floorStateToMap),
       "voiceRxStats" to core.getVoiceRxStatsSnapshot().map(::voiceRxStatsToMap),
+      "voiceTxStats" to voiceTxStatsToMap(voiceTxStats.snapshot()),
+      "voiceRxAccounting" to voiceRxAccountingToMap(core.getVoiceRxAccountingSnapshot()),
       "stats" to statsToMap(core.getStatsSnapshot()),
       "tcpStats" to tcpStatsToMap(tcp?.statsSnapshot() ?: emptyTcpStats())
     )
@@ -1334,6 +1371,8 @@ object EngineRuntime {
           "stats" to statsToMap(core.getStatsSnapshot()),
           "tcpStats" to tcpStatsToMap(tcp?.statsSnapshot() ?: emptyTcpStats()),
           "voiceRxStats" to core.getVoiceRxStatsSnapshot().map(::voiceRxStatsToMap),
+          "voiceTxStats" to voiceTxStatsToMap(voiceTxStats.snapshot()),
+          "voiceRxAccounting" to voiceRxAccountingToMap(core.getVoiceRxAccountingSnapshot()),
           "schedulerWakeups" to (sched?.wakeupCount() ?: 0L),
           "tsMs" to System.currentTimeMillis()
         )
@@ -1538,6 +1577,20 @@ object EngineRuntime {
     "interArrivalMaxMs" to v.interArrivalMaxMs
   )
 
+  private fun voiceTxStatsToMap(v: VoiceTxStatsSnapshot): Map<String, Any?> = mapOf(
+    "framesSent" to v.framesSent,
+    "intervalMeanMs" to v.intervalMeanMs,
+    "intervalP95Ms" to v.intervalP95Ms,
+    "intervalMaxMs" to v.intervalMaxMs,
+    "lateCount" to v.lateCount
+  )
+
+  private fun voiceRxAccountingToMap(a: VoiceRxAccountingSnapshot): Map<String, Any?> = mapOf(
+    "framesReceived" to a.framesReceived,
+    "framesForwarded" to a.framesForwarded,
+    "dropsByReason" to a.dropsByReason
+  )
+
   private fun statsToMap(s: EngineStatsSnapshot): Map<String, Any?> = mapOf(
     "rxOk" to s.rxOk,
     "rxDropped" to s.rxDropped,
@@ -1596,6 +1649,18 @@ object EngineRuntime {
     "peers" to emptyList<Map<String, Any?>>(),
     "floors" to emptyList<Map<String, Any?>>(),
     "voiceRxStats" to emptyList<Map<String, Any?>>(),
+    "voiceTxStats" to mapOf(
+      "framesSent" to 0L,
+      "intervalMeanMs" to 0.0,
+      "intervalP95Ms" to 0.0,
+      "intervalMaxMs" to 0.0,
+      "lateCount" to 0L
+    ),
+    "voiceRxAccounting" to mapOf(
+      "framesReceived" to 0L,
+      "framesForwarded" to 0L,
+      "dropsByReason" to emptyMap<String, Long>()
+    ),
     "stats" to mapOf(
       "rxOk" to 0L,
       "rxDropped" to emptyMap<String, Long>(),

@@ -55,6 +55,9 @@ function formatEventLine(event: EngineEventPayload): string {
   if (event.type === 'linkClosed') {
     return `linkClosed · ${event.linkId} (${event.reason})`;
   }
+  if (event.type === 'networkChanged') {
+    return `net · ${event.available ? 'up' : 'down'}${event.boundAddress ? ` (${event.boundAddress})` : ''}`;
+  }
   return `error · ${event.code} · ${event.message}`;
 }
 
@@ -71,6 +74,7 @@ export function ChannelsScreen() {
   const events = useEngineStore((s) => s.events);
   const netSnapshot = useEngineStore((s) => s.netSnapshot);
   const linkState = useEngineStore((s) => s.linkState);
+  const resourceSnapshot = useEngineStore((s) => s.resourceSnapshot);
   const floorLostCount = useEngineStore((s) => s.floorLostCount);
   const firstPeerLatencyMs = useEngineStore((s) => s.firstPeerLatencyMs);
   const devIdentity = useEngineStore((s) => s.devIdentity);
@@ -90,6 +94,7 @@ export function ChannelsScreen() {
   const handleEngineEvent = useEngineStore((s) => s.handleEngineEvent);
   const refreshStatus = useEngineStore((s) => s.refreshStatus);
   const refreshNetSnapshot = useEngineStore((s) => s.refreshNetSnapshot);
+  const refreshResourceSnapshot = useEngineStore((s) => s.refreshResourceSnapshot);
   const start = useEngineStore((s) => s.start);
   const stop = useEngineStore((s) => s.stop);
   const syncRealIdentity = useEngineStore((s) => s.syncRealIdentity);
@@ -288,6 +293,71 @@ export function ChannelsScreen() {
       }
       refreshStatus();
     });
+  };
+
+  const handleRun30EngineCycles = () => {
+    setCycleReport('Running 30x engine start/stop...');
+    void runDevStartStopCycles(30).then((res) => {
+      if (res.ok) {
+        setCycleReport(`PASS: ${res.completed}/30 engine cycles clean`);
+      } else {
+        setCycleReport(`FAIL at #${res.failedAt}: ${res.reason ?? 'ERROR'}`);
+      }
+      refreshStatus();
+      void refreshResourceSnapshot();
+    });
+  };
+
+  const handleRun30LinkCycles = () => {
+    const peer = netSnapshot.peers[0];
+    if (!peer) {
+      setCycleReport('No peer discovered for 30x link cycles');
+      return;
+    }
+    const targetPeerId = peer.peerIdHex;
+    setCycleReport('Running 30x link establish/teardown...');
+    void (async () => {
+      let completed = 0;
+      for (let i = 0; i < 30; i += 1) {
+        const current = linkService.getPublicState().links.find((l) => l.state === 'ESTABLISHED');
+        if (current) {
+          await disconnectLink(current.linkId);
+          for (let w = 0; w < 40; w += 1) {
+            if (linkService.getPublicState().links.length === 0) break;
+            await new Promise((r) => setTimeout(r, 50));
+          }
+        }
+        await connectPeer(targetPeerId);
+        let established = false;
+        for (let w = 0; w < 100; w += 1) {
+          if (linkService.getPublicState().links.some((l) => l.state === 'ESTABLISHED')) {
+            established = true;
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        if (!established) {
+          setCycleReport(`FAIL link cycle #${i + 1}: timed out waiting for ESTABLISHED`);
+          await refreshResourceSnapshot();
+          return;
+        }
+        const openLink = linkService.getPublicState().links.find((l) => l.state === 'ESTABLISHED');
+        if (openLink) {
+          await disconnectLink(openLink.linkId);
+          for (let w = 0; w < 40; w += 1) {
+            if (linkService.getPublicState().links.length === 0) break;
+            await new Promise((r) => setTimeout(r, 50));
+          }
+        }
+        completed += 1;
+      }
+      setCycleReport(`PASS: ${completed}/30 link cycles clean`);
+      await refreshResourceSnapshot();
+    })();
+  };
+
+  const handleRefreshResources = () => {
+    void refreshResourceSnapshot();
   };
 
   const dropEntries = Object.entries(netSnapshot.stats.rxDropped);
@@ -702,6 +772,77 @@ export function ChannelsScreen() {
               <Text style={styles.eventMono} testID="net-tcp-line">
                 {`TCP act=${netSnapshot.tcpStats.activeLinks} hs=${netSnapshot.tcpStats.handshakeLinks} est=${netSnapshot.tcpStats.establishedLinks ?? 0} acc=${netSnapshot.tcpStats.acceptedTotal} out=${netSnapshot.tcpStats.outboundTotal ?? 0} dup=${netSnapshot.tcpStats.duplicateLinksClosed ?? 0} fatal=${netSnapshot.tcpStats.closedFatal} to=${netSnapshot.tcpStats.closedTimeout}`}
               </Text>
+
+              <Text style={styles.eventMono} testID="net-voice-tx-line">
+                {`VOICE TX: n=${netSnapshot.voiceTxStats?.framesSent ?? 0} mean=${(netSnapshot.voiceTxStats?.intervalMeanMs ?? 0).toFixed(1)} p95=${(netSnapshot.voiceTxStats?.intervalP95Ms ?? 0).toFixed(1)} max=${(netSnapshot.voiceTxStats?.intervalMaxMs ?? 0).toFixed(1)}ms late=${netSnapshot.voiceTxStats?.lateCount ?? 0}`}
+              </Text>
+              <Text style={styles.eventMono} testID="net-voice-rx-acct-line">
+                {(() => {
+                  const a = netSnapshot.voiceRxAccounting;
+                  const drops = a ? Object.entries(a.dropsByReason) : [];
+                  const dropStr =
+                    drops.length === 0 ? 'none' : drops.map(([k, v]) => `${k}=${v}`).join(',');
+                  return `VOICE RX ACCT: rx=${a?.framesReceived ?? 0} fwd=${a?.framesForwarded ?? 0} drops=${dropStr}`;
+                })()}
+              </Text>
+
+              <View style={styles.buttonRow}>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={handleRefreshResources}
+                  style={({ pressed }) => [
+                    styles.smallButton,
+                    styles.flexBtn,
+                    pressed && styles.testButtonPressed,
+                  ]}
+                  testID="dev-res-snap-btn"
+                >
+                  <Text style={styles.smallButtonText}>Resource Snap</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={handleRun30EngineCycles}
+                  style={({ pressed }) => [
+                    styles.smallButton,
+                    styles.flexBtn,
+                    pressed && styles.testButtonPressed,
+                  ]}
+                  testID="dev-30-eng-cycles-btn"
+                >
+                  <Text style={styles.smallButtonText}>30x Eng</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={handleRun30LinkCycles}
+                  style={({ pressed }) => [
+                    styles.smallButton,
+                    styles.flexBtn,
+                    pressed && styles.testButtonPressed,
+                  ]}
+                  testID="dev-30-link-cycles-btn"
+                >
+                  <Text style={styles.smallButtonText}>30x Link</Text>
+                </Pressable>
+              </View>
+
+              {resourceSnapshot !== null ? (
+                <>
+                  <Text style={styles.eventMono} testID="net-res-fd-line">
+                    {`FDs(${resourceSnapshot.totalFds}): ${Object.entries(
+                      resourceSnapshot.fdsByType
+                    )
+                      .map(([k, v]) => `${k}=${v}`)
+                      .join(' ')}`}
+                  </Text>
+                  <Text style={styles.eventMono} testID="net-res-thr-line">
+                    {`Threads(${resourceSnapshot.totalThreads}): ${Object.entries(
+                      resourceSnapshot.threadsByPrefix
+                    )
+                      .map(([k, v]) => `${k}=${v}`)
+                      .join(' ')}`}
+                  </Text>
+                </>
+              ) : null}
 
               <Text
                 style={styles.resultLabel}

@@ -850,4 +850,185 @@ describe('LinkService', () => {
       expect(lA.getPublicState().links[0].state).toBe('ESTABLISHED');
     }
   });
+
+  it('reconnect backoff rules with fake clock: PEER_NOT_FOUND, peer appear/addr change, networkChanged, remote close 1s then exponential 5s->300s', async () => {
+    const clock: Clock = { nowSec: () => 1_700_000_000 };
+    let nowMs = 100_000;
+    const { idA } = await setupProvisionedPair(clock, 0x4101, 0x4102);
+
+    interface ScheduledTimer {
+      id: number;
+      dueMs: number;
+      cancelled: boolean;
+      fn: () => void;
+    }
+    let nextTimerId = 1;
+    const timers: ScheduledTimer[] = [];
+    const scheduleRetry = (fn: () => void, delayMs: number): (() => void) => {
+      const entry: ScheduledTimer = {
+        id: nextTimerId++,
+        dueMs: nowMs + delayMs,
+        cancelled: false,
+        fn,
+      };
+      timers.push(entry);
+      return () => {
+        entry.cancelled = true;
+      };
+    };
+    const advanceTo = async (targetMs: number) => {
+      nowMs = targetMs;
+      while (true) {
+        const due = timers
+          .filter((t) => !t.cancelled && t.dueMs <= nowMs)
+          .sort((a, b) => a.dueMs - b.dueMs);
+        if (due.length === 0) break;
+        const next = due[0];
+        next.cancelled = true;
+        next.fn();
+        await Promise.resolve();
+        await Promise.resolve();
+      }
+    };
+
+    let connectBehavior: (peerIdHex: string) => EngineConnectLinkResult = () => ({
+      ok: false,
+      reason: 'PEER_NOT_FOUND',
+    });
+    const connectCalls: { peerIdHex: string; atMs: number }[] = [];
+    let linkSeq = 1;
+
+    const bridge: LinkNativeBridge = {
+      setLocalIdentity: async () => ({ ok: true }),
+      setRoomKey: async () => ({ ok: true }),
+      connectLink: async (params) => {
+        connectCalls.push({ peerIdHex: params.peerIdHex, atMs: nowMs });
+        return connectBehavior(params.peerIdHex);
+      },
+      sendHandshakeFrame: async () => ({ ok: true }),
+      setSessionKeys: async () => ({ ok: true }),
+      sendMessage: async () => ({ ok: true }),
+      closeLink: async () => ({ ok: true }),
+      setPeerAuthenticated: async () => ({ ok: true }),
+    };
+
+    const service = new LinkService({
+      identityService: idA,
+      bridge,
+      rng: createDeterministicRng(0x4111),
+      clock,
+      nowMs: () => nowMs,
+      scheduleRetry,
+    });
+    await service.syncIdentityToEngine(true);
+
+    // Choose a remote peerId strictly greater than local so local is always the initiator
+    const remotePeerHex = 'ff'.repeat(32);
+    const makePeer = (ip: string, tcpPort = 50015) => ({
+      peerIdHex: remotePeerHex,
+      shortIdHex: remotePeerHex.slice(0, 16),
+      ip,
+      udpPort: 50005,
+      tcpPort,
+      authenticated: false,
+      nsdPresent: true,
+      linkOpen: false,
+      shortIdCollision: false,
+      lastSeenMs: nowMs,
+    });
+
+    // 1) PEER_NOT_FOUND must NOT create or increase backoff, nor schedule a retry timer
+    connectBehavior = () => ({ ok: false, reason: 'PEER_NOT_FOUND' });
+    const resNotFound = await service.connectPeer(remotePeerHex);
+    expect(resNotFound).toEqual({ ok: false, reason: 'PEER_NOT_FOUND' });
+    expect(service.getBackoffState(remotePeerHex)).toBeNull();
+    expect(service.getPublicState().failedHandshakes).toBe(0);
+    expect(timers.filter((t) => !t.cancelled)).toHaveLength(0);
+
+    // 2) Failed connect / handshake backs off 5s -> 10s -> 20s -> 40s -> 80s -> 160s -> 300s (cap)
+    connectBehavior = () => ({ ok: false, reason: 'CONNECT_FAILED' });
+    service.handlePeersUpdated([makePeer('172.20.10.6')]);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(connectCalls).toHaveLength(2); // #1 was PEER_NOT_FOUND, #2 was auto-connect
+    const expectedDelays = [5_000, 10_000, 20_000, 40_000, 80_000, 160_000, 300_000, 300_000];
+    for (let i = 0; i < expectedDelays.length; i += 1) {
+      const bo = service.getBackoffState(remotePeerHex);
+      expect(bo).not.toBeNull();
+      expect(bo!.failures).toBe(i + 1);
+      expect(bo!.nextAllowedMs - nowMs).toBe(expectedDelays[i]);
+      if (i < expectedDelays.length - 1) {
+        await advanceTo(bo!.nextAllowedMs);
+      }
+    }
+
+    // 3) Peer disappears then re-appears -> resets backoff and tries at once
+    service.handlePeersUpdated([]);
+    const callsBeforeAppear = connectCalls.length;
+    service.handlePeersUpdated([makePeer('172.20.10.6')]);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(connectCalls.length).toBe(callsBeforeAppear + 1);
+    expect(service.getBackoffState(remotePeerHex)!.failures).toBe(1);
+
+    // 4) Peer address changes -> resets backoff and tries at once
+    const callsBeforeAddrChange = connectCalls.length;
+    service.handlePeersUpdated([makePeer('172.20.10.7')]);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(connectCalls.length).toBe(callsBeforeAddrChange + 1);
+    expect(service.getBackoffState(remotePeerHex)!.failures).toBe(1);
+
+    // 5) networkChanged(available=true) -> resets backoff and tries at once
+    const callsBeforeNetChange = connectCalls.length;
+    service.handleEngineEvent({
+      type: 'networkChanged',
+      available: true,
+      boundAddress: '172.20.10.5',
+      tsMs: nowMs,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(connectCalls.length).toBe(callsBeforeNetChange + 1);
+    expect(service.getBackoffState(remotePeerHex)!.failures).toBe(1);
+
+    // 6) Established link closed remotely -> retry after 1s, then normal 5s backoff on failure
+    connectBehavior = () => ({ ok: true, linkId: `tcp-${linkSeq++}` });
+    service.handleEngineEvent({
+      type: 'networkChanged',
+      available: true,
+      boundAddress: '172.20.10.5',
+      tsMs: nowMs,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    const establishedLinkId = `tcp-${linkSeq - 1}`;
+    service.handleEngineEvent({
+      type: 'linkEstablished',
+      linkId: establishedLinkId,
+      peerIdHex: remotePeerHex,
+      tsMs: nowMs,
+    });
+    expect(service.getBackoffState(remotePeerHex)).toBeNull();
+
+    // Remote side closes established link; next connect attempt will fail
+    connectBehavior = () => ({ ok: false, reason: 'CONNECT_FAILED' });
+    const callsBeforeClose = connectCalls.length;
+    service.handleEngineEvent({
+      type: 'linkClosed',
+      linkId: establishedLinkId,
+      reason: 'EOF',
+      tsMs: nowMs,
+    });
+    // Not yet at +999 ms
+    await advanceTo(nowMs + 999);
+    expect(connectCalls.length).toBe(callsBeforeClose);
+    // Fires at +1,000 ms, fails, and falls back to normal 5 s backoff
+    await advanceTo(nowMs + 1);
+    expect(connectCalls.length).toBe(callsBeforeClose + 1);
+    const afterRemoteCloseBo = service.getBackoffState(remotePeerHex);
+    expect(afterRemoteCloseBo).not.toBeNull();
+    expect(afterRemoteCloseBo!.failures).toBe(1);
+    expect(afterRemoteCloseBo!.nextAllowedMs - nowMs).toBe(5_000);
+  });
 });

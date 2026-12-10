@@ -30,10 +30,12 @@ import WtEngineModule, {
   type EngineNetActionResult,
   type EngineNetSnapshot,
   type EngineNetStats,
+  type EngineNetworkChangedEvent,
   type EnginePeerSnapshot,
   type EnginePeersEvent,
   type EnginePermissionsStatus,
   type EnginePingAckEvent,
+  type EngineResourceSnapshot,
   type EngineRoomFloorSnapshot,
   type EngineStartFailureReason,
   type EngineStartOptions,
@@ -44,7 +46,9 @@ import WtEngineModule, {
   type EngineStopResult,
   type EngineTcpLinkEvent,
   type EngineTcpStats,
+  type EngineVoiceRxAccounting,
   type EngineVoiceRxSenderStats,
+  type EngineVoiceTxStats,
   type RemoveRoomKeyParams,
   type SendHandshakeFrameParams,
   type SendMessageParams,
@@ -85,10 +89,12 @@ export type {
   EngineNetActionResult,
   EngineNetSnapshot,
   EngineNetStats,
+  EngineNetworkChangedEvent,
   EnginePeerSnapshot,
   EnginePeersEvent,
   EnginePermissionsStatus,
   EnginePingAckEvent,
+  EngineResourceSnapshot,
   EngineRoomFloorSnapshot,
   EngineStartFailureReason,
   EngineStartOptions,
@@ -99,7 +105,9 @@ export type {
   EngineStopResult,
   EngineTcpLinkEvent,
   EngineTcpStats,
+  EngineVoiceRxAccounting,
   EngineVoiceRxSenderStats,
+  EngineVoiceTxStats,
   RemoveRoomKeyParams,
   SendHandshakeFrameParams,
   SendMessageParams,
@@ -171,10 +179,29 @@ export function createEmptyNetSnapshot(): EngineNetSnapshot {
     peers: [],
     floors: [],
     voiceRxStats: [],
+    voiceTxStats: {
+      framesSent: 0,
+      intervalMeanMs: 0,
+      intervalP95Ms: 0,
+      intervalMaxMs: 0,
+      lateCount: 0,
+    },
+    voiceRxAccounting: {
+      framesReceived: 0,
+      framesForwarded: 0,
+      dropsByReason: {},
+    },
     stats: { ...EMPTY_NET_STATS, rxDropped: {} },
     tcpStats: { ...EMPTY_TCP_STATS },
   };
 }
+
+export const EMPTY_RESOURCE_SNAPSHOT: EngineResourceSnapshot = {
+  totalFds: 0,
+  fdsByType: {},
+  totalThreads: 0,
+  threadsByPrefix: {},
+};
 
 function isValidLifecycleState(value: unknown): value is EngineLifecycleState {
   return value === 'STOPPED' || value === 'STARTING' || value === 'RUNNING' || value === 'STOPPING';
@@ -283,6 +310,41 @@ export function getEngineNetSnapshot(): EngineNetSnapshot {
       peers: Array.isArray(raw.peers) ? raw.peers : [],
       floors: Array.isArray(raw.floors) ? raw.floors : [],
       voiceRxStats: Array.isArray(raw.voiceRxStats) ? raw.voiceRxStats : [],
+      voiceTxStats: raw.voiceTxStats
+        ? {
+            framesSent:
+              typeof raw.voiceTxStats.framesSent === 'number' ? raw.voiceTxStats.framesSent : 0,
+            intervalMeanMs:
+              typeof raw.voiceTxStats.intervalMeanMs === 'number'
+                ? raw.voiceTxStats.intervalMeanMs
+                : 0,
+            intervalP95Ms:
+              typeof raw.voiceTxStats.intervalP95Ms === 'number'
+                ? raw.voiceTxStats.intervalP95Ms
+                : 0,
+            intervalMaxMs:
+              typeof raw.voiceTxStats.intervalMaxMs === 'number'
+                ? raw.voiceTxStats.intervalMaxMs
+                : 0,
+            lateCount:
+              typeof raw.voiceTxStats.lateCount === 'number' ? raw.voiceTxStats.lateCount : 0,
+          }
+        : { framesSent: 0, intervalMeanMs: 0, intervalP95Ms: 0, intervalMaxMs: 0, lateCount: 0 },
+      voiceRxAccounting: raw.voiceRxAccounting
+        ? {
+            framesReceived:
+              typeof raw.voiceRxAccounting.framesReceived === 'number'
+                ? raw.voiceRxAccounting.framesReceived
+                : 0,
+            framesForwarded:
+              typeof raw.voiceRxAccounting.framesForwarded === 'number'
+                ? raw.voiceRxAccounting.framesForwarded
+                : 0,
+            dropsByReason: raw.voiceRxAccounting.dropsByReason
+              ? { ...raw.voiceRxAccounting.dropsByReason }
+              : {},
+          }
+        : { framesReceived: 0, framesForwarded: 0, dropsByReason: {} },
       stats: raw.stats
         ? {
             ...EMPTY_NET_STATS,
@@ -624,6 +686,23 @@ export function openBatterySettings(): boolean {
       message: err instanceof Error ? err.message : String(err),
     });
     return false;
+  }
+}
+
+export async function devGetEngineResourceSnapshot(): Promise<EngineResourceSnapshot> {
+  if (!__DEV__) {
+    return { ...EMPTY_RESOURCE_SNAPSHOT, fdsByType: {}, threadsByPrefix: {} };
+  }
+  if (!WtEngineModule || typeof WtEngineModule.devResourceSnapshot !== 'function') {
+    return { ...EMPTY_RESOURCE_SNAPSHOT, fdsByType: {}, threadsByPrefix: {} };
+  }
+  try {
+    return await WtEngineModule.devResourceSnapshot();
+  } catch (err) {
+    log.warn('devResourceSnapshot threw', {
+      message: err instanceof Error ? err.message : String(err),
+    });
+    return { ...EMPTY_RESOURCE_SNAPSHOT, fdsByType: {}, threadsByPrefix: {} };
   }
 }
 

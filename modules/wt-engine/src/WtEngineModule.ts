@@ -12,6 +12,7 @@ import type {
   EngineConnectLinkResult,
   EngineNetActionResult,
   EngineNetSnapshot,
+  EngineResourceSnapshot,
   EngineStartOptions,
   EngineStartResult,
   EngineStatus,
@@ -49,6 +50,7 @@ declare class WtEngineNativeModule extends NativeModule<WtEngineModuleEvents> {
   devStartSyntheticVoice(params: DevSyntheticVoiceParams): Promise<EngineNetActionResult>;
   devStopSyntheticVoice(params: DevSyntheticVoiceParams): Promise<{ ok: true }>;
   devResetVoiceRxStats(): Promise<{ ok: true }>;
+  devResourceSnapshot(): Promise<EngineResourceSnapshot>;
   openBatterySettings(): boolean;
   devRunCryptoCases(request: DevCryptoCasesRequest): Promise<DevCryptoCasesResponse>;
 }

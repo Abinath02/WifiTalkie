@@ -5,6 +5,7 @@ import {
   devEnginePttDown,
   devEnginePttUp,
   devEngineSendFloorTest,
+  devGetEngineResourceSnapshot,
   devResetEngineVoiceRxStats,
   devStartEngineSyntheticVoice,
   devStopEngineSyntheticVoice,
@@ -21,6 +22,7 @@ import {
   type EngineNetActionResult,
   type EngineNetSnapshot,
   type EnginePermissionsStatus,
+  type EngineResourceSnapshot,
   type EngineStartFailureReason,
   type EngineStartOptions,
   type EngineStartResult,
@@ -56,6 +58,7 @@ interface PublicEngineStoreState {
   events: EngineEventPayload[];
   netSnapshot: EngineNetSnapshot;
   linkState: PublicLinkServiceState;
+  resourceSnapshot: EngineResourceSnapshot | null;
   floorLostCount: number;
   discoveryStartedAtMs: number | null;
   firstPeerLatencyMs: number | null;
@@ -76,6 +79,7 @@ interface PublicEngineStoreState {
   handleEngineEvent: (event: EngineEventPayload) => void;
   refreshStatus: () => void;
   refreshNetSnapshot: () => void;
+  refreshResourceSnapshot: () => Promise<EngineResourceSnapshot>;
   start: (options?: EngineStartOptions) => Promise<EngineStartResult>;
   stop: () => Promise<void>;
   syncRealIdentity: () => Promise<EngineNetActionResult>;
@@ -121,6 +125,7 @@ function makeInitialData() {
     events: [] as EngineEventPayload[],
     netSnapshot: createEmptyNetSnapshot(),
     linkState: linkService.getPublicState(),
+    resourceSnapshot: null as EngineResourceSnapshot | null,
     floorLostCount: 0,
     discoveryStartedAtMs: null as number | null,
     firstPeerLatencyMs: null as number | null,
@@ -228,6 +233,8 @@ export const useEngineStore = create<PublicEngineStoreState>((set, get) => ({
             stats: event.stats,
             tcpStats: event.tcpStats,
             voiceRxStats: event.voiceRxStats ?? prev.netSnapshot.voiceRxStats ?? [],
+            voiceTxStats: event.voiceTxStats ?? prev.netSnapshot.voiceTxStats,
+            voiceRxAccounting: event.voiceRxAccounting ?? prev.netSnapshot.voiceRxAccounting,
             schedulerWakeups: event.schedulerWakeups,
           },
         };
@@ -257,6 +264,12 @@ export const useEngineStore = create<PublicEngineStoreState>((set, get) => ({
   refreshNetSnapshot: () => {
     const netSnapshot = getEngineNetSnapshot();
     set({ netSnapshot });
+  },
+
+  refreshResourceSnapshot: async () => {
+    const snap = await devGetEngineResourceSnapshot();
+    set({ resourceSnapshot: snap });
+    return snap;
   },
 
   start: async (options) => {
