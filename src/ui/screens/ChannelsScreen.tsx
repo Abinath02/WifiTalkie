@@ -1,7 +1,13 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AppState, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { createLogger } from '../../core/logger';
+import {
+  installDevVectorRoomKeys,
+  installRandomDevRoomKey,
+  runDevStartStopCycles,
+  setupDevEngineIdentity,
+} from '../../services/devNetHelpers';
 import {
   pingEngine,
   subscribeToEngineEvents,
@@ -12,6 +18,7 @@ import { EmptyState } from '../components/EmptyState';
 import { theme } from '../theme';
 
 const log = createLogger('ui/ChannelsScreen');
+const DEV_DEFAULT_ROOM_ID = 1;
 
 function formatEventLine(event: EngineEventPayload): string {
   if (event.type === 'ping_ack') {
@@ -19,6 +26,18 @@ function formatEventLine(event: EngineEventPayload): string {
   }
   if (event.type === 'state') {
     return event.reason ? `state · ${event.state} (${event.reason})` : `state · ${event.state}`;
+  }
+  if (event.type === 'peers') {
+    return `peers · count=${event.peers.length}`;
+  }
+  if (event.type === 'floor') {
+    return `floor · r=${event.roomId} ${event.status}${event.holderShortIdHex ? ` (${event.holderShortIdHex.slice(0, 8)})` : ''}`;
+  }
+  if (event.type === 'stats') {
+    return `stats · rxOk=${event.stats.rxOk} tcp=${event.tcpStats.activeLinks} wake=${event.schedulerWakeups}`;
+  }
+  if (event.type === 'tcp_link') {
+    return `tcp · ${event.action} ${event.linkId}${event.reason ? ` (${event.reason})` : ''}`;
   }
   return `error · ${event.code} · ${event.message}`;
 }
@@ -34,21 +53,36 @@ export function ChannelsScreen() {
   const batteryOptimizationIgnored = useEngineStore((s) => s.batteryOptimizationIgnored);
   const sdkInt = useEngineStore((s) => s.sdkInt);
   const events = useEngineStore((s) => s.events);
+  const netSnapshot = useEngineStore((s) => s.netSnapshot);
+  const devIdentity = useEngineStore((s) => s.devIdentity);
+  const devKeyInfo = useEngineStore((s) => s.devKeyInfo);
   const busy = useEngineStore((s) => s.busy);
   const lastPingResult = useEngineStore((s) => s.lastPingResult);
   const lastEvent = useEngineStore((s) => s.lastEvent);
   const lastError = useEngineStore((s) => s.lastError);
   const lastStartReason = useEngineStore((s) => s.lastStartReason);
+  const lastNetReason = useEngineStore((s) => s.lastNetReason);
 
   const setPingResult = useEngineStore((s) => s.setPingResult);
   const setLastError = useEngineStore((s) => s.setLastError);
+  const setDevIdentity = useEngineStore((s) => s.setDevIdentity);
+  const setDevKeyInfo = useEngineStore((s) => s.setDevKeyInfo);
   const handleEngineEvent = useEngineStore((s) => s.handleEngineEvent);
   const refreshStatus = useEngineStore((s) => s.refreshStatus);
+  const refreshNetSnapshot = useEngineStore((s) => s.refreshNetSnapshot);
   const start = useEngineStore((s) => s.start);
   const stop = useEngineStore((s) => s.stop);
+  const startDiscovery = useEngineStore((s) => s.startDiscovery);
+  const stopDiscovery = useEngineStore((s) => s.stopDiscovery);
+  const devPttDown = useEngineStore((s) => s.devPttDown);
+  const devPttUp = useEngineStore((s) => s.devPttUp);
+  const devSendFloorTest = useEngineStore((s) => s.devSendFloorTest);
   const requestRecordAudio = useEngineStore((s) => s.requestRecordAudio);
   const requestPostNotifications = useEngineStore((s) => s.requestPostNotifications);
+  const requestNearbyWifiDevices = useEngineStore((s) => s.requestNearbyWifiDevices);
   const openBatterySettings = useEngineStore((s) => s.openBatterySettings);
+
+  const [cycleReport, setCycleReport] = useState<string | null>(null);
 
   useEffect(() => {
     refreshStatus();
@@ -95,12 +129,89 @@ export function ChannelsScreen() {
     void requestPostNotifications();
   };
 
+  const handleRequestNearbyWifi = () => {
+    void requestNearbyWifiDevices();
+  };
+
   const handleOpenBatterySettings = () => {
     const opened = openBatterySettings();
     if (!opened) {
       setLastError('Could not open battery optimization settings');
     }
   };
+
+  const handleSetupDevIdentity = () => {
+    void setupDevEngineIdentity().then((res) => {
+      if (res.ok) {
+        setDevIdentity(res.identity);
+        setLastError(null);
+      } else {
+        setLastError(`setLocalIdentity: ${res.reason}`);
+      }
+      refreshNetSnapshot();
+    });
+  };
+
+  const handleSetRandomRoomKey = () => {
+    void installRandomDevRoomKey(DEV_DEFAULT_ROOM_ID, 0).then((res) => {
+      if (res.ok) {
+        setDevKeyInfo({ label: res.label, fingerprintHex: res.fingerprintHex });
+        setLastError(null);
+      } else {
+        setLastError(`setRoomKey: ${res.reason ?? 'FAILED'}`);
+      }
+      refreshNetSnapshot();
+    });
+  };
+
+  const handleLoadVectorKeys = () => {
+    void installDevVectorRoomKeys(20).then((res) => {
+      if (res.ok) {
+        setDevKeyInfo({
+          label: `vectors (${res.loadedCount} + crypto.json)`,
+          fingerprintHex: res.fingerprintHex,
+        });
+        setLastError(null);
+      } else {
+        setLastError(`vectorKeys: ${res.reason ?? 'FAILED'}`);
+      }
+      refreshNetSnapshot();
+    });
+  };
+
+  const handleStartDiscovery = () => {
+    void startDiscovery();
+  };
+
+  const handleStopDiscovery = () => {
+    void stopDiscovery();
+  };
+
+  const handleDevPttDown = () => {
+    void devPttDown(DEV_DEFAULT_ROOM_ID);
+  };
+
+  const handleDevPttUp = () => {
+    void devPttUp(DEV_DEFAULT_ROOM_ID);
+  };
+
+  const handleDevFloorTest = () => {
+    void devSendFloorTest(DEV_DEFAULT_ROOM_ID, 0, 250);
+  };
+
+  const handleRun10Cycles = () => {
+    setCycleReport('Running 10x start/stop...');
+    void runDevStartStopCycles(10).then((res) => {
+      if (res.ok) {
+        setCycleReport(`PASS: ${res.completed}/10 cycles clean`);
+      } else {
+        setCycleReport(`FAIL at #${res.failedAt}: ${res.reason ?? 'ERROR'}`);
+      }
+      refreshStatus();
+    });
+  };
+
+  const dropEntries = Object.entries(netSnapshot.stats.rxDropped);
 
   return (
     <ScrollView
@@ -175,6 +286,13 @@ export function ChannelsScreen() {
               </View>
             ) : null}
 
+            {lastNetReason !== null ? (
+              <View style={[styles.resultBox, styles.errorBox]} testID="engine-net-reason">
+                <Text style={styles.errorLabel}>NET ACTION REASON</Text>
+                <Text style={styles.errorText}>{lastNetReason}</Text>
+              </View>
+            ) : null}
+
             <View style={styles.sectionBox}>
               <Text style={styles.resultLabel}>PERMISSIONS &amp; POWER</Text>
 
@@ -220,6 +338,26 @@ export function ChannelsScreen() {
 
               <View style={styles.permRow}>
                 <View style={styles.permInfo}>
+                  <Text style={styles.permName}>NEARBY_WIFI_DEVICES</Text>
+                  <Text
+                    style={permissions.nearbyWifiDevices ? styles.permGranted : styles.permDenied}
+                    testID="perm-nearby-wifi-status"
+                  >
+                    {permissions.nearbyWifiDevices ? 'GRANTED' : 'DENIED'}
+                  </Text>
+                </View>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={handleRequestNearbyWifi}
+                  style={({ pressed }) => [styles.smallButton, pressed && styles.testButtonPressed]}
+                  testID="perm-nearby-wifi-btn"
+                >
+                  <Text style={styles.smallButtonText}>Request</Text>
+                </Pressable>
+              </View>
+
+              <View style={styles.permRow}>
+                <View style={styles.permInfo}>
                   <Text style={styles.permName}>Battery Optimization</Text>
                   <Text
                     style={batteryOptimizationIgnored ? styles.permGranted : styles.permDenied}
@@ -237,6 +375,180 @@ export function ChannelsScreen() {
                   <Text style={styles.smallButtonText}>Open battery settings</Text>
                 </Pressable>
               </View>
+            </View>
+
+            <View style={styles.sectionBox} testID="dev-net-section">
+              <Text style={styles.resultLabel}>LOCAL NETWORK &amp; DISCOVERY (DEV)</Text>
+              <Text style={styles.eventMono} testID="net-binding-summary">
+                {`ip=${netSnapshot.boundAddress ?? 'none'} udp=${netSnapshot.udpPort} tcp=${netSnapshot.tcpPort} disc=${netSnapshot.discoveryActive ? 'ON' : 'OFF'} inst=${netSnapshot.instanceName ?? '-'}`}
+              </Text>
+              <Text style={styles.eventMono} testID="net-id-summary">
+                {devIdentity
+                  ? `id=${devIdentity.shortIdHex} team=${devIdentity.teamIdHex.slice(0, 8)}`
+                  : 'id=unset'}
+              </Text>
+              <Text style={styles.eventMono} testID="net-key-summary">
+                {devKeyInfo
+                  ? `key=${devKeyInfo.label} fp=${devKeyInfo.fingerprintHex}`
+                  : 'key=none'}
+              </Text>
+
+              <View style={styles.buttonRow}>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={handleSetupDevIdentity}
+                  style={({ pressed }) => [
+                    styles.smallButton,
+                    styles.flexBtn,
+                    pressed && styles.testButtonPressed,
+                  ]}
+                  testID="dev-gen-id-btn"
+                >
+                  <Text style={styles.smallButtonText}>Gen Dev ID</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={handleSetRandomRoomKey}
+                  style={({ pressed }) => [
+                    styles.smallButton,
+                    styles.flexBtn,
+                    pressed && styles.testButtonPressed,
+                  ]}
+                  testID="dev-rand-key-btn"
+                >
+                  <Text style={styles.smallButtonText}>Rand Key</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={handleLoadVectorKeys}
+                  style={({ pressed }) => [
+                    styles.smallButton,
+                    styles.flexBtn,
+                    pressed && styles.testButtonPressed,
+                  ]}
+                  testID="dev-vec-keys-btn"
+                >
+                  <Text style={styles.smallButtonText}>Vec Keys (20)</Text>
+                </Pressable>
+              </View>
+
+              <View style={styles.buttonRow}>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={handleStartDiscovery}
+                  style={({ pressed }) => [
+                    styles.smallButton,
+                    styles.flexBtn,
+                    pressed && styles.testButtonPressed,
+                  ]}
+                  testID="dev-disc-start-btn"
+                >
+                  <Text style={styles.smallButtonText}>Start Disc</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={handleStopDiscovery}
+                  style={({ pressed }) => [
+                    styles.smallButton,
+                    styles.flexBtn,
+                    pressed && styles.testButtonPressed,
+                  ]}
+                  testID="dev-disc-stop-btn"
+                >
+                  <Text style={styles.smallButtonText}>Stop Disc</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={handleRun10Cycles}
+                  style={({ pressed }) => [
+                    styles.smallButton,
+                    styles.flexBtn,
+                    pressed && styles.testButtonPressed,
+                  ]}
+                  testID="dev-cycles-btn"
+                >
+                  <Text style={styles.smallButtonText}>10x Cycles</Text>
+                </Pressable>
+              </View>
+
+              {cycleReport !== null ? (
+                <Text style={styles.eventMono} testID="dev-cycles-report">
+                  {cycleReport}
+                </Text>
+              ) : null}
+
+              <View style={styles.buttonRow}>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={handleDevPttDown}
+                  style={({ pressed }) => [
+                    styles.smallButton,
+                    styles.flexBtn,
+                    pressed && styles.testButtonPressed,
+                  ]}
+                  testID="dev-ptt-down-btn"
+                >
+                  <Text style={styles.smallButtonText}>PTT Down</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={handleDevPttUp}
+                  style={({ pressed }) => [
+                    styles.smallButton,
+                    styles.flexBtn,
+                    pressed && styles.testButtonPressed,
+                  ]}
+                  testID="dev-ptt-up-btn"
+                >
+                  <Text style={styles.smallButtonText}>PTT Up</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={handleDevFloorTest}
+                  style={({ pressed }) => [
+                    styles.smallButton,
+                    styles.flexBtn,
+                    pressed && styles.testButtonPressed,
+                  ]}
+                  testID="dev-floor-test-btn"
+                >
+                  <Text style={styles.smallButtonText}>Floor Burst</Text>
+                </Pressable>
+              </View>
+
+              <Text style={styles.eventMono} testID="net-stats-line">
+                {`UDP rxOk=${netSnapshot.stats.rxOk} txF=${netSnapshot.stats.txFloorPackets} txV=${netSnapshot.stats.txVoicePackets} sent=${netSnapshot.stats.txDatagramsSent} err=${netSnapshot.stats.txSendErrors} wake=${netSnapshot.schedulerWakeups}`}
+              </Text>
+              <Text style={styles.eventMono} testID="net-drops-line">
+                {dropEntries.length === 0
+                  ? 'Drops: none'
+                  : `Drops: ${dropEntries.map(([k, v]) => `${k}=${v}`).join(' ')}`}
+              </Text>
+              <Text style={styles.eventMono} testID="net-tcp-line">
+                {`TCP act=${netSnapshot.tcpStats.activeLinks} hs=${netSnapshot.tcpStats.handshakeLinks} acc=${netSnapshot.tcpStats.acceptedTotal} rejHs=${netSnapshot.tcpStats.rejectedHandshakeCap} rejCap=${netSnapshot.tcpStats.rejectedLinkCap} fatal=${netSnapshot.tcpStats.closedFatal} to=${netSnapshot.tcpStats.closedTimeout}`}
+              </Text>
+
+              <Text style={styles.resultLabel}>{`FLOORS (${netSnapshot.floors.length})`}</Text>
+              {netSnapshot.floors.length === 0 ? (
+                <Text style={styles.eventTimestamp}>All rooms IDLE</Text>
+              ) : (
+                netSnapshot.floors.map((f) => (
+                  <Text key={`floor-${f.roomId}`} style={styles.eventMono}>
+                    {`r=${f.roomId} ${f.status} holder=${f.holderShortIdHex ?? '-'} prio=${f.priority ?? '-'}`}
+                  </Text>
+                ))
+              )}
+
+              <Text style={styles.resultLabel}>{`PEERS (${netSnapshot.peers.length})`}</Text>
+              {netSnapshot.peers.length === 0 ? (
+                <Text style={styles.eventTimestamp}>No discovered peers</Text>
+              ) : (
+                netSnapshot.peers.map((p) => (
+                  <Text key={p.peerIdHex} style={styles.eventMono}>
+                    {`${p.peerIdHex.slice(0, 12)}.. ${p.ip}:${p.udpPort} seen=${p.lastSeenMs}ms${p.authenticated ? ' AUTH' : ''}${p.shortIdCollision ? ' COL' : ''}`}
+                  </Text>
+                ))
+              )}
             </View>
 
             <View style={styles.sectionBox} testID="engine-events-list">
@@ -347,6 +659,10 @@ const styles = StyleSheet.create({
   buttonRow: {
     flexDirection: 'row',
     gap: theme.spacing.xs,
+  },
+  flexBtn: {
+    flex: 1,
+    alignItems: 'center',
   },
   actionButton: {
     flex: 1,

@@ -10,6 +10,8 @@ export type EngineStartFailureReason =
 export interface EnginePermissionsStatus {
   recordAudio: boolean;
   postNotifications: boolean;
+  nearbyWifiDevices: boolean;
+  localNetwork: boolean;
 }
 
 export interface EngineStatus {
@@ -29,6 +31,101 @@ export type EngineStartResult = { ok: true } | { ok: false; reason: EngineStartF
 
 export interface EngineStopResult {
   ok: true;
+}
+
+export type EngineNetActionResult = { ok: true } | { ok: false; reason: string };
+
+export interface SetLocalIdentityParams {
+  peerIdHex: string;
+  shortIdHex: string;
+  teamIdHex: string;
+  defaultPriority: number;
+}
+
+export interface SetRoomKeyParams {
+  roomId: number;
+  keyEpoch: number;
+  keyHex: string;
+}
+
+export interface RemoveRoomKeyParams {
+  roomId: number;
+  keyEpoch?: number;
+}
+
+export interface DevPttDownParams {
+  roomId: number;
+  priority?: number;
+}
+
+export interface DevPttUpParams {
+  roomId: number;
+}
+
+export interface DevSendFloorTestParams {
+  roomId: number;
+  priority?: number;
+  holdMs?: number;
+}
+
+export interface EnginePeerSnapshot {
+  peerIdHex: string;
+  shortIdHex: string;
+  ip: string;
+  udpPort: number;
+  tcpPort: number;
+  authenticated: boolean;
+  shortIdCollision: boolean;
+  lastSeenMs: number;
+}
+
+export type EngineFloorStatus = 'IDLE' | 'TALKING' | 'RECEIVING';
+
+export interface EngineRoomFloorSnapshot {
+  roomId: number;
+  status: EngineFloorStatus;
+  holderShortIdHex: string | null;
+  priority: number | null;
+}
+
+export interface EngineNetStats {
+  rxOk: number;
+  rxDropped: Record<string, number>;
+  txVoicePackets: number;
+  txFloorPackets: number;
+  txDatagramsSent: number;
+  txSendErrors: number;
+  txNoKeyDrops: number;
+  addressMismatches: number;
+  sessionRotations: number;
+  peerCount: number;
+  replayTableSize: number;
+  subkeyCacheSize: number;
+}
+
+export interface EngineTcpStats {
+  activeLinks: number;
+  handshakeLinks: number;
+  acceptedTotal: number;
+  rejectedLinkCap: number;
+  rejectedHandshakeCap: number;
+  closedFatal: number;
+  closedTimeout: number;
+  framesAssembled: number;
+}
+
+export interface EngineNetSnapshot {
+  running: boolean;
+  discoveryActive: boolean;
+  udpPort: number;
+  tcpPort: number;
+  boundAddress: string | null;
+  instanceName: string | null;
+  schedulerWakeups: number;
+  peers: EnginePeerSnapshot[];
+  floors: EngineRoomFloorSnapshot[];
+  stats: EngineNetStats;
+  tcpStats: EngineTcpStats;
 }
 
 export interface EnginePingAckEvent {
@@ -52,7 +149,45 @@ export interface EngineErrorEvent {
   tsMs: number;
 }
 
-export type EngineEventPayload = EnginePingAckEvent | EngineStateEvent | EngineErrorEvent;
+export interface EnginePeersEvent {
+  type: 'peers';
+  peers: EnginePeerSnapshot[];
+  tsMs: number;
+}
+
+export interface EngineFloorEvent {
+  type: 'floor';
+  roomId: number;
+  status: EngineFloorStatus;
+  holderShortIdHex: string | null;
+  priority: number | null;
+  tsMs: number;
+}
+
+export interface EngineStatsEvent {
+  type: 'stats';
+  stats: EngineNetStats;
+  tcpStats: EngineTcpStats;
+  schedulerWakeups: number;
+  tsMs: number;
+}
+
+export interface EngineTcpLinkEvent {
+  type: 'tcp_link';
+  action: 'accepted' | 'closed' | 'rejected';
+  linkId: string;
+  reason?: string;
+  tsMs: number;
+}
+
+export type EngineEventPayload =
+  | EnginePingAckEvent
+  | EngineStateEvent
+  | EngineErrorEvent
+  | EnginePeersEvent
+  | EngineFloorEvent
+  | EngineStatsEvent
+  | EngineTcpLinkEvent;
 
 export interface DevCryptoEnvelopeCase {
   id: string;

@@ -1,24 +1,46 @@
 import { create } from 'zustand';
 
 import {
+  createEmptyNetSnapshot,
+  devEnginePttDown,
+  devEnginePttUp,
+  devEngineSendFloorTest,
+  getEngineNetSnapshot,
   getEngineStatus,
   openBatterySettings as openNativeBatterySettings,
   startEngine,
+  startEngineDiscovery,
   stopEngine,
+  stopEngineDiscovery,
   type EngineEventPayload,
   type EngineLifecycleState,
+  type EngineNetActionResult,
+  type EngineNetSnapshot,
   type EnginePermissionsStatus,
   type EngineStartFailureReason,
   type EngineStartOptions,
   type EngineStartResult,
 } from '../services/engine';
 import {
+  requestLocalNetworkPermission,
+  requestNearbyWifiDevicesPermission,
   requestPostNotificationsPermission,
   requestRecordAudioPermission,
   type PermissionRequestOutcome,
 } from '../services/permissions';
 
 const MAX_RECENT_EVENTS = 20;
+
+export interface PublicDevIdentityInfo {
+  peerIdHex: string;
+  shortIdHex: string;
+  teamIdHex: string;
+}
+
+export interface PublicDevKeyInfo {
+  label: string;
+  fingerprintHex: string;
+}
 
 interface PublicEngineStoreState {
   state: EngineLifecycleState;
@@ -27,49 +49,79 @@ interface PublicEngineStoreState {
   batteryOptimizationIgnored: boolean;
   sdkInt: number;
   events: EngineEventPayload[];
+  netSnapshot: EngineNetSnapshot;
+  devIdentity: PublicDevIdentityInfo | null;
+  devKeyInfo: PublicDevKeyInfo | null;
   lastPingResult: string | null;
   lastEvent: EngineEventPayload | null;
   lastError: string | null;
   lastStartReason: EngineStartFailureReason | null;
+  lastNetReason: string | null;
   busy: boolean;
   setPingResult: (result: string) => void;
   setLastEvent: (event: EngineEventPayload) => void;
   setLastError: (error: string | null) => void;
+  setDevIdentity: (identity: PublicDevIdentityInfo | null) => void;
+  setDevKeyInfo: (info: PublicDevKeyInfo | null) => void;
   handleEngineEvent: (event: EngineEventPayload) => void;
   refreshStatus: () => void;
+  refreshNetSnapshot: () => void;
   start: (options?: EngineStartOptions) => Promise<EngineStartResult>;
   stop: () => Promise<void>;
+  startDiscovery: () => Promise<EngineNetActionResult>;
+  stopDiscovery: () => Promise<void>;
+  devPttDown: (roomId: number, priority?: number) => Promise<EngineNetActionResult>;
+  devPttUp: (roomId: number) => Promise<EngineNetActionResult>;
+  devSendFloorTest: (
+    roomId: number,
+    priority?: number,
+    holdMs?: number
+  ) => Promise<EngineNetActionResult>;
   requestRecordAudio: () => Promise<PermissionRequestOutcome>;
   requestPostNotifications: () => Promise<PermissionRequestOutcome>;
+  requestNearbyWifiDevices: () => Promise<PermissionRequestOutcome>;
+  requestLocalNetwork: () => Promise<PermissionRequestOutcome>;
   openBatterySettings: () => boolean;
   reset: () => void;
 }
 
-const INITIAL_DATA = {
-  state: 'STOPPED' as EngineLifecycleState,
-  sinceMs: 0,
-  permissions: {
-    recordAudio: false,
-    postNotifications: false,
-  },
-  batteryOptimizationIgnored: false,
-  sdkInt: 0,
-  events: [] as EngineEventPayload[],
-  lastPingResult: null as string | null,
-  lastEvent: null as EngineEventPayload | null,
-  lastError: null as string | null,
-  lastStartReason: null as EngineStartFailureReason | null,
-  busy: false,
-};
+function makeInitialData() {
+  return {
+    state: 'STOPPED' as EngineLifecycleState,
+    sinceMs: 0,
+    permissions: {
+      recordAudio: false,
+      postNotifications: false,
+      nearbyWifiDevices: false,
+      localNetwork: false,
+    },
+    batteryOptimizationIgnored: false,
+    sdkInt: 0,
+    events: [] as EngineEventPayload[],
+    netSnapshot: createEmptyNetSnapshot(),
+    devIdentity: null as PublicDevIdentityInfo | null,
+    devKeyInfo: null as PublicDevKeyInfo | null,
+    lastPingResult: null as string | null,
+    lastEvent: null as EngineEventPayload | null,
+    lastError: null as string | null,
+    lastStartReason: null as EngineStartFailureReason | null,
+    lastNetReason: null as string | null,
+    busy: false,
+  };
+}
 
 export const useEngineStore = create<PublicEngineStoreState>((set, get) => ({
-  ...INITIAL_DATA,
+  ...makeInitialData(),
 
   setPingResult: (result) => set({ lastPingResult: result, lastError: null }),
 
   setLastEvent: (event) => get().handleEngineEvent(event),
 
   setLastError: (error) => set({ lastError: error }),
+
+  setDevIdentity: (identity) => set({ devIdentity: identity }),
+
+  setDevKeyInfo: (info) => set({ devKeyInfo: info }),
 
   handleEngineEvent: (event) =>
     set((prev) => {
@@ -91,6 +143,51 @@ export const useEngineStore = create<PublicEngineStoreState>((set, get) => ({
           events: nextEvents,
         };
       }
+      if (event.type === 'peers') {
+        return {
+          ...prev,
+          lastEvent: event,
+          events: nextEvents,
+          netSnapshot: {
+            ...prev.netSnapshot,
+            peers: event.peers,
+          },
+        };
+      }
+      if (event.type === 'floor') {
+        const others = prev.netSnapshot.floors.filter((f) => f.roomId !== event.roomId);
+        const updated = [
+          ...others,
+          {
+            roomId: event.roomId,
+            status: event.status,
+            holderShortIdHex: event.holderShortIdHex,
+            priority: event.priority,
+          },
+        ].sort((a, b) => a.roomId - b.roomId);
+        return {
+          ...prev,
+          lastEvent: event,
+          events: nextEvents,
+          netSnapshot: {
+            ...prev.netSnapshot,
+            floors: updated,
+          },
+        };
+      }
+      if (event.type === 'stats') {
+        return {
+          ...prev,
+          lastEvent: event,
+          events: nextEvents,
+          netSnapshot: {
+            ...prev.netSnapshot,
+            stats: event.stats,
+            tcpStats: event.tcpStats,
+            schedulerWakeups: event.schedulerWakeups,
+          },
+        };
+      }
       return {
         ...prev,
         lastEvent: event,
@@ -100,19 +197,27 @@ export const useEngineStore = create<PublicEngineStoreState>((set, get) => ({
 
   refreshStatus: () => {
     const status = getEngineStatus();
+    const netSnapshot = getEngineNetSnapshot();
     set({
       state: status.state,
       sinceMs: status.sinceMs,
       permissions: { ...status.permissions },
       batteryOptimizationIgnored: status.batteryOptimizationIgnored,
       sdkInt: status.sdkInt,
+      netSnapshot,
     });
+  },
+
+  refreshNetSnapshot: () => {
+    const netSnapshot = getEngineNetSnapshot();
+    set({ netSnapshot });
   },
 
   start: async (options) => {
     set({ busy: true });
     const result = await startEngine(options);
     const status = getEngineStatus();
+    const netSnapshot = getEngineNetSnapshot();
     if (result.ok) {
       set({
         busy: false,
@@ -121,6 +226,7 @@ export const useEngineStore = create<PublicEngineStoreState>((set, get) => ({
         permissions: { ...status.permissions },
         batteryOptimizationIgnored: status.batteryOptimizationIgnored,
         sdkInt: status.sdkInt,
+        netSnapshot,
         lastStartReason: null,
         lastError: null,
       });
@@ -132,6 +238,7 @@ export const useEngineStore = create<PublicEngineStoreState>((set, get) => ({
         permissions: { ...status.permissions },
         batteryOptimizationIgnored: status.batteryOptimizationIgnored,
         sdkInt: status.sdkInt,
+        netSnapshot,
         lastStartReason: result.reason,
         lastError: result.reason,
       });
@@ -143,6 +250,7 @@ export const useEngineStore = create<PublicEngineStoreState>((set, get) => ({
     set({ busy: true });
     await stopEngine();
     const status = getEngineStatus();
+    const netSnapshot = getEngineNetSnapshot();
     set({
       busy: false,
       state: status.state,
@@ -150,7 +258,52 @@ export const useEngineStore = create<PublicEngineStoreState>((set, get) => ({
       permissions: { ...status.permissions },
       batteryOptimizationIgnored: status.batteryOptimizationIgnored,
       sdkInt: status.sdkInt,
+      netSnapshot,
+      devKeyInfo: null,
     });
+  },
+
+  startDiscovery: async () => {
+    const res = await startEngineDiscovery();
+    const netSnapshot = getEngineNetSnapshot();
+    set({
+      netSnapshot,
+      lastNetReason: res.ok ? null : res.reason,
+      lastError: res.ok ? get().lastError : res.reason,
+    });
+    return res;
+  },
+
+  stopDiscovery: async () => {
+    await stopEngineDiscovery();
+    set({ netSnapshot: getEngineNetSnapshot(), lastNetReason: null });
+  },
+
+  devPttDown: async (roomId, priority) => {
+    const res = await devEnginePttDown({ roomId, priority });
+    set({
+      netSnapshot: getEngineNetSnapshot(),
+      lastNetReason: res.ok ? null : res.reason,
+    });
+    return res;
+  },
+
+  devPttUp: async (roomId) => {
+    const res = await devEnginePttUp({ roomId });
+    set({
+      netSnapshot: getEngineNetSnapshot(),
+      lastNetReason: res.ok ? null : res.reason,
+    });
+    return res;
+  },
+
+  devSendFloorTest: async (roomId, priority, holdMs) => {
+    const res = await devEngineSendFloorTest({ roomId, priority, holdMs });
+    set({
+      netSnapshot: getEngineNetSnapshot(),
+      lastNetReason: res.ok ? null : res.reason,
+    });
+    return res;
   },
 
   requestRecordAudio: async () => {
@@ -165,12 +318,19 @@ export const useEngineStore = create<PublicEngineStoreState>((set, get) => ({
     return outcome;
   },
 
+  requestNearbyWifiDevices: async () => {
+    const outcome = await requestNearbyWifiDevicesPermission();
+    get().refreshStatus();
+    return outcome;
+  },
+
+  requestLocalNetwork: async () => {
+    const outcome = await requestLocalNetworkPermission();
+    get().refreshStatus();
+    return outcome;
+  },
+
   openBatterySettings: () => openNativeBatterySettings(),
 
-  reset: () =>
-    set({
-      ...INITIAL_DATA,
-      permissions: { ...INITIAL_DATA.permissions },
-      events: [],
-    }),
+  reset: () => set(makeInitialData()),
 }));
