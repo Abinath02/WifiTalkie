@@ -157,6 +157,29 @@ export const useEngineStore = create<PublicEngineStoreState>((set, get) => ({
 
   handleEngineEvent: (event) => {
     linkService.handleEngineEvent(event);
+    if (event.type === 'linkMessage') {
+      // High-rate app traffic (sync / live / ctrl): never re-render the store per message.
+      // Link counters reach the UI through LinkService's coalesced state subscription.
+      return;
+    }
+    if (event.type === 'stats') {
+      // Periodic telemetry: touch ONLY the stats fields so that subscribers of linkState,
+      // events, peers or floors do not re-render. Rebuilding linkState / the events list per
+      // stats tick re-rendered the whole DEV ChannelsScreen and stalled the JS thread
+      // (~350 ms per tick on the A21s), delaying link messages and SQLite awaits.
+      set((prev) => ({
+        netSnapshot: {
+          ...prev.netSnapshot,
+          stats: event.stats,
+          tcpStats: event.tcpStats,
+          voiceRxStats: event.voiceRxStats ?? prev.netSnapshot.voiceRxStats ?? [],
+          voiceTxStats: event.voiceTxStats ?? prev.netSnapshot.voiceTxStats,
+          voiceRxAccounting: event.voiceRxAccounting ?? prev.netSnapshot.voiceRxAccounting,
+          schedulerWakeups: event.schedulerWakeups,
+        },
+      }));
+      return;
+    }
     const nextLinkState = linkService.getPublicState();
     set((prev) => {
       const nextEvents = [event, ...prev.events].slice(0, MAX_RECENT_EVENTS);
@@ -219,23 +242,6 @@ export const useEngineStore = create<PublicEngineStoreState>((set, get) => ({
           netSnapshot: {
             ...prev.netSnapshot,
             floors: updated,
-          },
-        };
-      }
-      if (event.type === 'stats') {
-        return {
-          ...prev,
-          linkState: nextLinkState,
-          lastEvent: event,
-          events: nextEvents,
-          netSnapshot: {
-            ...prev.netSnapshot,
-            stats: event.stats,
-            tcpStats: event.tcpStats,
-            voiceRxStats: event.voiceRxStats ?? prev.netSnapshot.voiceRxStats ?? [],
-            voiceTxStats: event.voiceTxStats ?? prev.netSnapshot.voiceTxStats,
-            voiceRxAccounting: event.voiceRxAccounting ?? prev.netSnapshot.voiceRxAccounting,
-            schedulerWakeups: event.schedulerWakeups,
           },
         };
       }

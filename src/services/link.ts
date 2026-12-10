@@ -61,6 +61,9 @@ export type LinkChannelValue = (typeof LinkChannel)[keyof typeof LinkChannel];
 /** Largest body one channel message can carry (native cap minus the 1 B channel tag). */
 export const LINK_MAX_MESSAGE_BYTES = LINK_NATIVE_MAX_MESSAGE_BYTES - 1; // 65,534
 
+/** Max UI state emit rate for message-counter-only changes. */
+export const LINK_STATE_COALESCE_MS = 250;
+
 /** Size of the DEV test batch's big payload (kept at 4 KiB so old device checks stay comparable). */
 export const LINK_TEST_BIG_PAYLOAD_BYTES = 4_096;
 
@@ -274,6 +277,7 @@ export class LinkService {
   private readonly channelListeners = new Map<LinkChannelValue, Set<LinkChannelListener>>();
   private readonly lifecycleListeners = new Set<(event: LinkLifecycleEvent) => void>();
   private readonly announcedEstablished = new Set<string>();
+  private cancelCoalescedEmit: (() => void) | null = null;
 
   private readonly links = new Map<string, PublicLinkInfo>();
   private readonly activeHandshakes = new Map<string, ActiveHandshakeEntry>();
@@ -381,7 +385,7 @@ export class LinkService {
         ...this.publicState,
         totalTxMessages: this.publicState.totalTxMessages + 1,
       };
-      this.emitState();
+      this.emitStateCoalesced();
     }
     return res;
   }
@@ -1119,7 +1123,7 @@ export class LinkService {
       ...this.publicState,
       totalRxMessages: this.publicState.totalRxMessages + 1,
     };
-    this.emitState();
+    this.emitStateCoalesced();
     if (tag === LinkChannel.DEV) {
       for (const listener of this.messageListeners) {
         try {
@@ -1258,7 +1262,26 @@ export class LinkService {
     }
   }
 
+  /**
+   * Message counters change at link speed; re-rendering the UI per message blocks the JS thread
+   * (measured ~750 ms ping RTT on the A21s dev build). Counter-only changes emit at most every
+   * LINK_STATE_COALESCE_MS; any structural emitState() flushes immediately.
+   */
+  private emitStateCoalesced(): void {
+    if (this.cancelCoalescedEmit !== null) {
+      return;
+    }
+    this.cancelCoalescedEmit = this.scheduleRetryFn(() => {
+      this.cancelCoalescedEmit = null;
+      this.emitState();
+    }, LINK_STATE_COALESCE_MS);
+  }
+
   private emitState(): void {
+    if (this.cancelCoalescedEmit !== null) {
+      this.cancelCoalescedEmit();
+      this.cancelCoalescedEmit = null;
+    }
     const snap = this.getPublicState();
     for (const listener of this.stateListeners) {
       try {

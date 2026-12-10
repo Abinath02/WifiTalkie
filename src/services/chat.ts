@@ -90,8 +90,6 @@ export interface LiveIngestSummary {
   conflicts: number;
   /** True when a gap or unknown author cert was found: run a full delta sync with that peer. */
   needsResync: boolean;
-  /** Public summaries of the newly stored messages (for UI + latency acks). */
-  messages: PublicTimelineMessage[];
 }
 
 /** Listener for locally signed entries: `frame` is a ready ENTRIES frame (signed, public data). */
@@ -175,6 +173,31 @@ export class ChatService {
     this.dirStorage = new SqliteDirectoryStorage(db);
     this.metaStorage = new SqliteMetaStorage(db);
     return { ok: true, value: db };
+  }
+
+  /**
+   * Hot-path variant: once the identity context is hydrated (directory + writer + DB), reuse it
+   * without re-reading SecureStore. Re-reading costs ~1 s per call on the A21s (several Keystore
+   * reads + key derivations) and made live-push ingest queue up. The context is dropped by
+   * markIdentityBornWithDb(), close(), wipe() and invalidateIdentityContext().
+   */
+  private async ensureIdentityContext(): Promise<ChatResult<boolean>> {
+    if (
+      this.db !== null &&
+      this.directory !== null &&
+      this.writer !== null &&
+      this.selfPeerIdHex !== null
+    ) {
+      return { ok: true, value: true };
+    }
+    return this.syncIdentityContext();
+  }
+
+  /** Forces the next call to re-read identity (e.g. after room keys or team membership change). */
+  public invalidateIdentityContext(): void {
+    this.directory = null;
+    this.writer = null;
+    this.selfPeerIdHex = null;
   }
 
   private async syncIdentityContext(): Promise<ChatResult<boolean>> {
@@ -266,7 +289,7 @@ export class ChatService {
     budget?: Partial<SyncBudget>,
     maxFrameSize?: number
   ): Promise<ChatResult<SyncSession>> {
-    const ctx = await this.syncIdentityContext();
+    const ctx = await this.ensureIdentityContext();
     if (!ctx.ok) {
       return ctx;
     }
@@ -317,7 +340,7 @@ export class ChatService {
    * Never throws on untrusted bytes.
    */
   public async ingestLiveEntriesFrame(frame: Uint8Array): Promise<ChatResult<LiveIngestSummary>> {
-    const ctx = await this.syncIdentityContext();
+    const ctx = await this.ensureIdentityContext();
     if (!ctx.ok) {
       return ctx;
     }
@@ -338,17 +361,7 @@ export class ChatService {
     if (!res.ok) {
       return chatErr('INVALID_TEXT', 'Rejected live frame', res.reason);
     }
-    const messages: PublicTimelineMessage[] = [];
-    for (const run of res.ingest.runs) {
-      if (run.status !== 'ACCEPTED') {
-        continue;
-      }
-      // Fetch the stored entries of this run so the UI and latency acks can see them.
-      const range = await this.logStore.getRange(run.roomId, run.author, run.fromSeq, run.count);
-      for (const entry of range) {
-        messages.push(this.entryToPublicMessage(entry));
-      }
-    }
+    // Timeline subscribers re-read the page themselves; no per-run getRange on this hot path.
     if (res.ingest.totalStored > 0) {
       this.notifyTimelineChanged();
     }
@@ -358,7 +371,6 @@ export class ChatService {
         stored: res.ingest.totalStored,
         conflicts: res.ingest.conflicts.length,
         needsResync: res.wantFrame !== null,
-        messages,
       },
     };
   }
@@ -403,7 +415,7 @@ export class ChatService {
    * Fails with `OWN_HEAD_UNKNOWN` if identity exists but `meta.own_stream_ok` is missing.
    */
   public async sendText(roomId: number, text: string): Promise<ChatResult<PublicTimelineMessage>> {
-    const ctx = await this.syncIdentityContext();
+    const ctx = await this.ensureIdentityContext();
     if (!ctx.ok) {
       return ctx;
     }
@@ -468,7 +480,7 @@ export class ChatService {
     cursor?: TimelineKey,
     limit = 50
   ): Promise<ChatResult<PublicTimelinePage>> {
-    const ctx = await this.syncIdentityContext();
+    const ctx = await this.ensureIdentityContext();
     if (!ctx.ok) {
       return ctx;
     }

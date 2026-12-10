@@ -323,6 +323,16 @@ export class LinkSyncService {
     };
   }
 
+  /** Clears latency windows (ack / ingest / ping) on every link, on this phone only. */
+  public resetLatencyStats(): void {
+    for (const e of this.entries.values()) {
+      e.ackRtt.length = 0;
+      e.ingestMs.length = 0;
+      e.pingRtt.length = 0;
+    }
+    this.emit();
+  }
+
   /** Starts (or restarts) a delta sync on `linkId`. Only the link initiator drives syncIds. */
   public async requestSync(linkId: string): Promise<void> {
     const e = this.entries.get(linkId);

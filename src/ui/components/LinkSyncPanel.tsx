@@ -9,6 +9,8 @@ import { theme } from '../theme';
 const ROOM_ID = 1;
 const BURST_COUNT = 20;
 const BURST_GAP_MS = 150;
+const SLOW_COUNT = 5;
+const SLOW_GAP_MS = 2_000;
 
 function fmtLat(name: string, s: LatencyStats): string {
   if (s.count === 0) {
@@ -31,6 +33,23 @@ function fmtRun(run: PublicSyncRun | null): string {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Sends `count` chat messages `gapMs` apart after clearing this phone's latency window. */
+async function sendSeries(count: number, gapMs: number): Promise<string> {
+  linkSyncService.resetLatencyStats();
+  let ok = 0;
+  let firstErr: string | null = null;
+  for (let i = 0; i < count; i += 1) {
+    const res = await chatService.sendText(ROOM_ID, `lat-${Date.now()}-${i}`);
+    if (res.ok) {
+      ok += 1;
+    } else if (firstErr === null) {
+      firstErr = res.error.code;
+    }
+    await sleep(gapMs);
+  }
+  return `Chat x${count}/${gapMs}ms: sent=${ok}${firstErr ? ` err=${firstErr}` : ''}`;
 }
 
 /**
@@ -82,20 +101,13 @@ export function LinkSyncPanel() {
     setReport(res ? `Fire@T leader done rtt=${res.rttMs}ms late=${res.lateMs}ms` : 'Fire@T failed');
   };
 
-  const onBurst = async () => {
-    let ok = 0;
-    let firstErr: string | null = null;
-    for (let i = 0; i < BURST_COUNT; i += 1) {
-      const res = await chatService.sendText(ROOM_ID, `lat-${Date.now()}-${i}`);
-      if (res.ok) {
-        ok += 1;
-      } else if (firstErr === null) {
-        firstErr = res.error.code;
-      }
-      await sleep(BURST_GAP_MS);
-    }
-    setReport(`Chat x${BURST_COUNT}: sent=${ok}${firstErr ? ` err=${firstErr}` : ''}`);
+  const onReset = async () => {
+    linkSyncService.resetLatencyStats();
+    setReport('Latency stats reset');
   };
+
+  const onBurst = async () => setReport(await sendSeries(BURST_COUNT, BURST_GAP_MS));
+  const onSlow = async () => setReport(await sendSeries(SLOW_COUNT, SLOW_GAP_MS));
 
   return (
     <View style={styles.box} testID="dev-linksync-section">
@@ -134,24 +146,32 @@ export function LinkSyncPanel() {
           {report}
         </Text>
       ) : null}
-      <View style={styles.row}>
-        {[
+      {[
+        [
           { label: 'Resync', id: 'dev-linksync-resync-btn', fn: onResync },
           { label: 'Ping x10', id: 'dev-linksync-ping-btn', fn: onPing },
           { label: 'Fire@T', id: 'dev-linksync-fire-btn', fn: onFire },
+        ],
+        [
           { label: `Chat x${BURST_COUNT}`, id: 'dev-linksync-burst-btn', fn: onBurst },
-        ].map((b) => (
-          <Pressable
-            key={b.id}
-            accessibilityRole="button"
-            onPress={() => void b.fn()}
-            style={({ pressed }) => [styles.btn, pressed && styles.pressed]}
-            testID={b.id}
-          >
-            <Text style={styles.btnText}>{b.label}</Text>
-          </Pressable>
-        ))}
-      </View>
+          { label: `Chat x${SLOW_COUNT} slow`, id: 'dev-linksync-slow-btn', fn: onSlow },
+          { label: 'Reset stats', id: 'dev-linksync-reset-btn', fn: onReset },
+        ],
+      ].map((row, idx) => (
+        <View key={idx} style={styles.row}>
+          {row.map((b) => (
+            <Pressable
+              key={b.id}
+              accessibilityRole="button"
+              onPress={() => void b.fn()}
+              style={({ pressed }) => [styles.btn, pressed && styles.pressed]}
+              testID={b.id}
+            >
+              <Text style={styles.btnText}>{b.label}</Text>
+            </Pressable>
+          ))}
+        </View>
+      ))}
     </View>
   );
 }
