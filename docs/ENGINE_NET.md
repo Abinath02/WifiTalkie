@@ -242,3 +242,14 @@ Pure Node.js (built-in `dgram`, `net`, `fs` only; excluded from the Expo app bun
 
 - `scripts/dev/udp-inject.mjs`: sends exact sealed packets from `spec/vectors/envelope_random.json` or `spec/vectors/crypto.json`, prints `(roomId, keyEpoch, roomKeyHex)` for DEV loading, and supports replay, single-bit tamper, unknown-room, and wrong-epoch injection.
 - `scripts/dev/tcp-probe.mjs`: exercises the 5 `TcpLinkManager` / `FrameAssembler` hostile scenarios (oversize header, `RECORD` during `HANDSHAKE`, 6 idle connections vs 4-handshake cap + deadline, random garbage, and 17+ connection link cap).
+- **mDNS browse note**: `dns-sd` is not installed on this Windows host, so PC-side mDNS browsing was not verified; on-device NSD registration and TXT attributes (`v=1`, `pid`, `tag`, `tcp=50015`, `udp=50005`) were verified directly via `adb shell dumpsys servicediscovery` on Galaxy A16 (SDK 36).
+
+### 12.7 Single-Phone Verification Summary (Galaxy A16, Android 16 / SDK 36, DEV)
+
+- Bound UDP `50005` (`udp6:C355`) and TCP `50015` (`tcp6:C35F`) verified under app UID `10230` (`wlan0` `172.20.10.5/28`), cleanly released on `stop()`, and cleanly rebound on restart (`SO_REUSEADDR`) across 10 consecutive start/stop cycles (`FDs` 197 -> 194, `Threads` 63 -> 64, zero `EADDRINUSE`).
+- PC `udp-inject.mjs` suite: `rxOk=20`, `REPLAY_DUPLICATE=1`, `AUTH_FAILED=1`, `UNKNOWN_KEY=2` (unknown room + wrong epoch).
+- PC `tcp-probe.mjs` scenarios 1–5: all PASS (`Threads` 65 -> 65, zero leaks).
+- 60-second idle window (`RUNNING`, all rooms `IDLE`): `schedulerWakeups = 0` (`0 -> 0`).
+- Key hygiene: 0 key matches across 31.3 MB of full device `logcat` for all 21 loaded vector room keys.
+- Permission denial: revoking `NEARBY_WIFI_DEVICES` returns typed `PERMISSION_NEARBY_WIFI_DENIED` without crashing.
+- Not verified: no-Wi-Fi-network case, PC `dns-sd` browse, and Android API 24–33 / API 37 runtime behavior.
