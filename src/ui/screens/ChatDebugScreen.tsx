@@ -20,6 +20,7 @@ import {
   type ChatBenchmarksReport,
   type StandaloneSendTextReport,
 } from '../../services/chatBenchmarks';
+import { chatService } from '../../services/chat';
 import { copyTextToClipboard } from '../../services/clipboard';
 import { deleteExpoSqlDatabase, openExpoSqlDatabase } from '../../services/expoSql';
 import { useChatStore } from '../../state/useChatStore';
@@ -77,6 +78,26 @@ export function ChatDebugScreen({ onClose }: ChatDebugScreenProps) {
 
   useEffect(() => {
     void refresh();
+  }, [refresh]);
+
+  // Live push / link sync can change the timeline at any time: coalesce refreshes to one per 250 ms.
+  useEffect(() => {
+    let pending: ReturnType<typeof setTimeout> | null = null;
+    const unsub = chatService.subscribeTimeline(() => {
+      if (pending !== null) {
+        return;
+      }
+      pending = setTimeout(() => {
+        pending = null;
+        void refresh();
+      }, 250);
+    });
+    return () => {
+      unsub();
+      if (pending !== null) {
+        clearTimeout(pending);
+      }
+    };
   }, [refresh]);
 
   useEffect(() => {

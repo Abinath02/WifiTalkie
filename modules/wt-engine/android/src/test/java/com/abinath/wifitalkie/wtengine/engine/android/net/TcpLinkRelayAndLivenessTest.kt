@@ -141,10 +141,11 @@ class TcpLinkRelayAndLivenessTest {
         client.setSessionKeys(clientLinkId, "initiator", kI2R, kR2I, peerBHex)
       )
 
-      // Oversized message (> 4096) rejected without closing channel
+      // Oversized message (> 65,535 B app payload) rejected without closing channel
+      assertEquals(65_535, TcpLinkManager.MAX_APP_MESSAGE_BYTES)
       assertEquals(
         TcpLinkActionResult.Err(TcpLinkManager.REASON_MESSAGE_TOO_LARGE),
-        client.sendMessage(clientLinkId, ByteArray(4_097) { 1 })
+        client.sendMessage(clientLinkId, ByteArray(65_536) { 1 })
       )
 
       // Send 0-byte msg BEFORE server finishes setSessionKeys to verify HS3->ESTABLISHED race safety!
@@ -164,8 +165,8 @@ class TcpLinkRelayAndLivenessTest {
           0 -> 0
           1 -> 1
           2 -> 4_096
-          3 -> 64
-          else -> 512
+          3 -> if (i % 50 == 3) 65_535 else 64 // max: 4 RECORD fragments
+          else -> if (i % 50 == 4) 16_383 else 512 // inner tag makes this exactly 1 full chunk
         }
         val msgC = ByteArray(len) { idx -> ((i * 13 + idx) and 0xFF).toByte() }
         expectedToServer.add(msgC)
@@ -182,8 +183,8 @@ class TcpLinkRelayAndLivenessTest {
           0 -> 0
           1 -> 1
           2 -> 4_096
-          3 -> 37
-          else -> 1_024
+          3 -> if (i % 50 == 3) 65_535 else 37
+          else -> if (i % 50 == 4) 16_384 else 1_024 // 16,385 B framed -> 2 fragments
         }
         val msgS = ByteArray(len) { idx -> ((i * 29 + idx + 7) and 0xFF).toByte() }
         expectedToClient.add(msgS)

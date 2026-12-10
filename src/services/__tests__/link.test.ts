@@ -255,7 +255,8 @@ class FakeNativeNetwork {
         }
         const msgBytes =
           params.messageHex.length === 0 ? new Uint8Array(0) : hexToBytes(params.messageHex);
-        if (msgBytes.byteLength > 4_096) {
+        // Mirrors TcpLinkManager.MAX_APP_MESSAGE_BYTES (65,536 channel max - 1 B native tag).
+        if (msgBytes.byteLength > 65_535) {
           return { ok: false, reason: 'MESSAGE_TOO_LARGE' };
         }
         const sealed = ep.channel.seal(msgBytes);

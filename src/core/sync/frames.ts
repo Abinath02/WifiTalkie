@@ -38,6 +38,16 @@ const WANT_STREAM_ITEM_SIZE = 42; // 4 roomId + 32 author + 4 fromSeq + 2 maxCou
 const CERT_MIN_WIRE_SIZE = CERT_MIN_STRUCTURAL_SIZE + 1; // 172 (nameLen >= 1)
 const CERT_MAX_WIRE_SIZE = CERT_MIN_STRUCTURAL_SIZE + CERT_MAX_NAME_BYTES; // 203
 
+/** Smallest page body a transport may request: must still fit one max-size entry. */
+export const MIN_PAGE_BODY = 3 + 2 + ENTRY_MAX_SIZE;
+
+function clampMaxBody(maxBody: number): number {
+  if (!Number.isInteger(maxBody) || maxBody < MIN_PAGE_BODY) {
+    throw new RangeError(`maxBody must be an integer >= ${MIN_PAGE_BODY}`);
+  }
+  return maxBody > MAX_FRAME_BODY ? MAX_FRAME_BODY : maxBody;
+}
+
 function wrapFrame(type: FrameTypeValue, body: Uint8Array): Uint8Array {
   if (body.byteLength > MAX_FRAME_BODY) {
     throw new RangeError(`Frame body ${body.byteLength} exceeds max ${MAX_FRAME_BODY}`);
@@ -216,12 +226,17 @@ export function decodeSummaryBody(body: Uint8Array): DecodeBodyResult<SummaryBod
 /**
  * Paginates a full directory summary + stream head list into 1 or more SUMMARY frames,
  * respecting the 64 KiB frame limit and max 256 stream items per frame.
+ *
+ * `maxBody` lets a transport with a smaller message budget (e.g. the TCP link, which spends 2 B
+ * on tags) ask for smaller pages. It can only shrink pages; decoders still accept MAX_FRAME_BODY.
  */
 export function encodeSummaryPages(
   teamId: Uint8Array,
   dirSummary: DirectorySummary,
-  streams: readonly StreamHead[]
+  streams: readonly StreamHead[],
+  maxBody: number = MAX_FRAME_BODY
 ): Uint8Array[] {
+  const limit = clampMaxBody(maxBody);
   const frames: Uint8Array[] = [];
   let dirIdx = 0;
   let revIdx = 0;
@@ -233,7 +248,7 @@ export function encodeSummaryPages(
     const pageRev = [];
     const pageStreams = [];
 
-    while (dirIdx < dirSummary.certs.length && used + SUMMARY_DIR_ITEM_SIZE <= MAX_FRAME_BODY) {
+    while (dirIdx < dirSummary.certs.length && used + SUMMARY_DIR_ITEM_SIZE <= limit) {
       pageDir.push(dirSummary.certs[dirIdx]);
       dirIdx += 1;
       used += SUMMARY_DIR_ITEM_SIZE;
@@ -242,7 +257,7 @@ export function encodeSummaryPages(
     while (
       dirIdx === dirSummary.certs.length &&
       revIdx < dirSummary.revocations.length &&
-      used + SUMMARY_REV_ITEM_SIZE <= MAX_FRAME_BODY
+      used + SUMMARY_REV_ITEM_SIZE <= limit
     ) {
       pageRev.push(dirSummary.revocations[revIdx]);
       revIdx += 1;
@@ -254,7 +269,7 @@ export function encodeSummaryPages(
       revIdx === dirSummary.revocations.length &&
       streamIdx < streams.length &&
       pageStreams.length < MAX_SUMMARY_STREAMS &&
-      used + SUMMARY_STREAM_ITEM_SIZE <= MAX_FRAME_BODY
+      used + SUMMARY_STREAM_ITEM_SIZE <= limit
     ) {
       pageStreams.push(streams[streamIdx]);
       streamIdx += 1;
@@ -646,7 +661,11 @@ export function decodeEntriesBody(body: Uint8Array): DecodeBodyResult<EntriesBod
 /**
  * Packs raw entries into one or more ENTRIES frames (max 64 KiB and max 512 entries per frame).
  */
-export function encodeEntriesPages(rawEntries: readonly Uint8Array[]): Uint8Array[] {
+export function encodeEntriesPages(
+  rawEntries: readonly Uint8Array[],
+  maxBody: number = MAX_FRAME_BODY
+): Uint8Array[] {
+  const limit = clampMaxBody(maxBody);
   if (rawEntries.length === 0) {
     return [encodeEntriesFrame({ entries: [], more: false })];
   }
@@ -658,7 +677,7 @@ export function encodeEntriesPages(rawEntries: readonly Uint8Array[]): Uint8Arra
     while (
       idx < rawEntries.length &&
       page.length < MAX_ENTRIES_PER_FRAME &&
-      used + 2 + rawEntries[idx].byteLength <= MAX_FRAME_BODY
+      used + 2 + rawEntries[idx].byteLength <= limit
     ) {
       page.push(rawEntries[idx]);
       used += 2 + rawEntries[idx].byteLength;

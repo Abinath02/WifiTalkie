@@ -15,6 +15,7 @@ import {
 import { linkService, roleLabel } from '../../services/link';
 import { useEngineStore } from '../../state/useEngineStore';
 import { EmptyState } from '../components/EmptyState';
+import { LinkSyncPanel } from '../components/LinkSyncPanel';
 import { theme } from '../theme';
 
 const log = createLogger('ui/ChannelsScreen');
@@ -682,6 +683,8 @@ export function ChannelsScreen() {
                   {cycleReport}
                 </Text>
               ) : null}
+
+              <LinkSyncPanel />
 
               <View style={styles.buttonRow}>
                 <Pressable
