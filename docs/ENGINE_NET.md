@@ -336,3 +336,10 @@ JS derives the local floor priority from the verified member certificate (`Ident
   - `framesReceived`: total delivered voice frames from this sender.
   - `seqGaps`: count of missing `u32` voice sequence numbers detected (`delta > 1` within same `sessionId`, reset when `sessionId` rotates).
   - `interArrivalMeanMs`, `interArrivalP95Ms`, `interArrivalMaxMs`: computed from a bounded ring of inter-arrival deltas (last `2,048` deltas, `nowMs - prevArrivalMs` within the same `sessionId`).
+
+### 13.6 DEV Paste Relay (`scripts/dev/paste-relay.mjs`)
+
+- **Purpose**: Moves onboarding text payloads (`WTINV1:`, `WTREQ1:`, `WTWEL1:`) between two USB-connected test phones without manual typing or flaky `adb shell input text`.
+- **Host server**: `node scripts/dev/paste-relay.mjs` binds strictly to `127.0.0.1:8099` (Node built-ins only, `PUT /slot/<name>` and `GET /slot/<name>`, plain text, max `64 KiB`).
+- **Device wiring**: Run `adb -s <serial> reverse tcp:8099 tcp:8099` for each phone. Debug builds already enable `android:usesCleartextTraffic="true"` in `android/app/src/debug/AndroidManifest.xml` (release builds do not, and all relay UI/fetch code on `IdentityDebugScreen` is gated under `__DEV__`).
+- **UI**: `IdentityDebugScreen` exposes `"Put to relay"` / `"Get from relay"` buttons for slots `invite`, `request`, and `welcome`.
