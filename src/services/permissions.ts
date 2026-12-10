@@ -70,3 +70,57 @@ export async function requestPostNotificationsPermission(): Promise<PermissionRe
     return 'denied';
   }
 }
+
+export async function requestNearbyWifiDevicesPermission(): Promise<PermissionRequestOutcome> {
+  if (Platform.OS !== 'android') {
+    return 'unavailable';
+  }
+  if (getAndroidApiLevel() < 33) {
+    return 'granted';
+  }
+  try {
+    const result = await PermissionsAndroid.request(
+      PermissionsAndroid.PERMISSIONS.NEARBY_WIFI_DEVICES,
+      {
+        title: 'Nearby Wi-Fi Devices Permission',
+        message:
+          'WifiTalkie uses local Wi-Fi service discovery to find teammates on the same Wi-Fi network without accessing your location.',
+        buttonPositive: 'Allow',
+        buttonNegative: 'Deny',
+      }
+    );
+    return normalizeAndroidResult(result);
+  } catch (err) {
+    log.error('NEARBY_WIFI_DEVICES permission request failed', {
+      message: err instanceof Error ? err.message : String(err),
+    });
+    return 'denied';
+  }
+}
+
+export async function requestLocalNetworkPermission(): Promise<PermissionRequestOutcome> {
+  if (Platform.OS !== 'android') {
+    return 'unavailable';
+  }
+  if (getAndroidApiLevel() < 37) {
+    return 'granted';
+  }
+  try {
+    const result = await PermissionsAndroid.request(
+      PermissionsAndroid.PERMISSIONS.ACCESS_LOCAL_NETWORK,
+      {
+        title: 'Local Network Permission',
+        message:
+          'WifiTalkie needs local network access on Android 17+ to communicate with peers over local Wi-Fi.',
+        buttonPositive: 'Allow',
+        buttonNegative: 'Deny',
+      }
+    );
+    return normalizeAndroidResult(result);
+  } catch (err) {
+    log.error('ACCESS_LOCAL_NETWORK permission request failed', {
+      message: err instanceof Error ? err.message : String(err),
+    });
+    return 'denied';
+  }
+}

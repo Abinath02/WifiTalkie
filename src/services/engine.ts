@@ -9,17 +9,34 @@ import WtEngineModule, {
   type DevCryptoMalformedSessionCase,
   type DevCryptoNegativeCase,
   type DevCryptoRecordCase,
+  type DevPttDownParams,
+  type DevPttUpParams,
+  type DevSendFloorTestParams,
   type EngineErrorEvent,
   type EngineEventPayload,
+  type EngineFloorEvent,
+  type EngineFloorStatus,
   type EngineLifecycleState,
+  type EngineNetActionResult,
+  type EngineNetSnapshot,
+  type EngineNetStats,
+  type EnginePeerSnapshot,
+  type EnginePeersEvent,
   type EnginePermissionsStatus,
   type EnginePingAckEvent,
+  type EngineRoomFloorSnapshot,
   type EngineStartFailureReason,
   type EngineStartOptions,
   type EngineStartResult,
   type EngineStateEvent,
+  type EngineStatsEvent,
   type EngineStatus,
   type EngineStopResult,
+  type EngineTcpLinkEvent,
+  type EngineTcpStats,
+  type RemoveRoomKeyParams,
+  type SetLocalIdentityParams,
+  type SetRoomKeyParams,
 } from '../../modules/wt-engine';
 import { createLogger } from '../core/logger';
 
@@ -32,17 +49,34 @@ export type {
   DevCryptoMalformedSessionCase,
   DevCryptoNegativeCase,
   DevCryptoRecordCase,
+  DevPttDownParams,
+  DevPttUpParams,
+  DevSendFloorTestParams,
   EngineErrorEvent,
   EngineEventPayload,
+  EngineFloorEvent,
+  EngineFloorStatus,
   EngineLifecycleState,
+  EngineNetActionResult,
+  EngineNetSnapshot,
+  EngineNetStats,
+  EnginePeerSnapshot,
+  EnginePeersEvent,
   EnginePermissionsStatus,
   EnginePingAckEvent,
+  EngineRoomFloorSnapshot,
   EngineStartFailureReason,
   EngineStartOptions,
   EngineStartResult,
   EngineStateEvent,
+  EngineStatsEvent,
   EngineStatus,
   EngineStopResult,
+  EngineTcpLinkEvent,
+  EngineTcpStats,
+  RemoveRoomKeyParams,
+  SetLocalIdentityParams,
+  SetRoomKeyParams,
 };
 
 export interface EngineSubscription {
@@ -57,10 +91,54 @@ const FALLBACK_STATUS: EngineStatus = {
   permissions: {
     recordAudio: false,
     postNotifications: false,
+    nearbyWifiDevices: false,
+    localNetwork: false,
   },
   batteryOptimizationIgnored: false,
   sdkInt: 0,
 };
+
+export const EMPTY_NET_STATS: EngineNetStats = {
+  rxOk: 0,
+  rxDropped: {},
+  txVoicePackets: 0,
+  txFloorPackets: 0,
+  txDatagramsSent: 0,
+  txSendErrors: 0,
+  txNoKeyDrops: 0,
+  addressMismatches: 0,
+  sessionRotations: 0,
+  peerCount: 0,
+  replayTableSize: 0,
+  subkeyCacheSize: 0,
+};
+
+export const EMPTY_TCP_STATS: EngineTcpStats = {
+  activeLinks: 0,
+  handshakeLinks: 0,
+  acceptedTotal: 0,
+  rejectedLinkCap: 0,
+  rejectedHandshakeCap: 0,
+  closedFatal: 0,
+  closedTimeout: 0,
+  framesAssembled: 0,
+};
+
+export function createEmptyNetSnapshot(): EngineNetSnapshot {
+  return {
+    running: false,
+    discoveryActive: false,
+    udpPort: 0,
+    tcpPort: 0,
+    boundAddress: null,
+    instanceName: null,
+    schedulerWakeups: 0,
+    peers: [],
+    floors: [],
+    stats: { ...EMPTY_NET_STATS, rxDropped: {} },
+    tcpStats: { ...EMPTY_TCP_STATS },
+  };
+}
 
 function isValidLifecycleState(value: unknown): value is EngineLifecycleState {
   return value === 'STOPPED' || value === 'STARTING' || value === 'RUNNING' || value === 'STOPPING';
@@ -77,6 +155,19 @@ function normalizeFailureReason(value: unknown): EngineStartFailureReason {
     return value;
   }
   return 'SERVICE_START_FAILED';
+}
+
+function normalizeNetActionResult(raw: unknown): EngineNetActionResult {
+  if (raw && typeof raw === 'object') {
+    const rec = raw as { ok?: unknown; reason?: unknown };
+    if (rec.ok === true) {
+      return { ok: true };
+    }
+    if (typeof rec.reason === 'string' && rec.reason.length > 0) {
+      return { ok: false, reason: rec.reason };
+    }
+  }
+  return { ok: false, reason: 'BRIDGE_ERROR' };
 }
 
 export function isEngineAvailable(): boolean {
@@ -119,6 +210,8 @@ export function getEngineStatus(): EngineStatus {
       permissions: {
         recordAudio: Boolean(raw?.permissions?.recordAudio),
         postNotifications: Boolean(raw?.permissions?.postNotifications),
+        nearbyWifiDevices: Boolean(raw?.permissions?.nearbyWifiDevices),
+        localNetwork: Boolean(raw?.permissions?.localNetwork),
       },
       batteryOptimizationIgnored: Boolean(raw?.batteryOptimizationIgnored),
       sdkInt: typeof raw?.sdkInt === 'number' ? raw.sdkInt : 0,
@@ -131,6 +224,42 @@ export function getEngineStatus(): EngineStatus {
       ...FALLBACK_STATUS,
       permissions: { ...FALLBACK_STATUS.permissions },
     };
+  }
+}
+
+export function getEngineNetSnapshot(): EngineNetSnapshot {
+  if (!WtEngineModule || typeof WtEngineModule.getNetSnapshot !== 'function') {
+    return createEmptyNetSnapshot();
+  }
+  try {
+    const raw = WtEngineModule.getNetSnapshot();
+    if (!raw || typeof raw !== 'object') {
+      return createEmptyNetSnapshot();
+    }
+    return {
+      running: Boolean(raw.running),
+      discoveryActive: Boolean(raw.discoveryActive),
+      udpPort: typeof raw.udpPort === 'number' ? raw.udpPort : 0,
+      tcpPort: typeof raw.tcpPort === 'number' ? raw.tcpPort : 0,
+      boundAddress: typeof raw.boundAddress === 'string' ? raw.boundAddress : null,
+      instanceName: typeof raw.instanceName === 'string' ? raw.instanceName : null,
+      schedulerWakeups: typeof raw.schedulerWakeups === 'number' ? raw.schedulerWakeups : 0,
+      peers: Array.isArray(raw.peers) ? raw.peers : [],
+      floors: Array.isArray(raw.floors) ? raw.floors : [],
+      stats: raw.stats
+        ? {
+            ...EMPTY_NET_STATS,
+            ...raw.stats,
+            rxDropped: raw.stats.rxDropped ? { ...raw.stats.rxDropped } : {},
+          }
+        : { ...EMPTY_NET_STATS, rxDropped: {} },
+      tcpStats: raw.tcpStats ? { ...EMPTY_TCP_STATS, ...raw.tcpStats } : { ...EMPTY_TCP_STATS },
+    };
+  } catch (err) {
+    log.error('Engine getNetSnapshot threw', {
+      message: err instanceof Error ? err.message : String(err),
+    });
+    return createEmptyNetSnapshot();
   }
 }
 
@@ -168,6 +297,136 @@ export async function stopEngine(): Promise<EngineStopResult> {
       message: err instanceof Error ? err.message : String(err),
     });
     return { ok: true };
+  }
+}
+
+export async function setEngineLocalIdentity(
+  params: SetLocalIdentityParams
+): Promise<EngineNetActionResult> {
+  if (!WtEngineModule || typeof WtEngineModule.setLocalIdentity !== 'function') {
+    return { ok: false, reason: 'BRIDGE_UNAVAILABLE' };
+  }
+  try {
+    const raw = await WtEngineModule.setLocalIdentity(params);
+    return normalizeNetActionResult(raw);
+  } catch (err) {
+    log.error('setLocalIdentity threw', {
+      message: err instanceof Error ? err.message : String(err),
+    });
+    return { ok: false, reason: 'BRIDGE_ERROR' };
+  }
+}
+
+export async function setEngineRoomKey(params: SetRoomKeyParams): Promise<EngineNetActionResult> {
+  if (!WtEngineModule || typeof WtEngineModule.setRoomKey !== 'function') {
+    return { ok: false, reason: 'BRIDGE_UNAVAILABLE' };
+  }
+  try {
+    const raw = await WtEngineModule.setRoomKey(params);
+    return normalizeNetActionResult(raw);
+  } catch {
+    // Never log error message here in case any native/JS wrapper includes input parameters.
+    log.error('setRoomKey threw', { roomId: params.roomId, keyEpoch: params.keyEpoch });
+    return { ok: false, reason: 'BRIDGE_ERROR' };
+  }
+}
+
+export async function removeEngineRoomKey(params: RemoveRoomKeyParams): Promise<{ ok: true }> {
+  if (!WtEngineModule || typeof WtEngineModule.removeRoomKey !== 'function') {
+    return { ok: true };
+  }
+  try {
+    await WtEngineModule.removeRoomKey(params);
+    return { ok: true };
+  } catch {
+    log.error('removeRoomKey threw', { roomId: params.roomId });
+    return { ok: true };
+  }
+}
+
+export async function startEngineDiscovery(): Promise<EngineNetActionResult> {
+  if (!WtEngineModule || typeof WtEngineModule.startDiscovery !== 'function') {
+    return { ok: false, reason: 'BRIDGE_UNAVAILABLE' };
+  }
+  try {
+    const raw = await WtEngineModule.startDiscovery();
+    return normalizeNetActionResult(raw);
+  } catch (err) {
+    log.error('startDiscovery threw', {
+      message: err instanceof Error ? err.message : String(err),
+    });
+    return { ok: false, reason: 'BRIDGE_ERROR' };
+  }
+}
+
+export async function stopEngineDiscovery(): Promise<{ ok: true }> {
+  if (!WtEngineModule || typeof WtEngineModule.stopDiscovery !== 'function') {
+    return { ok: true };
+  }
+  try {
+    await WtEngineModule.stopDiscovery();
+    return { ok: true };
+  } catch (err) {
+    log.error('stopDiscovery threw', {
+      message: err instanceof Error ? err.message : String(err),
+    });
+    return { ok: true };
+  }
+}
+
+export async function devEnginePttDown(params: DevPttDownParams): Promise<EngineNetActionResult> {
+  if (!__DEV__) {
+    return { ok: false, reason: 'DEV_ONLY' };
+  }
+  if (!WtEngineModule || typeof WtEngineModule.devPttDown !== 'function') {
+    return { ok: false, reason: 'BRIDGE_UNAVAILABLE' };
+  }
+  try {
+    const raw = await WtEngineModule.devPttDown(params);
+    return normalizeNetActionResult(raw);
+  } catch (err) {
+    log.error('devPttDown threw', {
+      message: err instanceof Error ? err.message : String(err),
+    });
+    return { ok: false, reason: 'BRIDGE_ERROR' };
+  }
+}
+
+export async function devEnginePttUp(params: DevPttUpParams): Promise<EngineNetActionResult> {
+  if (!__DEV__) {
+    return { ok: false, reason: 'DEV_ONLY' };
+  }
+  if (!WtEngineModule || typeof WtEngineModule.devPttUp !== 'function') {
+    return { ok: false, reason: 'BRIDGE_UNAVAILABLE' };
+  }
+  try {
+    const raw = await WtEngineModule.devPttUp(params);
+    return normalizeNetActionResult(raw);
+  } catch (err) {
+    log.error('devPttUp threw', {
+      message: err instanceof Error ? err.message : String(err),
+    });
+    return { ok: false, reason: 'BRIDGE_ERROR' };
+  }
+}
+
+export async function devEngineSendFloorTest(
+  params: DevSendFloorTestParams
+): Promise<EngineNetActionResult> {
+  if (!__DEV__) {
+    return { ok: false, reason: 'DEV_ONLY' };
+  }
+  if (!WtEngineModule || typeof WtEngineModule.devSendFloorTest !== 'function') {
+    return { ok: false, reason: 'BRIDGE_UNAVAILABLE' };
+  }
+  try {
+    const raw = await WtEngineModule.devSendFloorTest(params);
+    return normalizeNetActionResult(raw);
+  } catch (err) {
+    log.error('devSendFloorTest threw', {
+      message: err instanceof Error ? err.message : String(err),
+    });
+    return { ok: false, reason: 'BRIDGE_ERROR' };
   }
 }
 
@@ -233,10 +492,24 @@ export function subscribeToEngineEvents(
             reason: payload.reason ?? null,
             tsMs: payload.tsMs,
           });
-        } else {
+        } else if (payload.type === 'error') {
           log.debug('Received onEngineEvent', {
             type: payload.type,
             code: payload.code,
+            tsMs: payload.tsMs,
+          });
+        } else if (payload.type === 'floor') {
+          log.debug('Received onEngineEvent', {
+            type: payload.type,
+            roomId: payload.roomId,
+            status: payload.status,
+            tsMs: payload.tsMs,
+          });
+        } else if (payload.type === 'tcp_link') {
+          log.debug('Received onEngineEvent', {
+            type: payload.type,
+            action: payload.action,
+            reason: payload.reason ?? null,
             tsMs: payload.tsMs,
           });
         }

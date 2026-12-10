@@ -11,16 +11,88 @@ jest.mock('@expo/vector-icons', () => ({
   Ionicons: () => null,
 }));
 
+jest.mock('../../services/devNetHelpers', () => ({
+  setupDevEngineIdentity: jest.fn(async () => ({
+    ok: true as const,
+    identity: {
+      peerIdHex: '11'.repeat(32),
+      shortIdHex: '11'.repeat(8),
+      teamIdHex: '22'.repeat(32),
+    },
+  })),
+  installRandomDevRoomKey: jest.fn(async () => ({
+    ok: true,
+    label: 'random r=1 e=0',
+    fingerprintHex: 'aabbccdd',
+    roomId: 1,
+    keyEpoch: 0,
+  })),
+  installDevVectorRoomKeys: jest.fn(async () => ({
+    ok: true,
+    loadedCount: 20,
+    fingerprintHex: '11223344',
+  })),
+  runDevStartStopCycles: jest.fn(async () => ({ ok: true, completed: 10 })),
+}));
+
+const emptyNetSnap = () => ({
+  running: false,
+  discoveryActive: false,
+  udpPort: 0,
+  tcpPort: 0,
+  boundAddress: null,
+  instanceName: null,
+  schedulerWakeups: 0,
+  peers: [],
+  floors: [],
+  stats: {
+    rxOk: 0,
+    rxDropped: {},
+    txVoicePackets: 0,
+    txFloorPackets: 0,
+    txDatagramsSent: 0,
+    txSendErrors: 0,
+    txNoKeyDrops: 0,
+    addressMismatches: 0,
+    sessionRotations: 0,
+    peerCount: 0,
+    replayTableSize: 0,
+    subkeyCacheSize: 0,
+  },
+  tcpStats: {
+    activeLinks: 0,
+    handshakeLinks: 0,
+    acceptedTotal: 0,
+    rejectedLinkCap: 0,
+    rejectedHandshakeCap: 0,
+    closedFatal: 0,
+    closedTimeout: 0,
+    framesAssembled: 0,
+  },
+});
+
 jest.mock('../../services/engine', () => ({
+  createEmptyNetSnapshot: () => emptyNetSnap(),
+  getEngineNetSnapshot: jest.fn(() => emptyNetSnap()),
   getEngineStatus: jest.fn(() => ({
     state: 'STOPPED',
     sinceMs: 1000,
-    permissions: { recordAudio: false, postNotifications: true },
+    permissions: {
+      recordAudio: false,
+      postNotifications: true,
+      nearbyWifiDevices: true,
+      localNetwork: true,
+    },
     batteryOptimizationIgnored: false,
-    sdkInt: 35,
+    sdkInt: 36,
   })),
   startEngine: jest.fn(async () => ({ ok: true as const })),
   stopEngine: jest.fn(async () => ({ ok: true as const })),
+  startEngineDiscovery: jest.fn(async () => ({ ok: true as const })),
+  stopEngineDiscovery: jest.fn(async () => ({ ok: true as const })),
+  devEnginePttDown: jest.fn(async () => ({ ok: true as const })),
+  devEnginePttUp: jest.fn(async () => ({ ok: true as const })),
+  devEngineSendFloorTest: jest.fn(async () => ({ ok: true as const })),
   openBatterySettings: jest.fn(() => true),
   pingEngine: jest.fn(() => {
     if (mockActiveListener) {
