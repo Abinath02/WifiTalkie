@@ -49,6 +49,11 @@ class EngineCore(
     const val DROP_NO_LOCAL_IDENTITY: String = "NO_LOCAL_IDENTITY"
     const val DROP_VOICE_NOT_HOLDER: String = "VOICE_NOT_HOLDER"
     const val DROP_INTERNAL_ERROR: String = "INTERNAL_ERROR"
+
+    const val VOICE_DROP_AFTER_STOP: String = "after_stop"
+    const val VOICE_DROP_NOT_HOLDER_YET: String = "not_holder_yet"
+    const val VOICE_DROP_SELF_ECHO: String = "self_echo"
+    const val VOICE_DROP_OTHER_NOT_HOLDER: String = "other_not_holder"
   }
 
   private val keyring = RoomKeyring()
@@ -70,6 +75,7 @@ class EngineCore(
   private val voiceTimestampByRoom = HashMap<Long, Long>()
   private val floorStates = LinkedHashMap<Long, FloorState>()
   private val voiceRxStats = VoiceRxStatsTracker()
+  private val voiceRxAccounting = VoiceRxAccountingTracker()
 
   // Stats
   private var rxOk: Long = 0L
@@ -234,6 +240,9 @@ class EngineCore(
       val opened = PacketCrypto.openPacket(bytes, keyring, openOptions)
       if (opened is OpenPacketResult.Err) {
         incrementDropped(opened.reason.name)
+        if (isVoiceHeaderPacket(bytes)) {
+          voiceRxAccounting.recordDrop(opened.reason.name)
+        }
         return
       }
 
@@ -259,6 +268,7 @@ class EngineCore(
         }
 
         is VoicePacket -> {
+          voiceRxAccounting.recordAuthenticatedReceived()
           val transition = FloorReducer.reduce(
             roomState,
             FloorEvent.RxVoice(senderShortId = packet.header.senderShortId, floorSeq = null),
@@ -273,6 +283,7 @@ class EngineCore(
             after.holder != null &&
             ProtocolHelpers.bytesEqual(after.holder.shortId, packet.header.senderShortId)
           ) {
+            voiceRxAccounting.recordForwarded()
             voiceRxStats.recordFrame(
               roomId = roomId,
               senderShortIdHex = senderShortHex,
@@ -291,6 +302,21 @@ class EngineCore(
             )
           } else {
             incrementDropped(DROP_VOICE_NOT_HOLDER)
+            val localId = localShortId
+            val reason = when {
+              localId != null && ProtocolHelpers.bytesEqual(localId, packet.header.senderShortId) ->
+                VOICE_DROP_SELF_ECHO
+              after.status == FloorStatus.IDLE &&
+                after.peerLastFloorSeq[senderShortHex]?.ended == true ->
+                VOICE_DROP_AFTER_STOP
+              after.status == FloorStatus.TALKING ||
+                (after.status == FloorStatus.RECEIVING &&
+                  (after.holder == null ||
+                    !ProtocolHelpers.bytesEqual(after.holder.shortId, packet.header.senderShortId))) ->
+                VOICE_DROP_NOT_HOLDER_YET
+              else -> VOICE_DROP_OTHER_NOT_HOLDER
+            }
+            voiceRxAccounting.recordDrop(reason)
           }
         }
       }
@@ -444,8 +470,11 @@ class EngineCore(
 
   fun getVoiceRxStatsSnapshot(): List<VoiceRxSenderStatsSnapshot> = voiceRxStats.snapshot()
 
+  fun getVoiceRxAccountingSnapshot(): VoiceRxAccountingSnapshot = voiceRxAccounting.snapshot()
+
   fun clearVoiceRxStats() {
     voiceRxStats.clear()
+    voiceRxAccounting.clear()
   }
 
   fun clearKeys() {
@@ -453,6 +482,7 @@ class EngineCore(
     subkeyCache.clear()
     replayTable.clear()
     voiceRxStats.clear()
+    voiceRxAccounting.clear()
   }
 
   fun getPeersSnapshot(): List<PeerEntry> = peerTable?.snapshot() ?: emptyList()
@@ -591,6 +621,13 @@ class EngineCore(
     val b2 = (b[2].toInt() and 0xFF).toLong()
     val b3 = (b[3].toInt() and 0xFF).toLong()
     return (b0 shl 24) or (b1 shl 16) or (b2 shl 8) or b3
+  }
+
+  private fun isVoiceHeaderPacket(bytes: ByteArray): Boolean {
+    if (bytes.size < 3) return false
+    return (bytes[0].toInt() and 0xFF) == ProtocolConstants.PROTOCOL_MAGIC &&
+      (bytes[1].toInt() and 0xFF) == ProtocolConstants.PROTOCOL_VERSION &&
+      (bytes[2].toInt() and 0xFF) == PacketType.VOICE
   }
 
   private fun incrementDropped(reason: String) {

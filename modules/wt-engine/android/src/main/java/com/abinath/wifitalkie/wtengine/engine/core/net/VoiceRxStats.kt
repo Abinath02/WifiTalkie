@@ -116,3 +116,46 @@ class VoiceRxStatsTracker(private val maxSamples: Int = DEFAULT_MAX_SAMPLES) {
     senders.clear()
   }
 }
+
+data class VoiceRxAccountingSnapshot(
+  val framesReceived: Long,
+  val framesForwarded: Long,
+  val dropsByReason: Map<String, Long>
+)
+
+/**
+ * Explicit receiver-side voice frame accounting so `sent - forwarded` is always explainable.
+ * - `framesReceived`: authenticated VOICE frames that passed crypto + replay checks.
+ * - `framesForwarded`: VOICE frames forwarded to the audio/sink path (sender is active holder).
+ * - `dropsByReason`: VOICE drops broken down by reason (`after_stop`, `not_holder_yet`,
+ *   `self_echo`, `other_not_holder`, plus pre-auth reasons like `REPLAY`, `BAD_TAG`, `UNKNOWN_ROOM`).
+ */
+class VoiceRxAccountingTracker {
+  private var framesReceived: Long = 0L
+  private var framesForwarded: Long = 0L
+  private val dropsByReason = LinkedHashMap<String, Long>()
+
+  fun recordAuthenticatedReceived() {
+    framesReceived += 1L
+  }
+
+  fun recordForwarded() {
+    framesForwarded += 1L
+  }
+
+  fun recordDrop(reason: String) {
+    dropsByReason[reason] = (dropsByReason[reason] ?: 0L) + 1L
+  }
+
+  fun snapshot(): VoiceRxAccountingSnapshot = VoiceRxAccountingSnapshot(
+    framesReceived = framesReceived,
+    framesForwarded = framesForwarded,
+    dropsByReason = dropsByReason.toMap()
+  )
+
+  fun clear() {
+    framesReceived = 0L
+    framesForwarded = 0L
+    dropsByReason.clear()
+  }
+}

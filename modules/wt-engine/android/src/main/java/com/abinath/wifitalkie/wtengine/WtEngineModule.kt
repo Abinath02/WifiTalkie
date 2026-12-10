@@ -307,6 +307,21 @@ class WtEngineModule : Module() {
       }
     }
 
+    AsyncFunction("devResourceSnapshot") { promise: Promise ->
+      if (!isDebuggableBuild()) {
+        promise.resolve(
+          mapOf(
+            "totalFds" to 0,
+            "fdsByType" to emptyMap<String, Int>(),
+            "totalThreads" to 0,
+            "threadsByPrefix" to emptyMap<String, Int>()
+          )
+        )
+        return@AsyncFunction
+      }
+      promise.resolve(EngineRuntime.devResourceSnapshot())
+    }
+
     AsyncFunction("devPttDown") { params: Map<String, Any?>, promise: Promise ->
       if (!isDebuggableBuild()) {
         promise.resolve(mapOf("ok" to false, "reason" to "DEV_ONLY"))
