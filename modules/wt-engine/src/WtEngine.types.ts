@@ -35,11 +35,51 @@ export interface EngineStopResult {
 
 export type EngineNetActionResult = { ok: true } | { ok: false; reason: string };
 
+export type EngineConnectLinkResult = { ok: true; linkId: string } | { ok: false; reason: string };
+
+export type EngineLinkRole = 'initiator' | 'responder';
+
 export interface SetLocalIdentityParams {
   peerIdHex: string;
-  shortIdHex: string;
+  shortIdHex?: string;
   teamIdHex: string;
   defaultPriority: number;
+}
+
+export interface ConnectLinkParams {
+  peerIdHex: string;
+}
+
+export interface SendHandshakeFrameParams {
+  linkId: string;
+  frameHex: string;
+}
+
+export interface SetSessionKeysParams {
+  linkId: string;
+  role: EngineLinkRole;
+  sendKeyHex: string;
+  recvKeyHex: string;
+  peerIdHex?: string;
+}
+
+export interface SendMessageParams {
+  linkId: string;
+  messageHex: string;
+}
+
+export interface CloseLinkParams {
+  linkId: string;
+  reason?: string;
+}
+
+export interface SetPeerAuthenticatedParams {
+  peerIdHex: string;
+  authenticated: boolean;
+}
+
+export interface DevSyntheticVoiceParams {
+  roomId: number;
 }
 
 export interface SetRoomKeyParams {
@@ -75,6 +115,8 @@ export interface EnginePeerSnapshot {
   udpPort: number;
   tcpPort: number;
   authenticated: boolean;
+  nsdPresent?: boolean;
+  linkOpen?: boolean;
   shortIdCollision: boolean;
   lastSeenMs: number;
 }
@@ -86,6 +128,16 @@ export interface EngineRoomFloorSnapshot {
   status: EngineFloorStatus;
   holderShortIdHex: string | null;
   priority: number | null;
+}
+
+export interface EngineVoiceRxSenderStats {
+  roomId: number;
+  senderShortIdHex: string;
+  framesReceived: number;
+  seqGaps: number;
+  interArrivalMeanMs: number;
+  interArrivalP95Ms: number;
+  interArrivalMaxMs: number;
 }
 
 export interface EngineNetStats {
@@ -106,12 +158,17 @@ export interface EngineNetStats {
 export interface EngineTcpStats {
   activeLinks: number;
   handshakeLinks: number;
+  establishedLinks?: number;
   acceptedTotal: number;
+  outboundTotal?: number;
   rejectedLinkCap: number;
   rejectedHandshakeCap: number;
+  duplicateLinksClosed?: number;
   closedFatal: number;
   closedTimeout: number;
   framesAssembled: number;
+  messagesSent?: number;
+  messagesReceived?: number;
 }
 
 export interface EngineNetSnapshot {
@@ -124,6 +181,7 @@ export interface EngineNetSnapshot {
   schedulerWakeups: number;
   peers: EnginePeerSnapshot[];
   floors: EngineRoomFloorSnapshot[];
+  voiceRxStats?: EngineVoiceRxSenderStats[];
   stats: EngineNetStats;
   tcpStats: EngineTcpStats;
 }
@@ -161,6 +219,7 @@ export interface EngineFloorEvent {
   status: EngineFloorStatus;
   holderShortIdHex: string | null;
   priority: number | null;
+  event?: 'floor_lost' | 'busy' | 'idle' | 'state';
   tsMs: number;
 }
 
@@ -168,6 +227,7 @@ export interface EngineStatsEvent {
   type: 'stats';
   stats: EngineNetStats;
   tcpStats: EngineTcpStats;
+  voiceRxStats?: EngineVoiceRxSenderStats[];
   schedulerWakeups: number;
   tsMs: number;
 }
@@ -180,6 +240,42 @@ export interface EngineTcpLinkEvent {
   tsMs: number;
 }
 
+export interface EngineLinkOpenedEvent {
+  type: 'linkOpened';
+  linkId: string;
+  role: EngineLinkRole;
+  claimedPeerIdHex?: string;
+  tsMs: number;
+}
+
+export interface EngineLinkHandshakeFrameEvent {
+  type: 'linkHandshakeFrame';
+  linkId: string;
+  frameHex: string;
+  tsMs: number;
+}
+
+export interface EngineLinkEstablishedEvent {
+  type: 'linkEstablished';
+  linkId: string;
+  peerIdHex?: string;
+  tsMs: number;
+}
+
+export interface EngineLinkMessageEvent {
+  type: 'linkMessage';
+  linkId: string;
+  messageHex: string;
+  tsMs: number;
+}
+
+export interface EngineLinkClosedEvent {
+  type: 'linkClosed';
+  linkId: string;
+  reason: string;
+  tsMs: number;
+}
+
 export type EngineEventPayload =
   | EnginePingAckEvent
   | EngineStateEvent
@@ -187,7 +283,12 @@ export type EngineEventPayload =
   | EnginePeersEvent
   | EngineFloorEvent
   | EngineStatsEvent
-  | EngineTcpLinkEvent;
+  | EngineTcpLinkEvent
+  | EngineLinkOpenedEvent
+  | EngineLinkHandshakeFrameEvent
+  | EngineLinkEstablishedEvent
+  | EngineLinkMessageEvent
+  | EngineLinkClosedEvent;
 
 export interface DevCryptoEnvelopeCase {
   id: string;

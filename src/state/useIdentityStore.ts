@@ -9,7 +9,9 @@ import type {
   PublicIdentityState,
 } from '../core/identity';
 import { chatService } from '../services/chat';
+import { getEngineStatus } from '../services/engine';
 import { identityService } from '../services/identity';
+import { linkService } from '../services/link';
 
 const BACKUP_TEXT_PREFIX = 'WTB1:';
 
@@ -80,6 +82,7 @@ export const useIdentityStore = create<IdentityStoreState>((set) => ({
       return false;
     }
     await chatService.markIdentityBornWithDb();
+    await linkService.syncIdentityToEngine(getEngineStatus().state === 'RUNNING');
     const stateRes = await identityService.getPublicState();
     set({
       loading: false,
@@ -158,6 +161,7 @@ export const useIdentityStore = create<IdentityStoreState>((set) => ({
       return false;
     }
     await chatService.markIdentityBornWithDb();
+    await linkService.syncIdentityToEngine(getEngineStatus().state === 'RUNNING');
     const inviteRes = await identityService.getCurrentInvite();
     set({
       loading: false,
@@ -229,6 +233,7 @@ export const useIdentityStore = create<IdentityStoreState>((set) => ({
 
   wipe: async () => {
     set({ loading: true, error: null });
+    linkService.clearCredentials();
     await chatService.wipe();
     const stateRes = await identityService.getPublicState();
     set({

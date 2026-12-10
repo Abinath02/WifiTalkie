@@ -666,4 +666,71 @@ describe('core/identity/service (IdentityService end-to-end, negative, and hygie
       unsubscribe();
     }
   });
+
+  it('getHandshakeCredentials returns null before team membership and verified copies after onboarding without leaking signing key', async () => {
+    const loggedStrings: string[] = [];
+    const unsubscribe = addLogSink((entry) => {
+      loggedStrings.push(JSON.stringify(entry));
+    });
+    try {
+      const clock = createClock();
+      const admin = new IdentityService({
+        store: new InMemorySecretStore(),
+        rng: createDeterministicRng(0x6101),
+        clock,
+      });
+      const member = new IdentityService({
+        store: new InMemorySecretStore(),
+        rng: createDeterministicRng(0x6102),
+        clock,
+      });
+
+      const emptyCreds = await admin.getHandshakeCredentials();
+      expect(emptyCreds).toEqual({ ok: true, value: null });
+
+      const team = await admin.createTeam('Squad', 'Lead');
+      expect(team.ok).toBe(true);
+      if (!team.ok) {
+        throw new Error('createTeam failed');
+      }
+
+      const adminCreds = await admin.getHandshakeCredentials();
+      expect(adminCreds.ok).toBe(true);
+      if (!adminCreds.ok || !adminCreds.value) {
+        throw new Error('admin getHandshakeCredentials failed');
+      }
+      expect(adminCreds.value.signingPrivateKey.byteLength).toBe(32);
+      expect(adminCreds.value.role).toBe(MemberRole.ADMIN);
+      expect(adminCreds.value.teamId).toEqual(team.value.invite.teamId);
+
+      // Member onboarding
+      expect(member.parseInvite(team.value.inviteText).ok).toBe(true);
+      expect((await member.confirmInvite()).ok).toBe(true);
+      const req = await member.createJoinRequest('Scout');
+      expect(req.ok).toBe(true);
+      if (!req.ok) {
+        throw new Error('createJoinRequest failed');
+      }
+      const welcome = await admin.issueWelcome(req.value.requestText, MemberRole.MEMBER);
+      expect(welcome.ok).toBe(true);
+      if (!welcome.ok) {
+        throw new Error('issueWelcome failed');
+      }
+      expect((await member.acceptWelcome(welcome.value.welcomeText)).ok).toBe(true);
+
+      const memberCreds = await member.getHandshakeCredentials();
+      expect(memberCreds.ok).toBe(true);
+      if (!memberCreds.ok || !memberCreds.value) {
+        throw new Error('member getHandshakeCredentials failed');
+      }
+      expect(memberCreds.value.role).toBe(MemberRole.MEMBER);
+      expect(memberCreds.value.teamId).toEqual(team.value.invite.teamId);
+
+      const combinedLogs = loggedStrings.join('\n').toLowerCase();
+      expect(combinedLogs).not.toContain(bytesToHex(adminCreds.value.signingPrivateKey));
+      expect(combinedLogs).not.toContain(bytesToHex(memberCreds.value.signingPrivateKey));
+    } finally {
+      unsubscribe();
+    }
+  });
 });
