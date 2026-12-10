@@ -506,4 +506,76 @@ class TcpLinkRelayAndLivenessTest {
     assertTrue(rxCore.onNetworkChanged().size == 1)
     assertEquals(0, rxCore.peerCount())
   }
+
+  @Test
+  fun idleKeepalivePingPongKeepsEstablishedLinkAliveBeyondMultipleIntervals() {
+    val serverLinkIdRef = AtomicReference<String?>(null)
+    val serverOpened = CountDownLatch(1)
+    val clientOpened = CountDownLatch(1)
+    val serverMsgs = CopyOnWriteArrayList<ByteArray>()
+    val clientMsgs = CopyOnWriteArrayList<ByteArray>()
+
+    val wallClock = EngineClock { System.currentTimeMillis() }
+    val server = TcpLinkManager(
+      clock = wallClock,
+      onEvent = { ev ->
+        when (ev) {
+          is TcpManagerEvent.LinkOpened -> {
+            serverLinkIdRef.set(ev.linkId)
+            serverOpened.countDown()
+          }
+          is TcpManagerEvent.MessageReceived -> serverMsgs.add(ev.message)
+          else -> Unit
+        }
+      },
+      socketReadPollMs = 50,
+      keepaliveIdleMs = 150L
+    )
+    val client = TcpLinkManager(
+      clock = wallClock,
+      onEvent = { ev ->
+        when (ev) {
+          is TcpManagerEvent.LinkOpened -> clientOpened.countDown()
+          is TcpManagerEvent.MessageReceived -> clientMsgs.add(ev.message)
+          else -> Unit
+        }
+      },
+      socketReadPollMs = 50,
+      keepaliveIdleMs = 150L
+    )
+
+    val port = server.start(0)
+    client.start(0)
+    try {
+      val peerA = makePeerIdHex(81)
+      val peerB = makePeerIdHex(82)
+      val cRes = client.connectLink("127.0.0.1", port, peerB) as TcpConnectResult.Ok
+      assertTrue(clientOpened.await(2, TimeUnit.SECONDS))
+      assertTrue(serverOpened.await(2, TimeUnit.SECONDS))
+      val sId = serverLinkIdRef.get()!!
+
+      val k1 = ByteArray(32) { i -> ((i * 73 + 11) and 0xFF).toByte() }
+      val k2 = ByteArray(32) { i -> ((i * 41 + 29) and 0xFF).toByte() }
+      assertEquals(TcpLinkActionResult.Ok, client.setSessionKeys(cRes.linkId, "initiator", k1, k2, peerB))
+      assertEquals(TcpLinkActionResult.Ok, server.setSessionKeys(sId, "responder", k2, k1, peerA))
+
+      // Sleep > 4x keepaliveIdleMs (650 ms vs 150 ms) with zero app traffic: PING/PONG keeps link alive!
+      Thread.sleep(650)
+      assertEquals(1, client.statsSnapshot().establishedLinks)
+      assertEquals(1, server.statsSnapshot().establishedLinks)
+      assertEquals(0L, client.statsSnapshot().closedTimeout)
+      assertEquals(0L, server.statsSnapshot().closedTimeout)
+      // Zero keepalive bytes leaked to app layer!
+      assertEquals(0, clientMsgs.size)
+      assertEquals(0, serverMsgs.size)
+
+      // Link still delivers real app traffic afterwards
+      assertEquals(TcpLinkActionResult.Ok, client.sendMessage(cRes.linkId, "still-alive".toByteArray()))
+      awaitCondition { serverMsgs.size == 1 }
+      assertEquals("still-alive", String(serverMsgs[0]))
+    } finally {
+      client.stop()
+      server.stop()
+    }
+  }
 }

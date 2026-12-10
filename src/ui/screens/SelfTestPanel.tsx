@@ -27,14 +27,17 @@ export function SelfTestPanel() {
   const [runError, setRunError] = useState<string | null>(null);
   const [copiedNotice, setCopiedNotice] = useState<string | null>(null);
 
-  // Visible 100ms ticking counter proving JS/UI stays responsive during async scrypt.
+  // Visible 100ms ticking counter proving JS/UI stays responsive while a self-test is running.
   useEffect(() => {
+    if (!running && !nativeRunning) {
+      return undefined;
+    }
     const id = setInterval(() => {
       tickRef.current += 1;
       setTicks(tickRef.current);
     }, 100);
     return () => clearInterval(id);
-  }, []);
+  }, [running, nativeRunning]);
 
   const handleRun = async () => {
     setRunning(true);

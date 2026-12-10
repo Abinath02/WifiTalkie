@@ -277,8 +277,8 @@ In Step 5c-2b, a discovered peer entry in `PeerTable` is considered **alive** if
 
 **Idle TCP link keepalive (ADR-024)**:
 
-- **Choice**: Native uses a 1-byte inner framing tag inside `SecureChannel` (`0x00` = native keepalive, `0x01 || payload` = application message, preserving 0-byte application messages intact) and sends **one** encrypted `[0x00]` keepalive `RECORD` frame (`24 bytes` on the wire: `6 B header + 1 B flag + 1 B tag + 16 B AES-GCM tag`) after **60 seconds** (`60_000 ms`) of link inactivity (no RX/TX), alongside TCP `SO_KEEPALIVE`.
-- **Battery impact**: Once a link enters `ESTABLISHED`, its reader socket timeout switches from `500 ms` (used only during `HANDSHAKE` to enforce the 10 s deadline) to `60_000 ms`, so an idle link causes at most **1 wake-up per 60 s** and **24 bytes/min** of wire traffic, with **zero** JS wake-ups (`TcpLinkManager` consumes `[0x00]` keepalive payloads silently inside native). When no links exist, zero timers run. Battery impact is measured in Step 5c-3.
+- **Choice**: Native uses a 1-byte inner framing tag inside `SecureChannel` (`0x00` = native keepalive PING, `0x01 || payload` = application message preserving 0-byte payloads, `0x02` = native keepalive PONG) and sends **one** encrypted `[0x00]` keepalive `RECORD` frame (`24 bytes` on the wire: `6 B header + 1 B flag + 1 B tag + 16 B AES-GCM tag`) after **60 seconds** (`60_000 ms`) of link inactivity (no RX/TX), alongside TCP `SO_KEEPALIVE`. Upon receiving `[0x00]`, the peer replies silently with `[0x02]` (`24 bytes`) without waking JS, refreshing both sides' `lastRxMs`.
+- **Battery impact**: Once a link enters `ESTABLISHED`, its reader socket timeout switches from `500 ms` (used only during `HANDSHAKE` to enforce the 10 s deadline) to `60_000 ms`, so an idle link causes at most **1 exchange per 60 s** (`48 bytes/min` round-trip) with **zero** JS wake-ups. When no links exist, zero timers run. Battery impact is measured in Step 5c-3.
 - If `2` consecutive keepalive intervals (`120_000 ms`) pass without any received frame or a write fails, the link closes with `KEEPALIVE_TIMEOUT` / `IO_ERROR`.
 
 ### 13.2 Native TCP Link State Machine

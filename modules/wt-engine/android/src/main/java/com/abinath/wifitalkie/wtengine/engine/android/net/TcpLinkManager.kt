@@ -106,8 +106,9 @@ class TcpLinkManager(
     const val REASON_CHANNEL_CLOSED: String = "CHANNEL_CLOSED"
     const val REASON_ENGINE_NOT_RUNNING: String = "ENGINE_NOT_RUNNING"
 
-    private const val INNER_TAG_KEEPALIVE: Byte = 0x00
+    private const val INNER_TAG_KEEPALIVE_PING: Byte = 0x00
     private const val INNER_TAG_APP_MESSAGE: Byte = 0x01
+    private const val INNER_TAG_KEEPALIVE_PONG: Byte = 0x02
     private val WRITE_STOP_SENTINEL = ByteArray(0)
   }
 
@@ -119,6 +120,7 @@ class TcpLinkManager(
     val writeQueue: ArrayBlockingQueue<ByteArray> = ArrayBlockingQueue(WRITE_QUEUE_CAPACITY)
   ) {
     val phaseMonitor = Object()
+    val sendLock = Any()
 
     @Volatile var established: Boolean = false
     @Volatile var authenticatedPeerIdHex: String? = null
@@ -343,24 +345,34 @@ class TcpLinkManager(
     framed[0] = INNER_TAG_APP_MESSAGE
     message.copyInto(framed, destinationOffset = 1)
 
-    val sealed = ch.seal(framed)
-    framed.fill(0)
-    return when (sealed) {
-      is SealResult.Err -> {
-        if (sealed.reason.name == "COUNTER_LIMIT" || sealed.reason.name == "CHANNEL_CLOSED") {
-          closeLinkInternal(link, REASON_RECORD_FATAL, fatal = true, timeout = false)
+    return synchronized(link.sendLock) {
+      try {
+        if (link.closed || !link.established) {
+          return@synchronized TcpLinkActionResult.Err(TcpLinkPolicy.REASON_INVALID_PHASE)
         }
-        TcpLinkActionResult.Err(sealed.reason.name)
-      }
-      is SealResult.Ok -> {
-        for (recFrame in sealed.frames) {
-          if (!link.writeQueue.offer(recFrame)) {
-            return TcpLinkActionResult.Err(REASON_WRITE_QUEUE_FULL)
+        val activeCh = link.channel ?: return@synchronized TcpLinkActionResult.Err(REASON_CHANNEL_CLOSED)
+        // Check queue capacity BEFORE sealing so a full queue never consumes a SecureChannel counter!
+        if (link.writeQueue.remainingCapacity() < 1) {
+          return@synchronized TcpLinkActionResult.Err(REASON_WRITE_QUEUE_FULL)
+        }
+        when (val sealed = activeCh.seal(framed)) {
+          is SealResult.Err -> {
+            if (sealed.reason.name == "COUNTER_LIMIT" || sealed.reason.name == "CHANNEL_CLOSED") {
+              closeLinkInternal(link, REASON_RECORD_FATAL, fatal = true, timeout = false)
+            }
+            TcpLinkActionResult.Err(sealed.reason.name)
+          }
+          is SealResult.Ok -> {
+            for (recFrame in sealed.frames) {
+              link.writeQueue.offer(recFrame)
+            }
+            link.lastTxMs = clock.nowMs()
+            policy.recordMessageSent()
+            TcpLinkActionResult.Ok
           }
         }
-        link.lastTxMs = clock.nowMs()
-        policy.recordMessageSent()
-        TcpLinkActionResult.Ok
+      } finally {
+        framed.fill(0)
       }
     }
   }
@@ -432,20 +444,23 @@ class TcpLinkManager(
     }
   }
 
-  private fun sendKeepaliveInternal(link: ActiveLink): Boolean {
-    val ch = link.channel ?: return false
-    val payload = byteArrayOf(INNER_TAG_KEEPALIVE)
-    val sealed = ch.seal(payload)
-    if (sealed is SealResult.Ok) {
-      for (f in sealed.frames) {
-        if (!link.writeQueue.offer(f)) {
-          return false
+  private fun sendKeepaliveInternal(link: ActiveLink, tag: Byte = INNER_TAG_KEEPALIVE_PING): Boolean {
+    return synchronized(link.sendLock) {
+      if (link.closed || !link.established) return@synchronized false
+      val ch = link.channel ?: return@synchronized false
+      if (link.writeQueue.remainingCapacity() < 1) return@synchronized false
+      val payload = byteArrayOf(tag)
+      val sealed = ch.seal(payload)
+      if (sealed is SealResult.Ok) {
+        for (f in sealed.frames) {
+          link.writeQueue.offer(f)
         }
+        link.lastTxMs = clock.nowMs()
+        true
+      } else {
+        false
       }
-      link.lastTxMs = clock.nowMs()
-      return true
     }
-    return false
   }
 
   private fun startWriterThread(link: ActiveLink) {
@@ -725,8 +740,12 @@ class TcpLinkManager(
                           break
                         }
                         when (inner[0]) {
-                          INNER_TAG_KEEPALIVE -> {
-                            // Native idle keepalive; zero JS wake-ups.
+                          INNER_TAG_KEEPALIVE_PING -> {
+                            // Native idle keepalive PING -> reply PONG silently; zero JS wake-ups.
+                            sendKeepaliveInternal(link, INNER_TAG_KEEPALIVE_PONG)
+                          }
+                          INNER_TAG_KEEPALIVE_PONG -> {
+                            // Native idle keepalive PONG -> lastRxMs refreshed; zero JS wake-ups.
                           }
                           INNER_TAG_APP_MESSAGE -> {
                             val appPayload = inner.copyOfRange(1, inner.size)

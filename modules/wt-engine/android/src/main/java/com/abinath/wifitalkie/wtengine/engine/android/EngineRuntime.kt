@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
+import android.util.Log
 import androidx.core.content.ContextCompat
 import com.abinath.wifitalkie.wtengine.engine.android.net.EventThrottler
 import com.abinath.wifitalkie.wtengine.engine.android.net.NsdAdapter
@@ -481,6 +482,7 @@ object EngineRuntime {
       val ok = core.markPeerAuthenticated(normalized, authenticated)
       refreshNetSnapshotOnEngineThread()
       if (ok) {
+        emitPeersNowOnEngineThread()
         onComplete(NetActionResult.Ok)
       } else {
         onComplete(NetActionResult.Err("PEER_NOT_FOUND"))
@@ -1151,17 +1153,36 @@ object EngineRuntime {
     }
   }
 
+  private fun emitPeersNowOnEngineThread() {
+    val core = engineCore ?: return
+    emitNetEvent(
+      mapOf(
+        "type" to "peers",
+        "peers" to core.getPeersSnapshot().map(::peerToMap),
+        "tsMs" to System.currentTimeMillis()
+      )
+    )
+  }
+
   private fun emitFloorEventIfPresentOnEngineThread(roomId: Long, eventKind: String = "state") {
     val state = engineCore?.getRoomFloorState(roomId) ?: return
+    val holderHex = state.holder?.let { ProtocolHelpers.bytesToHex(it.shortId) }
+    val ts = System.currentTimeMillis()
+    runCatching {
+      Log.d(
+        "WtEngine",
+        "floor r=$roomId status=${state.status.name} holder=${holderHex ?: "-"} prio=${state.holder?.priority ?: -1} ev=$eventKind ts=$ts"
+      )
+    }
     emitNetEvent(
       mapOf(
         "type" to "floor",
         "roomId" to roomId,
         "status" to state.status.name,
-        "holderShortIdHex" to state.holder?.let { ProtocolHelpers.bytesToHex(it.shortId) },
+        "holderShortIdHex" to holderHex,
         "priority" to state.holder?.priority,
         "event" to eventKind,
-        "tsMs" to System.currentTimeMillis()
+        "tsMs" to ts
       )
     )
   }
