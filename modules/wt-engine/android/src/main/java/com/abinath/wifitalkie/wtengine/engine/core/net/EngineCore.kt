@@ -69,6 +69,7 @@ class EngineCore(
   private val txSeqByStream = HashMap<Pair<Long, Int>, Long>()
   private val voiceTimestampByRoom = HashMap<Long, Long>()
   private val floorStates = LinkedHashMap<Long, FloorState>()
+  private val voiceRxStats = VoiceRxStatsTracker()
 
   // Stats
   private var rxOk: Long = 0L
@@ -103,6 +104,7 @@ class EngineCore(
       "Invalid defaultPriority: $defaultPriority"
     }
 
+    val prevPeerIdHex = localPeerId?.let { ProtocolHelpers.bytesToHex(it) }
     val prevShortId = localShortId
     localPeerId = peerId.copyOf()
     localShortId = shortId.copyOf()
@@ -114,12 +116,19 @@ class EngineCore(
     } else {
       "0000000000000000"
     }
-    peerTable = PeerTable(
-      localTeamTagHex = teamTagHex,
-      localPeerIdHex = peerIdHex,
-      peerTtlMs = peerTtlMs,
-      maxPeers = maxPeers
-    )
+    val existingTable = peerTable
+    if (
+      existingTable == null ||
+      prevPeerIdHex != peerIdHex ||
+      existingTable.localTeamTagHex != teamTagHex
+    ) {
+      peerTable = PeerTable(
+        localTeamTagHex = teamTagHex,
+        localPeerIdHex = peerIdHex,
+        peerTtlMs = peerTtlMs,
+        maxPeers = maxPeers
+      )
+    }
 
     if (prevShortId != null && !ProtocolHelpers.bytesEqual(prevShortId, shortId)) {
       floorStates.clear()
@@ -153,15 +162,50 @@ class EngineCore(
   fun onPeerDiscovered(
     record: DiscoveryRecord,
     ip: String,
-    nowMs: Long = clock.nowMs()
+    nowMs: Long = clock.nowMs(),
+    nsdPresent: Boolean = false
   ): PeerUpsertResult {
     val table = peerTable ?: return PeerUpsertResult.IgnoredForeignTeam
-    val res = table.upsertDiscovered(record, ip, nowMs)
+    val res = table.upsertDiscovered(record, ip, nowMs, nsdPresent = nsdPresent)
     if (res is PeerUpsertResult.Added || (res is PeerUpsertResult.Updated && res.addressChanged)) {
       emitSinkSafe(EngineSinkEvent.PeerChanged(table.snapshot()))
     }
     return res
   }
+
+  fun onPeerNsdLost(peerIdHex: String, nowMs: Long = clock.nowMs()): Boolean {
+    val table = peerTable ?: return false
+    val updated = table.markNsdLost(peerIdHex, nowMs)
+    if (updated) {
+      emitSinkSafe(EngineSinkEvent.PeerChanged(table.snapshot()))
+    }
+    return updated
+  }
+
+  fun setPeerLinkOpen(
+    peerIdHex: String,
+    open: Boolean,
+    nowMs: Long = clock.nowMs(),
+    clearNsdOnClose: Boolean = false
+  ): Boolean {
+    val table = peerTable ?: return false
+    val updated = table.markLinkOpen(peerIdHex, open, nowMs, clearNsdOnClose = clearNsdOnClose)
+    if (updated) {
+      emitSinkSafe(EngineSinkEvent.PeerChanged(table.snapshot()))
+    }
+    return updated
+  }
+
+  fun onNetworkChanged(): List<PeerEntry> {
+    val table = peerTable ?: return emptyList()
+    val dropped = table.onNetworkChanged()
+    if (dropped.isNotEmpty()) {
+      emitSinkSafe(EngineSinkEvent.PeerChanged(emptyList()))
+    }
+    return dropped
+  }
+
+  fun getPeer(peerIdHex: String): PeerEntry? = peerTable?.get(peerIdHex)
 
   fun markPeerAuthenticated(peerIdHex: String, authenticated: Boolean = true): Boolean {
     val table = peerTable ?: return false
@@ -229,6 +273,13 @@ class EngineCore(
             after.holder != null &&
             ProtocolHelpers.bytesEqual(after.holder.shortId, packet.header.senderShortId)
           ) {
+            voiceRxStats.recordFrame(
+              roomId = roomId,
+              senderShortIdHex = senderShortHex,
+              sessionId = packet.header.sessionId,
+              seq = packet.seq,
+              nowMs = nowMs
+            )
             emitSinkSafe(
               EngineSinkEvent.VoicePayload(
                 roomId = roomId,
@@ -391,10 +442,17 @@ class EngineCore(
 
   fun listRoomFloorStates(): List<FloorState> = floorStates.values.sortedBy { it.config.roomId }
 
+  fun getVoiceRxStatsSnapshot(): List<VoiceRxSenderStatsSnapshot> = voiceRxStats.snapshot()
+
+  fun clearVoiceRxStats() {
+    voiceRxStats.clear()
+  }
+
   fun clearKeys() {
     keyring.clear()
     subkeyCache.clear()
     replayTable.clear()
+    voiceRxStats.clear()
   }
 
   fun getPeersSnapshot(): List<PeerEntry> = peerTable?.snapshot() ?: emptyList()

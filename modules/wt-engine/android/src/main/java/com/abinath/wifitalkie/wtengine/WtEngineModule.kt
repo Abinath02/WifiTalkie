@@ -131,9 +131,12 @@ class WtEngineModule : Module() {
 
     AsyncFunction("setLocalIdentity") { params: Map<String, Any?>, promise: Promise ->
       val peerIdHex = params["peerIdHex"] as? String
-      val shortIdHex = params["shortIdHex"] as? String
       val teamIdHex = params["teamIdHex"] as? String
-      val defaultPriority = (params["defaultPriority"] as? Number)?.toInt() ?: 0
+      val shortIdHex = (params["shortIdHex"] as? String)
+        ?: peerIdHex?.takeIf { it.length >= 16 }?.substring(0, 16)
+      val defaultPriority = (params["defaultPriority"] as? Number)?.toInt()
+        ?: (params["priority"] as? Number)?.toInt()
+        ?: 0
       if (peerIdHex == null || shortIdHex == null || teamIdHex == null) {
         promise.resolve(mapOf("ok" to false, "reason" to "INVALID_PARAMS"))
         return@AsyncFunction
@@ -181,6 +184,125 @@ class WtEngineModule : Module() {
 
     AsyncFunction("stopDiscovery") { promise: Promise ->
       EngineRuntime.stopDiscovery {
+        promise.resolve(mapOf("ok" to true))
+      }
+    }
+
+    AsyncFunction("connectLink") { params: Map<String, Any?>, promise: Promise ->
+      val peerIdHex = params["peerIdHex"] as? String
+      if (peerIdHex == null) {
+        promise.resolve(mapOf("ok" to false, "reason" to "INVALID_PARAMS"))
+        return@AsyncFunction
+      }
+      EngineRuntime.connectLink(peerIdHex) { res ->
+        when (res) {
+          is EngineRuntime.ConnectLinkActionResult.Ok ->
+            promise.resolve(mapOf("ok" to true, "linkId" to res.linkId))
+          is EngineRuntime.ConnectLinkActionResult.Err ->
+            promise.resolve(mapOf("ok" to false, "reason" to res.reason))
+        }
+      }
+    }
+
+    AsyncFunction("sendHandshakeFrame") { params: Map<String, Any?>, promise: Promise ->
+      val linkId = params["linkId"] as? String
+      val frameHex = params["frameHex"] as? String
+      if (linkId == null || frameHex == null) {
+        promise.resolve(mapOf("ok" to false, "reason" to "INVALID_PARAMS"))
+        return@AsyncFunction
+      }
+      EngineRuntime.sendHandshakeFrame(linkId, frameHex) { res ->
+        resolveNetAction(promise, res)
+      }
+    }
+
+    AsyncFunction("setSessionKeys") { params: Map<String, Any?>, promise: Promise ->
+      val linkId = params["linkId"] as? String
+      val role = params["role"] as? String
+      val sendKeyHex = params["sendKeyHex"] as? String
+      val recvKeyHex = params["recvKeyHex"] as? String
+      val peerIdHex = params["peerIdHex"] as? String
+      if (linkId == null || role == null || sendKeyHex == null || recvKeyHex == null) {
+        promise.resolve(mapOf("ok" to false, "reason" to "INVALID_PARAMS"))
+        return@AsyncFunction
+      }
+      EngineRuntime.setSessionKeys(linkId, role, sendKeyHex, recvKeyHex, peerIdHex) { res ->
+        resolveNetAction(promise, res)
+      }
+    }
+
+    AsyncFunction("sendMessage") { params: Map<String, Any?>, promise: Promise ->
+      val linkId = params["linkId"] as? String
+      val messageHex = params["messageHex"] as? String
+      if (linkId == null || messageHex == null) {
+        promise.resolve(mapOf("ok" to false, "reason" to "INVALID_PARAMS"))
+        return@AsyncFunction
+      }
+      EngineRuntime.sendMessage(linkId, messageHex) { res ->
+        resolveNetAction(promise, res)
+      }
+    }
+
+    AsyncFunction("closeLink") { params: Map<String, Any?>, promise: Promise ->
+      val linkId = params["linkId"] as? String
+      val reason = params["reason"] as? String
+      if (linkId == null) {
+        promise.resolve(mapOf("ok" to true))
+        return@AsyncFunction
+      }
+      EngineRuntime.closeLink(linkId, reason) {
+        promise.resolve(mapOf("ok" to true))
+      }
+    }
+
+    AsyncFunction("setPeerAuthenticated") { params: Map<String, Any?>, promise: Promise ->
+      val peerIdHex = params["peerIdHex"] as? String
+      val authenticated = params["authenticated"] as? Boolean
+      if (peerIdHex == null || authenticated == null) {
+        promise.resolve(mapOf("ok" to false, "reason" to "INVALID_PARAMS"))
+        return@AsyncFunction
+      }
+      EngineRuntime.setPeerAuthenticated(peerIdHex, authenticated) { res ->
+        resolveNetAction(promise, res)
+      }
+    }
+
+    AsyncFunction("devStartSyntheticVoice") { params: Map<String, Any?>, promise: Promise ->
+      if (!isDebuggableBuild()) {
+        promise.resolve(mapOf("ok" to false, "reason" to "DEV_ONLY"))
+        return@AsyncFunction
+      }
+      val roomId = (params["roomId"] as? Number)?.toLong()
+      if (roomId == null) {
+        promise.resolve(mapOf("ok" to false, "reason" to "INVALID_PARAMS"))
+        return@AsyncFunction
+      }
+      EngineRuntime.devStartSyntheticVoice(roomId) { res ->
+        resolveNetAction(promise, res)
+      }
+    }
+
+    AsyncFunction("devStopSyntheticVoice") { params: Map<String, Any?>, promise: Promise ->
+      if (!isDebuggableBuild()) {
+        promise.resolve(mapOf("ok" to true))
+        return@AsyncFunction
+      }
+      val roomId = (params["roomId"] as? Number)?.toLong()
+      if (roomId == null) {
+        promise.resolve(mapOf("ok" to true))
+        return@AsyncFunction
+      }
+      EngineRuntime.devStopSyntheticVoice(roomId) {
+        promise.resolve(mapOf("ok" to true))
+      }
+    }
+
+    AsyncFunction("devResetVoiceRxStats") { promise: Promise ->
+      if (!isDebuggableBuild()) {
+        promise.resolve(mapOf("ok" to true))
+        return@AsyncFunction
+      }
+      EngineRuntime.devResetVoiceRxStats {
         promise.resolve(mapOf("ok" to true))
       }
     }

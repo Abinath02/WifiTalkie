@@ -169,11 +169,11 @@ class AndroidNetAdaptersTest {
   @Test
   fun tcpLinkManagerLoopbackEnforcesOversizeRecordGarbageCapsAndDeadline() {
     val nowMs = AtomicLong(1_000L)
-    val events = CopyOnWriteArrayList<TcpLinkEvent>()
+    val events = CopyOnWriteArrayList<TcpManagerEvent>()
     val policy = TcpLinkPolicy(maxLinks = 16, maxHandshakeLinks = 4, handshakeTimeoutMs = 300L)
     val manager = TcpLinkManager(
       clock = EngineClock { nowMs.get() },
-      onLinkEvent = { events.add(it) },
+      onEvent = { events.add(it) },
       policy = policy,
       socketReadPollMs = 50
     )

@@ -4,9 +4,11 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.NetworkInterface
+import java.net.Socket
 
 data class WifiBindingInfo(
   val network: Network?,
@@ -39,6 +41,65 @@ object WifiNetworkBinder {
       network.bindSocket(socket)
       true
     }.getOrDefault(false)
+  }
+
+  fun bindSocketBestEffort(network: Network?, socket: Socket): Boolean {
+    if (network == null) {
+      return false
+    }
+    return runCatching {
+      network.bindSocket(socket)
+      true
+    }.getOrDefault(false)
+  }
+
+  /**
+   * Registers a ConnectivityManager.NetworkCallback for TRANSPORT_WIFI changes.
+   * Returns an idempotent unregister function (or null if ConnectivityManager is unavailable).
+   */
+  fun registerWifiCallback(
+    context: Context,
+    onWifiLost: () -> Unit,
+    onWifiAvailable: () -> Unit
+  ): (() -> Unit)? {
+    val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+      ?: return null
+    val request = NetworkRequest.Builder()
+      .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+      .build()
+    var lastNetworkHandle: Long? = findActiveWifiNetwork(cm)?.networkHandle
+    var hadLost = false
+    val callback = object : ConnectivityManager.NetworkCallback() {
+      override fun onAvailable(network: Network) {
+        val handle = network.networkHandle
+        val changed = hadLost || (lastNetworkHandle != null && lastNetworkHandle != handle) || lastNetworkHandle == null
+        lastNetworkHandle = handle
+        hadLost = false
+        if (changed) {
+          runCatching { onWifiAvailable() }
+        }
+      }
+
+      override fun onLost(network: Network) {
+        if (lastNetworkHandle == null || lastNetworkHandle == network.networkHandle) {
+          lastNetworkHandle = null
+          hadLost = true
+          runCatching { onWifiLost() }
+        }
+      }
+    }
+    return try {
+      cm.registerNetworkCallback(request, callback)
+      var unregistered = false
+      {
+        if (!unregistered) {
+          unregistered = true
+          runCatching { cm.unregisterNetworkCallback(callback) }
+        }
+      }
+    } catch (_: Throwable) {
+      null
+    }
   }
 
   @Suppress("DEPRECATION")
