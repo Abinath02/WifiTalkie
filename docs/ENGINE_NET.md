@@ -297,7 +297,7 @@ In Step 5c-2b, a discovered peer entry in `PeerTable` is considered **alive** if
       ▼
    ESTABLISHED
       │  • SecureChannel(sendKey, recvKey) + FrameAssembler(ESTABLISHED, type 19 only)
-      │  • Application messages (<= 4,096 B in 5c-2b) decrypted and emitted via linkMessage
+      │  • Application messages (<= 65,535 B since 5c-2d, ADR-026) decrypted and emitted via linkMessage
       │  • 0-byte opened RECORD treated as keepalive (not forwarded to JS)
       │  • Any bad tag, gap, duplicate, bad flag, or handshake frame -> RECORD_FATAL
       ▼

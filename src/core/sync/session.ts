@@ -25,6 +25,7 @@ import {
 } from './frames';
 import {
   DEFAULT_SYNC_BUDGET,
+  FRAME_HEADER_SIZE,
   FrameType,
   MAX_DIR_WANTS,
   MAX_FRAME_SIZE,
@@ -61,7 +62,8 @@ export async function answerWant(
   want: WantBody,
   directory: MemberDirectory,
   store: LogStore,
-  localRooms: LocalRooms
+  localRooms: LocalRooms,
+  maxFrameSize: number = MAX_FRAME_SIZE
 ): Promise<AnswerWantResult> {
   const frames: Uint8Array[] = [];
   let entriesCount = 0;
@@ -113,7 +115,7 @@ export async function answerWant(
       }
     }
     entriesCount = rawEntries.length;
-    const entryFrames = encodeEntriesPages(rawEntries);
+    const entryFrames = encodeEntriesPages(rawEntries, maxFrameSize - FRAME_HEADER_SIZE);
     for (let i = 0; i < entryFrames.length; i += 1) {
       frames.push(entryFrames[i]);
     }
@@ -131,6 +133,11 @@ export interface SyncSessionOptions {
   clock?: Clock;
   budget?: Partial<SyncBudget>;
   logger?: Logger;
+  /**
+   * Largest frame this session will EMIT (default MAX_FRAME_SIZE). Transports that spend bytes
+   * on their own tags (the TCP link: 2 B) pass a smaller value. Incoming frames still accept 64 KiB.
+   */
+  maxFrameSize?: number;
 }
 
 export type SyncSessionPhase =
@@ -151,6 +158,7 @@ export class SyncSession {
   private readonly clock: Clock;
   private readonly budget: SyncBudget;
   private readonly logger: Logger;
+  private readonly maxFrameSize: number;
 
   private currentPhase: SyncSessionPhase = 'INIT';
   private localDone = false;
@@ -191,6 +199,11 @@ export class SyncSession {
     this.store = options.store;
     this.clock = options.clock ?? { nowSec: () => 0 };
     this.logger = options.logger ?? createLogger('core/sync');
+    const maxFrameSize = options.maxFrameSize ?? MAX_FRAME_SIZE;
+    if (!Number.isInteger(maxFrameSize) || maxFrameSize > MAX_FRAME_SIZE) {
+      throw new RangeError(`maxFrameSize must be an integer <= ${MAX_FRAME_SIZE}`);
+    }
+    this.maxFrameSize = maxFrameSize;
     this.ingestor = new LogIngestor({
       localRooms: options.localRooms,
       directory: options.directory,
@@ -264,7 +277,12 @@ export class SyncSession {
     const dirSummary = this.directory.summary();
     const allStreams = await this.store.getStreams();
     const localStreams = allStreams.filter((s) => this.localRooms.has(s.roomId));
-    const pages = encodeSummaryPages(this.teamId, dirSummary, localStreams);
+    const pages = encodeSummaryPages(
+      this.teamId,
+      dirSummary,
+      localStreams,
+      this.maxFrameSize - FRAME_HEADER_SIZE
+    );
 
     let totalBytes = 0;
     for (let i = 0; i < pages.length; i += 1) {
@@ -452,7 +470,13 @@ export class SyncSession {
     out: Uint8Array[],
     events: SyncEvent[]
   ): Promise<SyncReceiveResult> {
-    const answered = await answerWant(body, this.directory, this.store, this.localRooms);
+    const answered = await answerWant(
+      body,
+      this.directory,
+      this.store,
+      this.localRooms,
+      this.maxFrameSize
+    );
     const entryBudgetErr = this.chargeEntries(answered.entriesCount);
     if (entryBudgetErr !== null) {
       return this.abort(entryBudgetErr, events);

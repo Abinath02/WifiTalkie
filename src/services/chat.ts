@@ -11,7 +11,7 @@ import {
 } from '../core/log';
 import { createLogger, type Logger } from '../core/logger';
 import { bytesToHex } from '../core/protocol';
-import { SyncSession, type SyncBudget } from '../core/sync';
+import { SyncSession, entryToFrame, ingestLiveFrame, type SyncBudget } from '../core/sync';
 import {
   SqliteDirectoryStorage,
   SqliteLogStore,
@@ -84,6 +84,17 @@ export interface PublicChatState {
   sqlitePragmas: SqliteConnectionPragmas | null;
 }
 
+/** Result of ingesting one live-pushed ENTRIES frame. */
+export interface LiveIngestSummary {
+  stored: number;
+  conflicts: number;
+  /** True when a gap or unknown author cert was found: run a full delta sync with that peer. */
+  needsResync: boolean;
+}
+
+/** Listener for locally signed entries: `frame` is a ready ENTRIES frame (signed, public data). */
+export type LocalAppendListener = (frame: Uint8Array, message: PublicTimelineMessage) => void;
+
 export interface ChatServiceDeps {
   identityService: IdentityService;
   openDatabase: (name: string) => Promise<SqlDatabase>;
@@ -125,6 +136,8 @@ export class ChatService {
   private selfPeerIdHex: string | null = null;
   private localRoomIds = new Set<number>();
   private schemaError: string | null = null;
+  private readonly localAppendListeners = new Set<LocalAppendListener>();
+  private readonly timelineListeners = new Set<() => void>();
 
   public constructor(deps: ChatServiceDeps) {
     this.identityService = deps.identityService;
@@ -160,6 +173,31 @@ export class ChatService {
     this.dirStorage = new SqliteDirectoryStorage(db);
     this.metaStorage = new SqliteMetaStorage(db);
     return { ok: true, value: db };
+  }
+
+  /**
+   * Hot-path variant: once the identity context is hydrated (directory + writer + DB), reuse it
+   * without re-reading SecureStore. Re-reading costs ~1 s per call on the A21s (several Keystore
+   * reads + key derivations) and made live-push ingest queue up. The context is dropped by
+   * markIdentityBornWithDb(), close(), wipe() and invalidateIdentityContext().
+   */
+  private async ensureIdentityContext(): Promise<ChatResult<boolean>> {
+    if (
+      this.db !== null &&
+      this.directory !== null &&
+      this.writer !== null &&
+      this.selfPeerIdHex !== null
+    ) {
+      return { ok: true, value: true };
+    }
+    return this.syncIdentityContext();
+  }
+
+  /** Forces the next call to re-read identity (e.g. after room keys or team membership change). */
+  public invalidateIdentityContext(): void {
+    this.directory = null;
+    this.writer = null;
+    this.selfPeerIdHex = null;
   }
 
   private async syncIdentityContext(): Promise<ChatResult<boolean>> {
@@ -247,8 +285,11 @@ export class ChatService {
   /**
    * Creates a `SyncSession` wired to this service's SQLite log store and directory.
    */
-  public async createSyncSession(budget?: Partial<SyncBudget>): Promise<ChatResult<SyncSession>> {
-    const ctx = await this.syncIdentityContext();
+  public async createSyncSession(
+    budget?: Partial<SyncBudget>,
+    maxFrameSize?: number
+  ): Promise<ChatResult<SyncSession>> {
+    const ctx = await this.ensureIdentityContext();
     if (!ctx.ok) {
       return ctx;
     }
@@ -263,8 +304,75 @@ export class ChatService {
       clock: this.clock,
       budget,
       logger: this.logger,
+      ...(maxFrameSize !== undefined ? { maxFrameSize } : {}),
     });
     return { ok: true, value: session };
+  }
+
+  /** Subscribes to locally signed chat entries (used by link live push). */
+  public subscribeLocalAppends(listener: LocalAppendListener): () => void {
+    this.localAppendListeners.add(listener);
+    return () => {
+      this.localAppendListeners.delete(listener);
+    };
+  }
+
+  /** Subscribes to "timeline may have changed" notifications (local send, live push, sync). */
+  public subscribeTimeline(listener: () => void): () => void {
+    this.timelineListeners.add(listener);
+    return () => {
+      this.timelineListeners.delete(listener);
+    };
+  }
+
+  public notifyTimelineChanged(): void {
+    for (const listener of this.timelineListeners) {
+      try {
+        listener();
+      } catch {
+        // Isolate subscriber errors
+      }
+    }
+  }
+
+  /**
+   * Ingests one live-pushed ENTRIES frame through the same LogIngestor validation path as sync.
+   * Never throws on untrusted bytes.
+   */
+  public async ingestLiveEntriesFrame(frame: Uint8Array): Promise<ChatResult<LiveIngestSummary>> {
+    const ctx = await this.ensureIdentityContext();
+    if (!ctx.ok) {
+      return ctx;
+    }
+    if (!ctx.value || this.directory === null || this.logStore === null) {
+      return chatErr('NO_IDENTITY', 'Join or create a team before receiving messages');
+    }
+    let res;
+    try {
+      res = await ingestLiveFrame(frame, {
+        localRooms: this.localRoomIds,
+        directory: this.directory,
+        store: this.logStore,
+        logger: this.logger,
+      });
+    } catch (err) {
+      return chatErr('DB_ERROR', 'Live ingest failed', err instanceof Error ? err.name : 'unknown');
+    }
+    if (!res.ok) {
+      return chatErr('INVALID_TEXT', 'Rejected live frame', res.reason);
+    }
+    // Timeline subscribers re-read the page themselves; no per-run getRange on this hot path.
+    if (res.ingest.totalStored > 0) {
+      this.notifyTimelineChanged();
+    }
+    return {
+      ok: true,
+      value: {
+        stored: res.ingest.totalStored,
+        conflicts: res.ingest.conflicts.length,
+        needsResync: res.wantFrame !== null,
+      },
+    };
   }
 
   /**
@@ -283,6 +391,7 @@ export class ChatService {
       await this.dirStorage.persistFromDirectory(this.directory);
     }
     await this.metaStorage!.setOwnStreamOk(true);
+    this.notifyTimelineChanged();
     return this.getState();
   }
 
@@ -306,7 +415,7 @@ export class ChatService {
    * Fails with `OWN_HEAD_UNKNOWN` if identity exists but `meta.own_stream_ok` is missing.
    */
   public async sendText(roomId: number, text: string): Promise<ChatResult<PublicTimelineMessage>> {
-    const ctx = await this.syncIdentityContext();
+    const ctx = await this.ensureIdentityContext();
     if (!ctx.ok) {
       return ctx;
     }
@@ -348,7 +457,19 @@ export class ChatService {
       trimmed,
       this.clock.nowSec()
     );
-    return { ok: true, value: this.entryToPublicMessage(entry) };
+    const message = this.entryToPublicMessage(entry);
+    if (this.localAppendListeners.size > 0) {
+      const frame = entryToFrame(entry);
+      for (const listener of this.localAppendListeners) {
+        try {
+          listener(frame, message);
+        } catch {
+          // Isolate subscriber errors
+        }
+      }
+    }
+    this.notifyTimelineChanged();
+    return { ok: true, value: message };
   }
 
   /**
@@ -359,7 +480,7 @@ export class ChatService {
     cursor?: TimelineKey,
     limit = 50
   ): Promise<ChatResult<PublicTimelinePage>> {
-    const ctx = await this.syncIdentityContext();
+    const ctx = await this.ensureIdentityContext();
     if (!ctx.ok) {
       return ctx;
     }

@@ -89,7 +89,8 @@ class TcpLinkManager(
     const val DEFAULT_CONNECT_TIMEOUT_MS: Int = 5_000
     const val DEFAULT_KEEPALIVE_IDLE_MS: Long = 60_000L
     const val KEEPALIVE_MAX_MISSED: Int = 2
-    const val MAX_APP_MESSAGE_BYTES: Int = 4_096
+    /** One SecureChannel message is <= 65,536 B; 1 B is the inner tag, so apps get 65,535 B. */
+    const val MAX_APP_MESSAGE_BYTES: Int = SessionConstants.MAX_SESSION_MESSAGE_SIZE - 1
     const val READ_BUFFER_BYTES: Int = 8_192
     const val WRITE_QUEUE_CAPACITY: Int = 64
     const val THREAD_JOIN_TIMEOUT_MS: Long = 1_500L
@@ -328,8 +329,12 @@ class TcpLinkManager(
     }
   }
 
+  private fun recordFragmentCount(plainSize: Int): Int =
+    if (plainSize == 0) 1 else (plainSize + SessionConstants.MAX_RECORD_CHUNK - 1) / SessionConstants.MAX_RECORD_CHUNK
+
   /**
-   * Seals an application message (0..4,096 B) via SecureChannel and enqueues RECORD frame(s).
+   * Seals an application message (0..65,535 B) via SecureChannel and enqueues 1..4 RECORD frames.
+   * All fragments are admitted atomically: either every fragment is queued or none is sealed.
    */
   fun sendMessage(linkId: String, message: ByteArray): TcpLinkActionResult {
     val link = activeLinks[linkId] ?: return TcpLinkActionResult.Err(TcpLinkPolicy.REASON_LINK_NOT_FOUND)
@@ -351,8 +356,10 @@ class TcpLinkManager(
           return@synchronized TcpLinkActionResult.Err(TcpLinkPolicy.REASON_INVALID_PHASE)
         }
         val activeCh = link.channel ?: return@synchronized TcpLinkActionResult.Err(REASON_CHANNEL_CLOSED)
-        // Check queue capacity BEFORE sealing so a full queue never consumes a SecureChannel counter!
-        if (link.writeQueue.remainingCapacity() < 1) {
+        // Check queue capacity for EVERY fragment BEFORE sealing, so a full queue never consumes a
+        // SecureChannel counter and never drops a middle fragment (which would desync the peer).
+        val fragments = recordFragmentCount(framed.size)
+        if (link.writeQueue.remainingCapacity() < fragments) {
           return@synchronized TcpLinkActionResult.Err(REASON_WRITE_QUEUE_FULL)
         }
         when (val sealed = activeCh.seal(framed)) {

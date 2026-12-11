@@ -1,4 +1,4 @@
-import { hashSha256, type RandomSource } from '../core/crypto';
+import { hashSha256, utf8ToBytes, type RandomSource } from '../core/crypto';
 import { MemberDirectory } from '../core/directory';
 import {
   MemberRole,
@@ -42,7 +42,49 @@ export const LINK_MAX_PENDING_HANDSHAKES = 8;
 export const LINK_HANDSHAKE_DEADLINE_SEC = 10;
 export const LINK_BACKOFF_BASE_MS = 5_000;
 export const LINK_BACKOFF_MAX_MS = 300_000; // 5 minutes
-export const LINK_MAX_MESSAGE_BYTES = 4_096;
+/** Native app-message cap: 65,536 B SecureChannel message minus the 1 B native inner tag. */
+export const LINK_NATIVE_MAX_MESSAGE_BYTES = 65_535;
+
+/**
+ * First byte of every JS app message on a link selects its channel (ADR-026).
+ * DEV = hello/test payloads, SYNC = SyncSession frames, LIVE = live-pushed ENTRIES frames,
+ * CTRL = small control ops (ping/pong, acks, resync request, fire-at-T).
+ */
+export const LinkChannel = {
+  DEV: 0x01,
+  SYNC: 0x02,
+  LIVE: 0x03,
+  CTRL: 0x04,
+} as const;
+export type LinkChannelValue = (typeof LinkChannel)[keyof typeof LinkChannel];
+
+/** Largest body one channel message can carry (native cap minus the 1 B channel tag). */
+export const LINK_MAX_MESSAGE_BYTES = LINK_NATIVE_MAX_MESSAGE_BYTES - 1; // 65,534
+
+/** Max UI state emit rate for message-counter-only changes. */
+export const LINK_STATE_COALESCE_MS = 250;
+
+/** Size of the DEV test batch's big payload (kept at 4 KiB so old device checks stay comparable). */
+export const LINK_TEST_BIG_PAYLOAD_BYTES = 4_096;
+
+export type LinkLifecycleEvent =
+  | { type: 'established'; linkId: string; peerIdHex: string; role: EngineLinkRole }
+  | { type: 'closed'; linkId: string; peerIdHex: string | null; reason: string };
+
+export type LinkChannelListener = (
+  linkId: string,
+  body: Uint8Array,
+  peerIdHex: string | null
+) => void;
+
+function isLinkChannel(tag: number): tag is LinkChannelValue {
+  return (
+    tag === LinkChannel.DEV ||
+    tag === LinkChannel.SYNC ||
+    tag === LinkChannel.LIVE ||
+    tag === LinkChannel.CTRL
+  );
+}
 
 export function roleToFloorPriority(role: MemberRoleValue): number {
   switch (role) {
@@ -85,21 +127,6 @@ export function comparePeerIdsUnsigned(aHex: string, bHex: string): number {
     }
   }
   return a.length - b.length;
-}
-
-function utf8ToBytes(text: string): Uint8Array {
-  const bytes: number[] = [];
-  for (let i = 0; i < text.length; i += 1) {
-    const code = text.charCodeAt(i);
-    if (code < 0x80) {
-      bytes.push(code);
-    } else if (code < 0x800) {
-      bytes.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
-    } else {
-      bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
-    }
-  }
-  return new Uint8Array(bytes);
 }
 
 export interface LinkNativeBridge {
@@ -247,6 +274,10 @@ export class LinkService {
   private publicState: PublicLinkServiceState = createEmptyPublicState();
   private readonly stateListeners = new Set<(state: PublicLinkServiceState) => void>();
   private readonly messageListeners = new Set<(linkId: string, payload: Uint8Array) => void>();
+  private readonly channelListeners = new Map<LinkChannelValue, Set<LinkChannelListener>>();
+  private readonly lifecycleListeners = new Set<(event: LinkLifecycleEvent) => void>();
+  private readonly announcedEstablished = new Set<string>();
+  private cancelCoalescedEmit: (() => void) | null = null;
 
   private readonly links = new Map<string, PublicLinkInfo>();
   private readonly activeHandshakes = new Map<string, ActiveHandshakeEntry>();
@@ -288,11 +319,105 @@ export class LinkService {
     };
   }
 
+  /** Subscribes to DEV-channel messages (hello / test batch). The channel tag is stripped. */
   public subscribeMessages(listener: (linkId: string, payload: Uint8Array) => void): () => void {
     this.messageListeners.add(listener);
     return () => {
       this.messageListeners.delete(listener);
     };
+  }
+
+  /** Subscribes to one app channel (SYNC / LIVE / CTRL). The channel tag is stripped. */
+  public subscribeChannel(channel: LinkChannelValue, listener: LinkChannelListener): () => void {
+    let set = this.channelListeners.get(channel);
+    if (!set) {
+      set = new Set();
+      this.channelListeners.set(channel, set);
+    }
+    set.add(listener);
+    return () => {
+      set.delete(listener);
+    };
+  }
+
+  /** Subscribes to links becoming ESTABLISHED (keys installed + peer known) and closing. */
+  public subscribeLifecycle(listener: (event: LinkLifecycleEvent) => void): () => void {
+    this.lifecycleListeners.add(listener);
+    return () => {
+      this.lifecycleListeners.delete(listener);
+    };
+  }
+
+  public getEstablishedLinks(): { linkId: string; peerIdHex: string; role: EngineLinkRole }[] {
+    const out: { linkId: string; peerIdHex: string; role: EngineLinkRole }[] = [];
+    for (const l of this.links.values()) {
+      if (l.state === 'ESTABLISHED' && l.peerIdHex) {
+        out.push({ linkId: l.linkId, peerIdHex: l.peerIdHex, role: l.role });
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Sends one tagged app message (`channel` byte + body, body <= 65,534 B) on an ESTABLISHED link.
+   */
+  public async sendChannelMessage(
+    linkId: string,
+    channel: LinkChannelValue,
+    body: Uint8Array
+  ): Promise<EngineNetActionResult> {
+    if (body.byteLength > LINK_MAX_MESSAGE_BYTES) {
+      return { ok: false, reason: 'MESSAGE_TOO_LARGE' };
+    }
+    const framed = new Uint8Array(1 + body.byteLength);
+    framed[0] = channel;
+    framed.set(body, 1);
+    const res = await this.bridge.sendMessage({
+      linkId,
+      messageHex: bytesToHex(framed),
+    });
+    if (res.ok) {
+      const link = this.links.get(linkId);
+      if (link) {
+        link.txMessages += 1;
+      }
+      this.publicState = {
+        ...this.publicState,
+        totalTxMessages: this.publicState.totalTxMessages + 1,
+      };
+      this.emitStateCoalesced();
+    }
+    return res;
+  }
+
+  private emitLifecycle(event: LinkLifecycleEvent): void {
+    for (const listener of this.lifecycleListeners) {
+      try {
+        listener(event);
+      } catch {
+        // Isolate subscriber errors
+      }
+    }
+  }
+
+  /** Announces ESTABLISHED exactly once per link, after both keys and peerId are known. */
+  private maybeAnnounceEstablished(linkId: string): void {
+    const link = this.links.get(linkId);
+    if (
+      !link ||
+      link.state !== 'ESTABLISHED' ||
+      !link.peerIdHex ||
+      this.announcedEstablished.has(linkId)
+    ) {
+      return;
+    }
+    this.announcedEstablished.add(linkId);
+    this.emitLifecycle({
+      type: 'established',
+      linkId,
+      peerIdHex: link.peerIdHex,
+      role: link.role,
+    });
   }
 
   /**
@@ -420,6 +545,12 @@ export class LinkService {
   }
 
   public resetRuntimeLinks(): void {
+    const announced = Array.from(this.announcedEstablished);
+    this.announcedEstablished.clear();
+    for (const linkId of announced) {
+      const peer = this.links.get(linkId)?.peerIdHex ?? null;
+      this.emitLifecycle({ type: 'closed', linkId, peerIdHex: peer, reason: 'RESET' });
+    }
     this.links.clear();
     this.activeHandshakes.clear();
     this.pendingHandshakes.length = 0;
@@ -579,29 +710,12 @@ export class LinkService {
     await this.bridge.closeLink({ linkId, reason: 'USER_DISCONNECT' });
   }
 
+  /** Sends a DEV-channel binary message (hello / test payloads). */
   public async sendBinaryMessage(
     linkId: string,
     payload: Uint8Array
   ): Promise<EngineNetActionResult> {
-    if (payload.byteLength > LINK_MAX_MESSAGE_BYTES) {
-      return { ok: false, reason: 'MESSAGE_TOO_LARGE' };
-    }
-    const res = await this.bridge.sendMessage({
-      linkId,
-      messageHex: bytesToHex(payload),
-    });
-    if (res.ok) {
-      const link = this.links.get(linkId);
-      if (link) {
-        link.txMessages += 1;
-      }
-      this.publicState = {
-        ...this.publicState,
-        totalTxMessages: this.publicState.totalTxMessages + 1,
-      };
-      this.emitState();
-    }
-    return res;
+    return this.sendChannelMessage(linkId, LinkChannel.DEV, payload);
   }
 
   public async sendTextMessage(linkId: string, text: string): Promise<EngineNetActionResult> {
@@ -627,7 +741,7 @@ export class LinkService {
       }
       sent += 1;
     }
-    const bigPayload = new Uint8Array(LINK_MAX_MESSAGE_BYTES);
+    const bigPayload = new Uint8Array(LINK_TEST_BIG_PAYLOAD_BYTES);
     for (let i = 0; i < bigPayload.byteLength; i += 1) {
       bigPayload[i] = i & 0xff;
     }
@@ -930,6 +1044,7 @@ export class LinkService {
       this.cancelRetryTimer(peerIdHex);
       await this.bridge.setPeerAuthenticated({ peerIdHex, authenticated: true });
       this.emitState();
+      this.maybeAnnounceEstablished(entry.linkId);
     }
   }
 
@@ -977,6 +1092,7 @@ export class LinkService {
       };
     }
     this.emitState();
+    this.maybeAnnounceEstablished(linkId);
   }
 
   private handleLinkMessage(linkId: string, messageHex: string): void {
@@ -987,18 +1103,44 @@ export class LinkService {
       return;
     }
     const link = this.links.get(linkId);
-    if (link) {
-      link.rxMessages += 1;
-      link.lastRxByteLen = payload.byteLength;
+    // Only authenticated, ESTABLISHED links may deliver app messages; tag byte selects channel.
+    if (!link || link.state !== 'ESTABLISHED' || payload.byteLength < 1) {
+      return;
     }
+    const tag = payload[0];
+    if (!isLinkChannel(tag)) {
+      this.publicState = {
+        ...this.publicState,
+        lastFailureReason: 'UNKNOWN_LINK_CHANNEL',
+      };
+      this.emitState();
+      return;
+    }
+    const body = payload.subarray(1);
+    link.rxMessages += 1;
+    link.lastRxByteLen = body.byteLength;
     this.publicState = {
       ...this.publicState,
       totalRxMessages: this.publicState.totalRxMessages + 1,
     };
-    this.emitState();
-    for (const listener of this.messageListeners) {
+    this.emitStateCoalesced();
+    if (tag === LinkChannel.DEV) {
+      for (const listener of this.messageListeners) {
+        try {
+          listener(linkId, body);
+        } catch {
+          // Isolate subscriber errors
+        }
+      }
+      return;
+    }
+    const listeners = this.channelListeners.get(tag);
+    if (!listeners) {
+      return;
+    }
+    for (const listener of listeners) {
       try {
-        listener(linkId, payload);
+        listener(linkId, body, link.peerIdHex);
       } catch {
         // Isolate subscriber errors
       }
@@ -1010,6 +1152,7 @@ export class LinkService {
     const active = this.activeHandshakes.get(linkId);
     const peerId = link?.peerIdHex ?? active?.claimedPeerIdHex ?? null;
     const wasEstablished = link?.state === 'ESTABLISHED';
+    const wasAnnounced = this.announcedEstablished.delete(linkId);
 
     this.links.delete(linkId);
     this.activeHandshakes.delete(linkId);
@@ -1036,6 +1179,9 @@ export class LinkService {
       }
     }
     this.emitState();
+    if (wasAnnounced) {
+      this.emitLifecycle({ type: 'closed', linkId, peerIdHex: peerId, reason });
+    }
   }
 
   private recordPeerFailure(peerIdHex: string, reason: string): void {
@@ -1116,7 +1262,26 @@ export class LinkService {
     }
   }
 
+  /**
+   * Message counters change at link speed; re-rendering the UI per message blocks the JS thread
+   * (measured ~750 ms ping RTT on the A21s dev build). Counter-only changes emit at most every
+   * LINK_STATE_COALESCE_MS; any structural emitState() flushes immediately.
+   */
+  private emitStateCoalesced(): void {
+    if (this.cancelCoalescedEmit !== null) {
+      return;
+    }
+    this.cancelCoalescedEmit = this.scheduleRetryFn(() => {
+      this.cancelCoalescedEmit = null;
+      this.emitState();
+    }, LINK_STATE_COALESCE_MS);
+  }
+
   private emitState(): void {
+    if (this.cancelCoalescedEmit !== null) {
+      this.cancelCoalescedEmit();
+      this.cancelCoalescedEmit = null;
+    }
     const snap = this.getPublicState();
     for (const listener of this.stateListeners) {
       try {

@@ -7,63 +7,21 @@ import {
   runDevStartStopCycles,
   setupDevEngineIdentity,
 } from '../../services/devNetHelpers';
-import {
-  pingEngine,
-  subscribeToEngineEvents,
-  type EngineEventPayload,
-} from '../../services/engine';
+import { pingEngine, subscribeToEngineEvents } from '../../services/engine';
 import { linkService, roleLabel } from '../../services/link';
 import { useEngineStore } from '../../state/useEngineStore';
 import { EmptyState } from '../components/EmptyState';
+import {
+  EngineEventsList,
+  LastEventBox,
+  NetStatsLines,
+  VoiceRxStatsList,
+} from '../components/EngineLiveStats';
+import { LinkSyncPanel } from '../components/LinkSyncPanel';
 import { theme } from '../theme';
 
 const log = createLogger('ui/ChannelsScreen');
 const DEV_DEFAULT_ROOM_ID = 1;
-
-function formatEventLine(event: EngineEventPayload): string {
-  if (event.type === 'ping_ack') {
-    return `${event.type} · ${event.platform} · ${event.message}`;
-  }
-  if (event.type === 'state') {
-    return event.reason ? `state · ${event.state} (${event.reason})` : `state · ${event.state}`;
-  }
-  if (event.type === 'peers') {
-    return `peers · count=${event.peers.length}`;
-  }
-  if (event.type === 'floor') {
-    const tag = event.event && event.event !== 'state' ? ` [${event.event}]` : '';
-    return `floor · r=${event.roomId} ${event.status}${tag}${event.holderShortIdHex ? ` (${event.holderShortIdHex.slice(0, 8)})` : ''}`;
-  }
-  if (event.type === 'stats') {
-    return `stats · rxOk=${event.stats.rxOk} tcp=${event.tcpStats.activeLinks} wake=${event.schedulerWakeups}`;
-  }
-  if (event.type === 'tcp_link') {
-    return `tcp · ${event.action} ${event.linkId}${event.reason ? ` (${event.reason})` : ''}`;
-  }
-  if (event.type === 'linkOpened') {
-    return `linkOpened · ${event.linkId} ${event.role}`;
-  }
-  if (event.type === 'linkHandshakeFrame') {
-    return `linkHS · ${event.linkId} ${event.frameHex.length / 2}B`;
-  }
-  if (event.type === 'linkEstablished') {
-    return `linkEst · ${event.linkId}${event.peerIdHex ? ` (${event.peerIdHex.slice(0, 8)})` : ''}`;
-  }
-  if (event.type === 'linkMessage') {
-    return `linkMsg · ${event.linkId} ${event.messageHex.length / 2}B`;
-  }
-  if (event.type === 'linkClosed') {
-    return `linkClosed · ${event.linkId} (${event.reason})`;
-  }
-  if (event.type === 'networkChanged') {
-    return `net · ${event.available ? 'up' : 'down'}${event.boundAddress ? ` (${event.boundAddress})` : ''}`;
-  }
-  return `error · ${event.code} · ${event.message}`;
-}
-
-function getEventTimestamp(event: EngineEventPayload): number {
-  return event.type === 'ping_ack' ? event.timestampMs : event.tsMs;
-}
 
 export function ChannelsScreen() {
   const engineState = useEngineStore((s) => s.state);
@@ -71,8 +29,15 @@ export function ChannelsScreen() {
   const permissions = useEngineStore((s) => s.permissions);
   const batteryOptimizationIgnored = useEngineStore((s) => s.batteryOptimizationIgnored);
   const sdkInt = useEngineStore((s) => s.sdkInt);
-  const events = useEngineStore((s) => s.events);
-  const netSnapshot = useEngineStore((s) => s.netSnapshot);
+  // Select netSnapshot fields individually: stats ticks replace netSnapshot but keep these
+  // references, so this (large) screen does not re-render per stats event.
+  const peers = useEngineStore((s) => s.netSnapshot.peers);
+  const floors = useEngineStore((s) => s.netSnapshot.floors);
+  const boundAddress = useEngineStore((s) => s.netSnapshot.boundAddress);
+  const udpPort = useEngineStore((s) => s.netSnapshot.udpPort);
+  const tcpPort = useEngineStore((s) => s.netSnapshot.tcpPort);
+  const discoveryActive = useEngineStore((s) => s.netSnapshot.discoveryActive);
+  const instanceName = useEngineStore((s) => s.netSnapshot.instanceName);
   const linkState = useEngineStore((s) => s.linkState);
   const resourceSnapshot = useEngineStore((s) => s.resourceSnapshot);
   const floorLostCount = useEngineStore((s) => s.floorLostCount);
@@ -81,7 +46,6 @@ export function ChannelsScreen() {
   const devKeyInfo = useEngineStore((s) => s.devKeyInfo);
   const busy = useEngineStore((s) => s.busy);
   const lastPingResult = useEngineStore((s) => s.lastPingResult);
-  const lastEvent = useEngineStore((s) => s.lastEvent);
   const lastError = useEngineStore((s) => s.lastError);
   const lastStartReason = useEngineStore((s) => s.lastStartReason);
   const lastNetReason = useEngineStore((s) => s.lastNetReason);
@@ -309,7 +273,7 @@ export function ChannelsScreen() {
   };
 
   const handleRun30LinkCycles = () => {
-    const peer = netSnapshot.peers[0];
+    const peer = peers[0];
     if (!peer) {
       setCycleReport('No peer discovered for 30x link cycles');
       return;
@@ -359,8 +323,6 @@ export function ChannelsScreen() {
   const handleRefreshResources = () => {
     void refreshResourceSnapshot();
   };
-
-  const dropEntries = Object.entries(netSnapshot.stats.rxDropped);
 
   return (
     <ScrollView
@@ -529,7 +491,7 @@ export function ChannelsScreen() {
             <View style={styles.sectionBox} testID="dev-net-section">
               <Text style={styles.resultLabel}>LOCAL NETWORK &amp; DISCOVERY (DEV)</Text>
               <Text style={styles.eventMono} testID="net-binding-summary">
-                {`ip=${netSnapshot.boundAddress ?? 'none'} udp=${netSnapshot.udpPort} tcp=${netSnapshot.tcpPort} disc=${netSnapshot.discoveryActive ? 'ON' : 'OFF'} inst=${netSnapshot.instanceName ?? '-'}`}
+                {`ip=${boundAddress ?? 'none'} udp=${udpPort} tcp=${tcpPort} disc=${discoveryActive ? 'ON' : 'OFF'} inst=${instanceName ?? '-'}`}
               </Text>
               <Text style={styles.eventMono} testID="net-id-summary">
                 {linkState.identitySynced
@@ -683,6 +645,8 @@ export function ChannelsScreen() {
                 </Text>
               ) : null}
 
+              <LinkSyncPanel />
+
               <View style={styles.buttonRow}>
                 <Pressable
                   accessibilityRole="button"
@@ -761,30 +725,7 @@ export function ChannelsScreen() {
                 </Pressable>
               </View>
 
-              <Text style={styles.eventMono} testID="net-stats-line">
-                {`UDP rxOk=${netSnapshot.stats.rxOk} txF=${netSnapshot.stats.txFloorPackets} txV=${netSnapshot.stats.txVoicePackets} sent=${netSnapshot.stats.txDatagramsSent} err=${netSnapshot.stats.txSendErrors} wake=${netSnapshot.schedulerWakeups}`}
-              </Text>
-              <Text style={styles.eventMono} testID="net-drops-line">
-                {dropEntries.length === 0
-                  ? 'Drops: none'
-                  : `Drops: ${dropEntries.map(([k, v]) => `${k}=${v}`).join(' ')}`}
-              </Text>
-              <Text style={styles.eventMono} testID="net-tcp-line">
-                {`TCP act=${netSnapshot.tcpStats.activeLinks} hs=${netSnapshot.tcpStats.handshakeLinks} est=${netSnapshot.tcpStats.establishedLinks ?? 0} acc=${netSnapshot.tcpStats.acceptedTotal} out=${netSnapshot.tcpStats.outboundTotal ?? 0} dup=${netSnapshot.tcpStats.duplicateLinksClosed ?? 0} fatal=${netSnapshot.tcpStats.closedFatal} to=${netSnapshot.tcpStats.closedTimeout}`}
-              </Text>
-
-              <Text style={styles.eventMono} testID="net-voice-tx-line">
-                {`VOICE TX: n=${netSnapshot.voiceTxStats?.framesSent ?? 0} mean=${(netSnapshot.voiceTxStats?.intervalMeanMs ?? 0).toFixed(1)} p95=${(netSnapshot.voiceTxStats?.intervalP95Ms ?? 0).toFixed(1)} max=${(netSnapshot.voiceTxStats?.intervalMaxMs ?? 0).toFixed(1)}ms late=${netSnapshot.voiceTxStats?.lateCount ?? 0}`}
-              </Text>
-              <Text style={styles.eventMono} testID="net-voice-rx-acct-line">
-                {(() => {
-                  const a = netSnapshot.voiceRxAccounting;
-                  const drops = a ? Object.entries(a.dropsByReason) : [];
-                  const dropStr =
-                    drops.length === 0 ? 'none' : drops.map(([k, v]) => `${k}=${v}`).join(',');
-                  return `VOICE RX ACCT: rx=${a?.framesReceived ?? 0} fwd=${a?.framesForwarded ?? 0} drops=${dropStr}`;
-                })()}
-              </Text>
+              <NetStatsLines />
 
               <View style={styles.buttonRow}>
                 <Pressable
@@ -844,24 +785,7 @@ export function ChannelsScreen() {
                 </>
               ) : null}
 
-              <Text
-                style={styles.resultLabel}
-              >{`VOICE RX STATS (${(netSnapshot.voiceRxStats ?? []).length})`}</Text>
-              {(netSnapshot.voiceRxStats ?? []).length === 0 ? (
-                <Text style={styles.eventTimestamp} testID="net-voice-rx-line">
-                  No voice frames received
-                </Text>
-              ) : (
-                (netSnapshot.voiceRxStats ?? []).map((v) => (
-                  <Text
-                    key={`vrx-${v.roomId}-${v.senderShortIdHex}`}
-                    style={styles.eventMono}
-                    testID="net-voice-rx-line"
-                  >
-                    {`r=${v.roomId} ${v.senderShortIdHex.slice(0, 8)} n=${v.framesReceived} gaps=${v.seqGaps} mean=${v.interArrivalMeanMs.toFixed(1)} p95=${v.interArrivalP95Ms.toFixed(1)} max=${v.interArrivalMaxMs.toFixed(1)}ms`}
-                  </Text>
-                ))
-              )}
+              <VoiceRxStatsList />
 
               <Text style={styles.resultLabel}>{`LINKS (${linkState.links.length})`}</Text>
               {linkState.links.length === 0 ? (
@@ -893,13 +817,13 @@ export function ChannelsScreen() {
                 ))
               )}
 
-              <Text style={styles.resultLabel}>{`FLOORS (${netSnapshot.floors.length})`}</Text>
-              {netSnapshot.floors.length === 0 ? (
+              <Text style={styles.resultLabel}>{`FLOORS (${floors.length})`}</Text>
+              {floors.length === 0 ? (
                 <Text style={styles.eventTimestamp} testID="net-floor-row-empty">
                   All rooms IDLE
                 </Text>
               ) : (
-                netSnapshot.floors.map((f) => (
+                floors.map((f) => (
                   <Text
                     key={`floor-${f.roomId}`}
                     style={styles.eventMono}
@@ -910,13 +834,13 @@ export function ChannelsScreen() {
                 ))
               )}
 
-              <Text style={styles.resultLabel}>{`PEERS (${netSnapshot.peers.length})`}</Text>
-              {netSnapshot.peers.length === 0 ? (
+              <Text style={styles.resultLabel}>{`PEERS (${peers.length})`}</Text>
+              {peers.length === 0 ? (
                 <Text style={styles.eventTimestamp} testID="net-peers-empty">
                   No discovered peers
                 </Text>
               ) : (
-                netSnapshot.peers.map((p) => (
+                peers.map((p) => (
                   <View key={p.peerIdHex} style={styles.permRow}>
                     <Text
                       style={[styles.eventMono, styles.flexBtn]}
@@ -941,18 +865,7 @@ export function ChannelsScreen() {
               )}
             </View>
 
-            <View style={styles.sectionBox} testID="engine-events-list">
-              <Text style={styles.resultLabel}>{`RECENT EVENTS (${events.length}/20)`}</Text>
-              {events.length === 0 ? (
-                <Text style={styles.eventTimestamp}>No events yet</Text>
-              ) : (
-                events.map((ev, idx) => (
-                  <Text key={`${ev.type}-${getEventTimestamp(ev)}-${idx}`} style={styles.eventMono}>
-                    {`${formatEventLine(ev)} · ${getEventTimestamp(ev)}`}
-                  </Text>
-                ))
-              )}
-            </View>
+            <EngineEventsList />
           </View>
         ) : null}
 
@@ -980,13 +893,7 @@ export function ChannelsScreen() {
             </View>
           ) : null}
 
-          {lastEvent !== null ? (
-            <View style={styles.resultBox} testID="engine-event-result">
-              <Text style={styles.resultLabel}>RECEIVED EVENT (onEngineEvent)</Text>
-              <Text style={styles.eventMono}>{formatEventLine(lastEvent)}</Text>
-              <Text style={styles.eventTimestamp}>{`ts: ${getEventTimestamp(lastEvent)}`}</Text>
-            </View>
-          ) : null}
+          <LastEventBox />
 
           {lastError !== null ? (
             <View style={[styles.resultBox, styles.errorBox]} testID="engine-error-result">
