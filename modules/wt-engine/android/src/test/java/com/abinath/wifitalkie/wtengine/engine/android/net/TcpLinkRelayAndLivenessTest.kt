@@ -292,7 +292,7 @@ class TcpLinkRelayAndLivenessTest {
   }
 
   @Test
-  fun duplicateEstablishedLinkKeepsExistingClosesNewerAndCountsIt() {
+  fun duplicateEstablishedLinkReplacesOlderKeepsNewerAndCountsIt() {
     val nowMs = AtomicLong(1_000L)
     val serverLinkIds = CopyOnWriteArrayList<String>()
     val serverEvents = CopyOnWriteArrayList<TcpManagerEvent>()
@@ -316,24 +316,27 @@ class TcpLinkRelayAndLivenessTest {
           val id2 = serverLinkIds[1]
 
           assertEquals(TcpLinkActionResult.Ok, server.setSessionKeys(id1, "responder", k1, k2, peerHex))
-          // Second link for same peer -> DUPLICATE_LINK, existing link stays active!
-          assertEquals(
-            TcpLinkActionResult.Err(TcpLinkPolicy.REASON_DUPLICATE_LINK),
-            server.setSessionKeys(id2, "responder", k1, k2, peerHex)
-          )
+          // Second link for same peer -> newest wins: older link closes REPLACED_BY_NEWER_LINK.
+          assertEquals(TcpLinkActionResult.Ok, server.setSessionKeys(id2, "responder", k1, k2, peerHex))
           assertEquals(1, server.statsSnapshot().establishedLinks)
           assertEquals(1L, server.statsSnapshot().duplicateLinksClosed)
-          assertTrue(
-            serverEvents.any {
-              it is TcpManagerEvent.LinkClosed &&
-                it.linkId == id2 &&
-                it.reason == TcpLinkPolicy.REASON_DUPLICATE_LINK
-            }
-          )
-          // First socket still alive; second closed
-          assertFalse(s1.isClosed)
-          s2.soTimeout = 1_500
-          assertEquals(-1, s2.getInputStream().read())
+          val closeIdx = serverEvents.indexOfFirst {
+            it is TcpManagerEvent.LinkClosed &&
+              it.linkId == id1 &&
+              it.reason == TcpLinkPolicy.REASON_REPLACED_BY_NEWER_LINK &&
+              it.wasEstablished
+          }
+          val estIdx = serverEvents.indexOfFirst {
+            it is TcpManagerEvent.LinkEstablished && it.linkId == id2 && it.peerIdHex == peerHex
+          }
+          assertTrue("old link closed as replaced", closeIdx >= 0)
+          assertTrue("old link closes before the new one is announced", estIdx > closeIdx)
+          assertFalse(serverEvents.any { it is TcpManagerEvent.LinkClosed && it.linkId == id2 })
+          // Old socket sees EOF; new link can carry app messages.
+          s1.soTimeout = 1_500
+          assertEquals(-1, s1.getInputStream().read())
+          assertFalse(s2.isClosed)
+          assertEquals(TcpLinkActionResult.Ok, server.sendMessage(id2, byteArrayOf(7)))
         }
       }
     } finally {

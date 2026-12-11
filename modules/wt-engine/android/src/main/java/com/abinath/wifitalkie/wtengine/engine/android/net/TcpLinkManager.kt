@@ -303,30 +303,52 @@ class TcpLinkManager(
         return TcpLinkActionResult.Err(res.reason)
       }
       is TcpEstablishResult.Duplicate -> {
-        // Keep existing link (and probe it so any half-open socket fast-fails on RST); close newer.
-        probeLink(res.existingLinkId)
-        closeLinkInternal(link, TcpLinkPolicy.REASON_DUPLICATE_LINK, fatal = false, timeout = false)
-        return TcpLinkActionResult.Err(TcpLinkPolicy.REASON_DUPLICATE_LINK)
+        // Newest link wins (ADR-027). Only the lower peerId initiates, and it opens a new link
+        // only when it has no live link of its own, so a second authenticated link for the same
+        // peer means the peer considers the old one dead (e.g. after its Wi-Fi toggled). Keeping
+        // the old socket made recovery wait for the 60-120 s keepalive; replacing it is instant.
+        val existing = activeLinks[res.existingLinkId]
+        if (existing != null) {
+          closeLinkInternal(existing, TcpLinkPolicy.REASON_REPLACED_BY_NEWER_LINK, fatal = false, timeout = false)
+        } else {
+          policy.removeLink(res.existingLinkId, fatal = false, timeout = false)
+        }
+        if (policy.markEstablishedForPeer(linkId, resolvedPeerId) != TcpEstablishResult.Ok) {
+          // Lost a race with yet another link for this peer: keep that one, close this one.
+          closeLinkInternal(link, TcpLinkPolicy.REASON_DUPLICATE_LINK, fatal = false, timeout = false)
+          return TcpLinkActionResult.Err(TcpLinkPolicy.REASON_DUPLICATE_LINK)
+        }
+        return installEstablished(link, linkId, sendKey, recvKey, resolvedPeerId)
       }
       is TcpEstablishResult.Ok -> {
-        val ch = SecureChannel(sendKey = sendKey, recvKey = recvKey)
-        val now = clock.nowMs()
-        synchronized(link.phaseMonitor) {
-          if (link.closed) {
-            ch.close()
-            return TcpLinkActionResult.Err(REASON_CHANNEL_CLOSED)
-          }
-          link.channel = ch
-          link.authenticatedPeerIdHex = resolvedPeerId
-          link.lastRxMs = now
-          link.lastTxMs = now
-          link.established = true
-          link.phaseMonitor.notifyAll()
-        }
-        safeEmit(TcpManagerEvent.LinkEstablished(linkId = linkId, peerIdHex = resolvedPeerId))
-        return TcpLinkActionResult.Ok
+        return installEstablished(link, linkId, sendKey, recvKey, resolvedPeerId)
       }
     }
+  }
+
+  private fun installEstablished(
+    link: ActiveLink,
+    linkId: String,
+    sendKey: ByteArray,
+    recvKey: ByteArray,
+    resolvedPeerId: String?
+  ): TcpLinkActionResult {
+    val ch = SecureChannel(sendKey = sendKey, recvKey = recvKey)
+    val now = clock.nowMs()
+    synchronized(link.phaseMonitor) {
+      if (link.closed) {
+        ch.close()
+        return TcpLinkActionResult.Err(REASON_CHANNEL_CLOSED)
+      }
+      link.channel = ch
+      link.authenticatedPeerIdHex = resolvedPeerId
+      link.lastRxMs = now
+      link.lastTxMs = now
+      link.established = true
+      link.phaseMonitor.notifyAll()
+    }
+    safeEmit(TcpManagerEvent.LinkEstablished(linkId = linkId, peerIdHex = resolvedPeerId))
+    return TcpLinkActionResult.Ok
   }
 
   private fun recordFragmentCount(plainSize: Int): Int =

@@ -51,7 +51,8 @@ sealed class TcpEstablishResult {
  * - Enforces MAX_TCP_LINKS (16) and MAX_HANDSHAKE_LINKS (4, covering CONNECTING + HANDSHAKE).
  * - Tracks CONNECTING -> HANDSHAKE -> ESTABLISHED -> CLOSED state transitions.
  * - Tracks handshake deadlines against injected time.
- * - Enforces at most one ESTABLISHED link per authenticated peerIdHex (keeps existing, rejects newer).
+ * - Enforces at most one ESTABLISHED link per authenticated peerIdHex: reports a Duplicate so that
+ *   TcpLinkManager can replace the older link with the newer one (ADR-027).
  */
 class TcpLinkPolicy(
   val maxLinks: Int = FrameAssembler.MAX_TCP_LINKS,
@@ -63,6 +64,8 @@ class TcpLinkPolicy(
     const val REASON_HANDSHAKE_CAP: String = "HANDSHAKE_CAP_REACHED"
     const val REASON_HANDSHAKE_TIMEOUT: String = "HANDSHAKE_TIMEOUT"
     const val REASON_DUPLICATE_LINK: String = "DUPLICATE_LINK"
+    /** Older ESTABLISHED link for a peer closed because that peer authenticated a newer one. */
+    const val REASON_REPLACED_BY_NEWER_LINK: String = "REPLACED_BY_NEWER_LINK"
     const val REASON_INVALID_PHASE: String = "INVALID_PHASE"
     const val REASON_LINK_NOT_FOUND: String = "LINK_NOT_FOUND"
   }
