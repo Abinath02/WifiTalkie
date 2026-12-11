@@ -17,6 +17,7 @@ export function NetStatsLines() {
   const tcp = useEngineStore((s) => s.netSnapshot.tcpStats);
   const vtx = useEngineStore((s) => s.netSnapshot.voiceTxStats);
   const acct = useEngineStore((s) => s.netSnapshot.voiceRxAccounting);
+  const audio = useEngineStore((s) => s.netSnapshot.audio);
 
   const dropEntries = Object.entries(stats.rxDropped);
   const acctDrops = acct ? Object.entries(acct.dropsByReason) : [];
@@ -42,6 +43,22 @@ export function NetStatsLines() {
       <Text style={styles.mono} testID="net-voice-rx-acct-line">
         {`VOICE RX ACCT: rx=${acct?.framesReceived ?? 0} fwd=${acct?.framesForwarded ?? 0} drops=${acctDropStr}`}
       </Text>
+      <Text style={styles.mono} testID="net-audio-tx-line">
+        {audio
+          ? `AUDIO TX: ${audio.tx.active ? 'ON' : 'off'} b=${audio.tx.bursts} pcm=${audio.tx.frames} opus=${audio.tx.packets} avg=${audio.tx.avgPacketBytes.toFixed(0)}B maxPk=${audio.tx.peakDbfs.toFixed(0)}dB rdErr=${audio.tx.readErrors}`
+          : 'AUDIO TX: idle'}
+      </Text>
+      <Text style={styles.mono} testID="net-audio-rx-line">
+        {audio
+          ? `AUDIO RX: ${audio.rx.active ? 'ON' : 'off'} b=${audio.rx.bursts} in=${audio.rx.received} play=${audio.rx.played} dec=${audio.rx.decoded} plc=${audio.rx.concealed} late=${audio.rx.lateDropped} rebuf=${audio.rx.rebuffers} trim=${audio.rx.trimmed ?? 0} decErr=${audio.rx.decodeErrors} maxPk=${audio.rx.peakDbfs.toFixed(0)}dB ${audio.rx.sampleRate}Hz`
+          : 'AUDIO RX: idle'}
+      </Text>
+      {audio?.lastError ? (
+        <Text
+          style={styles.mono}
+          testID="net-audio-err-line"
+        >{`AUDIO ERR: ${audio.lastError}`}</Text>
+      ) : null}
     </>
   );
 }

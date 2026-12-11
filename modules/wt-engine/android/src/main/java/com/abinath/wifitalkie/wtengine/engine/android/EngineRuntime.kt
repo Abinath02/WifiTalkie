@@ -10,6 +10,7 @@ import android.os.HandlerThread
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.abinath.wifitalkie.wtengine.engine.android.audio.AudioPipeline
 import com.abinath.wifitalkie.wtengine.engine.android.net.EventThrottler
 import com.abinath.wifitalkie.wtengine.engine.android.net.NsdAdapter
 import com.abinath.wifitalkie.wtengine.engine.android.net.TcpConnectResult
@@ -114,6 +115,8 @@ object EngineRuntime {
   private val syntheticVoiceRunnables = LinkedHashMap<Long, Runnable>()
   private var syntheticVoiceCounter: Long = 0L
   private val voiceTxStats = VoiceTxStatsTracker()
+  // Step 5d: real mic -> Opus -> VOICE and VOICE -> jitter -> Opus -> speaker (engine thread owned).
+  private var audioPipeline: AudioPipeline? = null
 
   @Volatile
   private var latestNetSnapshot: Map<String, Any?> = emptyNetSnapshot()
@@ -514,6 +517,8 @@ object EngineRuntime {
         return@post
       }
       stopSyntheticVoiceOnEngineThread(roomId, handler)
+      // Synthetic frames replace the mic for this burst (they are not decodable Opus).
+      audioPipeline?.onStopCapture(roomId)
       val scheduler = AbsoluteVoiceScheduler(
         startMs = SystemClock.uptimeMillis(),
         periodMs = SYNTHETIC_VOICE_INTERVAL_MS
@@ -572,6 +577,7 @@ object EngineRuntime {
     handler.post {
       engineCore?.clearVoiceRxStats()
       voiceTxStats.clear()
+      audioPipeline?.clearStats()
       refreshAndMaybeEmitStatsOnEngineThread(monoClock.nowMs(), force = true)
       onComplete()
     }
@@ -1108,6 +1114,8 @@ object EngineRuntime {
     } else {
       syntheticVoiceRunnables.clear()
     }
+    runCatching { audioPipeline?.stopAll() }
+    audioPipeline = null
     val unregWifi = unregisterWifiCallback
     val scheduler = tickScheduler
     val nsd = nsdAdapter
@@ -1133,6 +1141,26 @@ object EngineRuntime {
     runCatching { core?.clearKeys() }
 
     latestNetSnapshot = emptyNetSnapshot()
+  }
+
+  private fun audioPipelineOnEngineThread(handler: Handler): AudioPipeline {
+    audioPipeline?.let { return it }
+    val created = AudioPipeline(
+      postToEngine = { r -> handler.post(r) },
+      sendFrame = { roomId, packet -> sendCapturedVoiceOnEngineThread(roomId, packet) }
+    )
+    audioPipeline = created
+    return created
+  }
+
+  /** One encoded mic packet (posted from the capture thread). Sent only while still TALKING. */
+  private fun sendCapturedVoiceOnEngineThread(roomId: Long, packet: ByteArray) {
+    val core = engineCore ?: return
+    if (!netActive.get()) return
+    if (audioPipeline?.isCapturing(roomId) != true) return
+    if (core.sendVoiceFrame(roomId, packet, monoClock.nowMs())) {
+      voiceTxStats.recordSend(SystemClock.uptimeMillis(), 0L)
+    }
   }
 
   private fun stopSyntheticVoiceOnEngineThread(roomId: Long, handler: Handler) {
@@ -1163,25 +1191,41 @@ object EngineRuntime {
           )
         }
       }
-      is EngineSinkEvent.StartCapture -> emitFloorEventIfPresentOnEngineThread(event.roomId, "state")
-      is EngineSinkEvent.StopCapture -> {
-        if (handler != null) stopSyntheticVoiceOnEngineThread(event.roomId, handler)
+      is EngineSinkEvent.StartCapture -> {
+        if (handler != null) {
+          voiceTxStats.startNewBurst()
+          audioPipelineOnEngineThread(handler).onStartCapture(event.roomId)
+        }
         emitFloorEventIfPresentOnEngineThread(event.roomId, "state")
       }
-      is EngineSinkEvent.StartPlayback -> emitFloorEventIfPresentOnEngineThread(event.roomId, "state")
-      is EngineSinkEvent.StopPlayback -> emitFloorEventIfPresentOnEngineThread(event.roomId, "state")
+      is EngineSinkEvent.StopCapture -> {
+        if (handler != null) stopSyntheticVoiceOnEngineThread(event.roomId, handler)
+        audioPipeline?.onStopCapture(event.roomId)
+        emitFloorEventIfPresentOnEngineThread(event.roomId, "state")
+      }
+      is EngineSinkEvent.StartPlayback -> {
+        if (handler != null) audioPipelineOnEngineThread(handler).onStartPlayback(event.roomId)
+        emitFloorEventIfPresentOnEngineThread(event.roomId, "state")
+      }
+      is EngineSinkEvent.StopPlayback -> {
+        audioPipeline?.onStopPlayback(event.roomId)
+        emitFloorEventIfPresentOnEngineThread(event.roomId, "state")
+      }
       is EngineSinkEvent.Busy -> emitFloorEventIfPresentOnEngineThread(event.roomId, "busy")
       is EngineSinkEvent.FloorLost -> {
         if (handler != null) stopSyntheticVoiceOnEngineThread(event.roomId, handler)
+        audioPipeline?.onStopCapture(event.roomId)
         emitFloorEventIfPresentOnEngineThread(event.roomId, "floor_lost")
       }
       is EngineSinkEvent.Idle -> {
         if (handler != null) stopSyntheticVoiceOnEngineThread(event.roomId, handler)
+        audioPipeline?.onStopCapture(event.roomId)
         emitFloorEventIfPresentOnEngineThread(event.roomId, "idle")
         refreshAndMaybeEmitStatsOnEngineThread(now, force = true)
       }
       is EngineSinkEvent.VoicePayload -> {
-        // Audio never crosses the JS bridge (Step 5d consumes this natively).
+        // Audio never crosses the JS bridge: straight into the native jitter buffer.
+        audioPipeline?.onVoicePayload(event.roomId, event.seq, event.bytes)
       }
       is EngineSinkEvent.Stat -> {
         refreshAndMaybeEmitStatsOnEngineThread(now, force = false)
@@ -1360,6 +1404,7 @@ object EngineRuntime {
       "voiceRxStats" to core.getVoiceRxStatsSnapshot().map(::voiceRxStatsToMap),
       "voiceTxStats" to voiceTxStatsToMap(voiceTxStats.snapshot()),
       "voiceRxAccounting" to voiceRxAccountingToMap(core.getVoiceRxAccountingSnapshot()),
+      "audio" to audioPipeline?.statsMap(),
       "stats" to statsToMap(core.getStatsSnapshot()),
       "tcpStats" to tcpStatsToMap(tcp?.statsSnapshot() ?: emptyTcpStats())
     )
@@ -1379,6 +1424,7 @@ object EngineRuntime {
           "voiceRxStats" to core.getVoiceRxStatsSnapshot().map(::voiceRxStatsToMap),
           "voiceTxStats" to voiceTxStatsToMap(voiceTxStats.snapshot()),
           "voiceRxAccounting" to voiceRxAccountingToMap(core.getVoiceRxAccountingSnapshot()),
+          "audio" to audioPipeline?.statsMap(),
           "schedulerWakeups" to (sched?.wakeupCount() ?: 0L),
           "tsMs" to System.currentTimeMillis()
         )

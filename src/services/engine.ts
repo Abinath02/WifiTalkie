@@ -15,6 +15,7 @@ import WtEngineModule, {
   type DevPttUpParams,
   type DevSendFloorTestParams,
   type DevSyntheticVoiceParams,
+  type EngineAudioStats,
   type EngineConnectLinkResult,
   type EngineErrorEvent,
   type EngineEventPayload,
@@ -74,6 +75,7 @@ export type {
   DevPttUpParams,
   DevSendFloorTestParams,
   DevSyntheticVoiceParams,
+  EngineAudioStats,
   EngineConnectLinkResult,
   EngineErrorEvent,
   EngineEventPayload,
@@ -290,6 +292,23 @@ export function getEngineStatus(): EngineStatus {
   }
 }
 
+/** Native audio stats are cumulative counters; anything malformed is treated as absent. */
+export function normalizeAudioStats(raw: unknown): EngineAudioStats | null {
+  if (!raw || typeof raw !== 'object') {
+    return null;
+  }
+  const rec = raw as Partial<EngineAudioStats>;
+  if (!rec.tx || typeof rec.tx !== 'object' || !rec.rx || typeof rec.rx !== 'object') {
+    return null;
+  }
+  return {
+    supported: Boolean(rec.supported),
+    lastError: typeof rec.lastError === 'string' ? rec.lastError : null,
+    tx: { ...rec.tx },
+    rx: { ...rec.rx },
+  };
+}
+
 export function getEngineNetSnapshot(): EngineNetSnapshot {
   if (!WtEngineModule || typeof WtEngineModule.getNetSnapshot !== 'function') {
     return createEmptyNetSnapshot();
@@ -345,6 +364,7 @@ export function getEngineNetSnapshot(): EngineNetSnapshot {
               : {},
           }
         : { framesReceived: 0, framesForwarded: 0, dropsByReason: {} },
+      audio: normalizeAudioStats(raw.audio),
       stats: raw.stats
         ? {
             ...EMPTY_NET_STATS,

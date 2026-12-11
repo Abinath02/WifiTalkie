@@ -154,6 +154,39 @@ export interface EngineVoiceRxAccounting {
   dropsByReason: Record<string, number>;
 }
 
+/** Step 5d native audio pipeline counters (cumulative since engine start / last reset). */
+export interface EngineAudioStats {
+  supported: boolean;
+  lastError: string | null;
+  tx: {
+    active: boolean;
+    bursts: number;
+    frames: number;
+    packets: number;
+    avgPacketBytes: number;
+    readErrors: number;
+    peakDbfs: number;
+  };
+  rx: {
+    active: boolean;
+    bursts: number;
+    received: number;
+    played: number;
+    concealed: number;
+    lateDropped: number;
+    duplicateDropped: number;
+    overflowDropped: number;
+    rebuffers: number;
+    decoded: number;
+    silenceBlocks: number;
+    decodeErrors: number;
+    trimmed?: number;
+    depth: number;
+    sampleRate: number;
+    peakDbfs: number;
+  };
+}
+
 export interface EngineResourceSnapshot {
   totalFds: number;
   fdsByType: Record<string, number>;
@@ -205,6 +238,7 @@ export interface EngineNetSnapshot {
   voiceRxStats?: EngineVoiceRxSenderStats[];
   voiceTxStats?: EngineVoiceTxStats;
   voiceRxAccounting?: EngineVoiceRxAccounting;
+  audio?: EngineAudioStats | null;
   stats: EngineNetStats;
   tcpStats: EngineTcpStats;
 }
@@ -253,6 +287,7 @@ export interface EngineStatsEvent {
   voiceRxStats?: EngineVoiceRxSenderStats[];
   voiceTxStats?: EngineVoiceTxStats;
   voiceRxAccounting?: EngineVoiceRxAccounting;
+  audio?: EngineAudioStats | null;
   schedulerWakeups: number;
   tsMs: number;
 }

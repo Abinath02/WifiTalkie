@@ -366,3 +366,29 @@ Running record of significant architectural, tooling, and platform decisions.
   3. JS treats `REPLACED_BY_NEWER_LINK` like `DUPLICATE_LINK`: not a peer failure, no backoff, no retry. LinkSync sees a normal `closed` + `established` pair and runs a catch-up sync on the new link.
   4. If another link wins a race between the two checks, the newer link is closed as `DUPLICATE_LINK` (no loop).
 - **Consequences**: Recovery after a peer's Wi-Fi toggle is bounded by the peer's reconnect time, not by the 60–120 s keepalive. A peer that vanishes without reconnecting is still detected only by the keepalive (`KEEPALIVE_TIMEOUT`, 120 s).
+
+## ADR-028: Real PTT Audio With the Platform Opus Codec (`audio-5d`, step 5d slice 1)
+
+- **Date**: 2026-12-11
+- **Status**: Accepted
+- **Context**: Step 5d replaces synthetic VOICE frames with real microphone audio. VOICE codec `1` is Opus, 16 kHz, mono, 20 ms. There are two ways to get Opus on Android: bundle libopus through the NDK, or use the platform `audio/opus` MediaCodec. Codec2 has shipped a software Opus encoder (`c2.android.opus.encoder`) since Android 10 (API 29), and both test phones (SDK 31 and 36) list it. `wt-engine` has no C/CMake code, and native C builds on the Windows dev machine already need a MAX_PATH workaround.
+- **Decision**:
+  1. **Codec**: use the platform `audio/opus` MediaCodec (encoder and decoder) and no NDK. The encoder runs at 24 kbps with PCM16 16 kHz mono input, one 20 ms frame per call. Codec-config output buffers are dropped; the receiver builds its own OpusHead (`csd-0`, pre-skip 312 at 48 kHz) plus `csd-1`/`csd-2` (pre-skip and seek pre-roll in ns). Below API 29 audio reports `AUDIO_CODEC_UNAVAILABLE`, and networking and floor control work as before.
+  2. **Capture**: `AudioRecord` with the `VOICE_COMMUNICATION` source (platform AEC/AGC/NS), 16 kHz mono PCM16. It runs on its own `THREAD_PRIORITY_URGENT_AUDIO` thread, started on `StartCapture` and stopped on `StopCapture`, `FloorLost` and `Idle`. Each encoded packet is posted to the engine thread and goes through `EngineCore.sendVoiceFrame` only while the floor is still `TALKING`. AudioRecord's blocking read paces the loop; there is no extra timer.
+  3. **Playback**: `StartPlayback` creates a fresh `VoiceJitterBuffer` (pure Kotlin, unit-tested) plus a decoder and an `AudioTrack` (`USAGE_MEDIA`, `CONTENT_TYPE_SPEECH`, loudspeaker) on an urgent-audio thread. `VoicePayload` sink events go straight into the jitter buffer and never touch JS. Every 20 ms tick writes one block (a decoded frame, or silence for a missing frame or while buffering), and the blocking `AudioTrack` write paces the loop. `StopPlayback` plays the buffered tail for at most 400 ms.
+  4. **Jitter buffer** (fresh for every burst):
+     - Playout starts at 4 frames (80 ms). Ordering uses unwrapped u32 seq; duplicates and frames behind the playout point are dropped.
+     - A frame missing while later frames are buffered is concealed with silence.
+     - An **empty** buffer (a network stall) plays silence without consuming the slot, so the delayed frames still play when they arrive. After 5 empty ticks it re-buffers. A gap larger than 5 frames is skipped.
+     - **Latency catch-up**: above 8 buffered frames, one frame per tick is dropped, choosing the smallest packet among the next 4 (usually silence). Above 12, the oldest is dropped. Its slot is skipped, not concealed. Above 25 frames it drops the oldest.
+     - At end of burst it flushes even below target. Playback waits (≤ 250 ms) for the AudioTrack to play what was written before releasing it.
+     - Adaptive target and Opus PLC/FEC are deferred.
+  5. **Stats**: cumulative `audio` counters (tx frames/packets/avg bytes/peak dBFS; rx received/played/decoded/concealed/late/rebuffers/decode errors/peak/sample rate) ride on the existing ≤ 2 Hz `stats` event and the net snapshot. No per-frame logging.
+  6. DEV synthetic voice still works: starting it stops the real mic for that burst, because synthetic payloads are not decodable Opus.
+  7. **Device result** (A16 SDK 36 ↔ A21s SDK 31 on an iPhone hotspot, 2026-12-11):
+     - Both directions work end to end. Mic peak about -53/-67 dBFS (room noise) shows up as decoded peak -54/-69 dBFS on the other phone.
+     - No decode errors and no late frames; every received frame is played or trimmed. A 60 s burst lost 0.5% of frames on the network.
+     - Each burst writes one `WtAudio` "rx burst end" logcat line (never per frame).
+     - The hotspot is very jittery: phone-to-phone ping p50 7 ms, p90 170–186 ms, max 337 ms. The A16 capture HAL also hands frames over in clumps (TX interval p95 42 ms).
+     - So on this network a 15 s burst still re-buffers about 11–12 times and trims about 14% of frames (mostly silent packets) to keep delay bounded (depth at end ≤ 12 frames). It needs re-measuring on a normal router before tuning the target.
+- **Consequences**: There is no native C toolchain dependency for audio, and APK size and build stay as they were. Codec quality and latency come from the platform's Codec2 software Opus, which is the same libopus but with fewer knobs: no FEC/DTX/complexity control through MediaFormat. If those are needed later, switching to NDK libopus is local to `OpusCodecs.kt`. Loss is concealed with silence, not Opus PLC.
