@@ -145,6 +145,19 @@ Because WifiTalkie must stay reachable over local Wi-Fi when a phone sits idle i
 - `openBatterySettings()` opens the system battery-optimization list (`Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS`), which requires **no** special manifest permission.
 - Actual Doze network suspension and exemption behavior under real LAN traffic will be tested on-device in **step 5c**.
 
+### 8.1 On-device result (step 5c-3, 2026-12-11)
+
+Tested on both phones with **no** battery-optimization exemption (`cmd deviceidle whitelist` did not list the app). The idle phone was forced into deep Doze with `input keyevent 223` (screen off), `dumpsys battery unplug` and `dumpsys deviceidle force-idle` (`deep=IDLE`), held there for 150 s, while the other phone sent 5 live chat messages 2 s apart over the authenticated TCP link.
+
+| Idle phone (deep Doze)    | Sender | Delivered and ACKed | ACK p50 / max | Link during 150 s idle  |
+| ------------------------- | ------ | ------------------- | ------------- | ----------------------- |
+| A21s (Android 12, SDK 31) | A16    | 5 / 5               | 429 / 531 ms  | stayed up, no reconnect |
+| A16 (Android 16, SDK 36)  | A21s   | 5 / 5               | 544 / 589 ms  | stayed up, no reconnect |
+
+- The engine runs in a foreground service (`EngineService`, `isForeground=true`). Android lets foreground-service processes keep network access in Doze, so the link, the native keepalive (60 s) and live push keep working without the exemption.
+- The battery-optimization exemption is therefore **not** required for the link and chat. `openBatterySettings()` stays as an optional user step (OEM battery managers can still kill apps; not covered by this test).
+- Not covered yet: UDP voice / floor packets while idle, OEM "deep sleeping apps" lists, and real (not forced) Doze over hours. The battery cost of the idle keepalive is not measured yet.
+
 ---
 
 ## 9. Why `EngineRuntime` Survives a JS Reload
