@@ -14,6 +14,7 @@ export type {
   DevPttUpParams,
   DevSendFloorTestParams,
   DevSyntheticVoiceParams,
+  EngineAudioStats,
   EngineConnectLinkResult,
   EngineErrorEvent,
   EngineEventPayload,

@@ -25,6 +25,7 @@ import {
   getEngineNetSnapshot,
   getEngineStatus,
   isEngineAvailable,
+  normalizeAudioStats,
   openBatterySettings,
   pingEngine,
   removeEngineRoomKey,
@@ -448,5 +449,28 @@ describe('services/engine & state/useEngineStore', () => {
 
     const sub = subscribeToEngineEvents(() => undefined);
     expect(() => sub.remove()).not.toThrow();
+  });
+});
+
+describe('normalizeAudioStats', () => {
+  it('returns null for missing or malformed native audio stats', () => {
+    expect(normalizeAudioStats(undefined)).toBeNull();
+    expect(normalizeAudioStats(null)).toBeNull();
+    expect(normalizeAudioStats({ supported: true })).toBeNull();
+    expect(normalizeAudioStats({ supported: true, tx: {}, rx: 3 })).toBeNull();
+  });
+
+  it('keeps tx/rx counters and normalizes lastError', () => {
+    const out = normalizeAudioStats({
+      supported: 1,
+      lastError: 42,
+      tx: { active: true, frames: 10, packets: 9 },
+      rx: { active: false, received: 8, played: 7 },
+    });
+    expect(out).not.toBeNull();
+    expect(out?.supported).toBe(true);
+    expect(out?.lastError).toBeNull();
+    expect(out?.tx.packets).toBe(9);
+    expect(out?.rx.played).toBe(7);
   });
 });

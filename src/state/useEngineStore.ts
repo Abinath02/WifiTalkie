@@ -11,6 +11,7 @@ import {
   devStopEngineSyntheticVoice,
   getEngineNetSnapshot,
   getEngineStatus,
+  normalizeAudioStats,
   openBatterySettings as openNativeBatterySettings,
   startEngine,
   startEngineDiscovery,
@@ -175,6 +176,8 @@ export const useEngineStore = create<PublicEngineStoreState>((set, get) => ({
           voiceRxStats: event.voiceRxStats ?? prev.netSnapshot.voiceRxStats ?? [],
           voiceTxStats: event.voiceTxStats ?? prev.netSnapshot.voiceTxStats,
           voiceRxAccounting: event.voiceRxAccounting ?? prev.netSnapshot.voiceRxAccounting,
+          audio:
+            event.audio !== undefined ? normalizeAudioStats(event.audio) : prev.netSnapshot.audio,
           schedulerWakeups: event.schedulerWakeups,
         },
       }));
