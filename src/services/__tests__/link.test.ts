@@ -223,8 +223,9 @@ class FakeNativeNetwork {
               !other.closed &&
               other.authenticatedPeerIdHex === resolvedPeer
             ) {
-              net.closePair(nodeId, ep.linkId, 'DUPLICATE_LINK');
-              return { ok: false, reason: 'DUPLICATE_LINK' };
+              // Native newest-wins (ADR-027): close the older link, keep establishing this one.
+              net.closePair(nodeId, other.linkId, 'REPLACED_BY_NEWER_LINK');
+              break;
             }
           }
         }
@@ -355,7 +356,8 @@ class FakeNativeNetwork {
         this.emitTo(ep.peerNodeId, {
           type: 'linkClosed',
           linkId: remoteEp.linkId,
-          reason: reason === 'DUPLICATE_LINK' ? 'EOF' : reason,
+          reason:
+            reason === 'DUPLICATE_LINK' || reason === 'REPLACED_BY_NEWER_LINK' ? 'EOF' : reason,
           tsMs: Date.now(),
         });
       });
@@ -806,7 +808,7 @@ describe('LinkService', () => {
       expect(queueFullCount).toBe(3);
     }
 
-    // 6. Duplicate link: second connection for same peer hits DUPLICATE_LINK while first stays ESTABLISHED
+    // 6. Duplicate link: a newer authenticated link for the same peer replaces the older one
     {
       const { idA, idB } = await setupProvisionedPair(clock, 0x3501, 0x3502);
       const net = new FakeNativeNetwork();
@@ -845,10 +847,15 @@ describe('LinkService', () => {
       expect(secondConn.ok).toBe(true);
       await net.flush();
 
-      // Original link stays ESTABLISHED; duplicate was closed!
+      // Newest wins: the original link closed (REPLACED_BY_NEWER_LINK), the new one is ESTABLISHED.
       expect(lA.getPublicState().links).toHaveLength(1);
-      expect(lA.getPublicState().links[0].linkId).toBe(originalLinkIdA);
+      expect(lA.getPublicState().links[0].linkId).not.toBe(originalLinkIdA);
       expect(lA.getPublicState().links[0].state).toBe('ESTABLISHED');
+      expect(lA.getPublicState().links[0].peerIdHex).toBe(peerB);
+      expect(lB.getPublicState().links).toHaveLength(1);
+      expect(lB.getPublicState().links[0].state).toBe('ESTABLISHED');
+      // A replaced link is not a peer failure: no backoff / failure reason recorded.
+      expect(lA.getPublicState().lastFailureReason).not.toBe('REPLACED_BY_NEWER_LINK');
     }
   });
 

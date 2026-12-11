@@ -15,6 +15,7 @@ import com.abinath.wifitalkie.wtengine.engine.android.net.NsdAdapter
 import com.abinath.wifitalkie.wtengine.engine.android.net.TcpConnectResult
 import com.abinath.wifitalkie.wtengine.engine.android.net.TcpLinkActionResult
 import com.abinath.wifitalkie.wtengine.engine.android.net.TcpLinkManager
+import com.abinath.wifitalkie.wtengine.engine.android.net.TcpLinkPolicy
 import com.abinath.wifitalkie.wtengine.engine.android.net.TcpManagerEvent
 import com.abinath.wifitalkie.wtengine.engine.android.net.TcpStatsSnapshot
 import com.abinath.wifitalkie.wtengine.engine.android.net.TickScheduler
@@ -1289,7 +1290,12 @@ object EngineRuntime {
       }
       is TcpManagerEvent.LinkClosed -> {
         if (event.peerIdHex != null) {
-          val clearNsd = event.wasEstablished && event.reason != "DUPLICATE_LINK"
+          val replaced =
+            event.reason == TcpLinkPolicy.REASON_DUPLICATE_LINK ||
+              event.reason == TcpLinkPolicy.REASON_REPLACED_BY_NEWER_LINK
+          // A replaced link's peer is alive on another link: keep its NSD entry. The old link
+          // closes before its successor's LinkEstablished, so "link open" ends up true again.
+          val clearNsd = event.wasEstablished && !replaced
           engineCore?.setPeerLinkOpen(
             event.peerIdHex,
             open = false,

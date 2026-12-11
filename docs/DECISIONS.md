@@ -354,3 +354,15 @@ Running record of significant architectural, tooling, and platform decisions.
   6. **Fire-at-T (DEV)**: the leader measures RTT with `CTRL PING/PONG` (median of 5), sends `CTRL FIRE {delayMs = lead - rtt/2, holdMs}`, and presses PTT locally after `lead` ms, so both phones press within about the RTT jitter. Delay is capped at 10 s and hold at 5 s; it uses the DEV PTT bridge only.
   7. **DIR frames**: not paged. WANT caps (256 certs x <= 205 B + 64 revocations) keep one DIR answer well under the 65,530 B link frame cap; a frame that would still be too big ends only that sync run (`FRAME_TOO_LARGE_FOR_LINK`), never the link.
   8. **JS-thread budget (device finding)**: on the A21s, live ingest first measured ~750 ms per message. SQLite was not the cause: the native `stats` event (<= 2/s) rebuilt `linkState` and the events list in the store and re-rendered the whole DEV `ChannelsScreen` (~350 ms), and SQLite awaits waited behind it. Rules now: `stats` events update only the stats fields of `netSnapshot`; fast-changing DEV lines live in small components (`EngineLiveStats.tsx`); `linkMessage` events never touch the store; LinkService tx/rx counter updates are coalesced (250 ms); `ChatService` caches its identity context (no SecureStore reads per message). Result on the A21s: ingest ~200 ms (`putEntries` ~50 ms, the rest is signature verify), slow live ACK p50 ~230–500 ms.
+
+## ADR-027: Newest Link Wins for a Duplicate Peer Link (`link-resilience`, step 5c-3)
+
+- **Date**: 2026-12-11
+- **Status**: Accepted (supersedes the "keep existing, close newer" rule of ADR-024 item 3)
+- **Context**: In the 5c-2d offline catch-up test, phone B's Wi-Fi went off and on. B (the initiator) opened a new link at once, but A still held the old, half-open link. A kept the old link and closed the new one as `DUPLICATE_LINK`, so recovery waited for the probe/RST and B's retry backoff: about 50–60 s before chat synced again.
+- **Decision**:
+  1. When a second link for the same authenticated peer reaches `ESTABLISHED`, native closes the **older** link (`REPLACED_BY_NEWER_LINK`) and keeps the **newer** one. This is safe because only the lower peerId initiates, and it opens a link only when it has no live link of its own, so a newer link means the peer has already given up on the old one.
+  2. The old link's `linkClosed` is emitted before the new link's `linkEstablished`, so the engine's "peer link open" state ends up `true`; the NSD entry is not cleared for `DUPLICATE_LINK` or `REPLACED_BY_NEWER_LINK`.
+  3. JS treats `REPLACED_BY_NEWER_LINK` like `DUPLICATE_LINK`: not a peer failure, no backoff, no retry. LinkSync sees a normal `closed` + `established` pair and runs a catch-up sync on the new link.
+  4. If another link wins a race between the two checks, the newer link is closed as `DUPLICATE_LINK` (no loop).
+- **Consequences**: Recovery after a peer's Wi-Fi toggle is bounded by the peer's reconnect time, not by the 60–120 s keepalive. A peer that vanishes without reconnecting is still detected only by the keepalive (`KEEPALIVE_TIMEOUT`, 120 s).

@@ -1164,7 +1164,9 @@ export class LinkService {
       peerId &&
       reason !== 'USER_DISCONNECT' &&
       reason !== 'STOPPED' &&
-      reason !== 'DUPLICATE_LINK'
+      reason !== 'DUPLICATE_LINK' &&
+      // Native replaced this link with a newer one for the same peer (ADR-027): not a failure.
+      reason !== 'REPLACED_BY_NEWER_LINK'
     ) {
       if (!wasEstablished) {
         this.recordPeerFailure(peerId, reason);
