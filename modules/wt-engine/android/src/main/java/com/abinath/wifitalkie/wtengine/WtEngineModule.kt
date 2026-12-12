@@ -5,6 +5,7 @@ import android.content.pm.ApplicationInfo
 import android.provider.Settings
 import com.abinath.wifitalkie.wtengine.engine.android.DevCryptoRunner
 import com.abinath.wifitalkie.wtengine.engine.android.EngineRuntime
+import com.abinath.wifitalkie.wtengine.engine.android.NotificationHelper
 import com.abinath.wifitalkie.wtengine.engine.android.audio.PttFeedbackOptions
 import com.abinath.wifitalkie.wtengine.engine.android.audio.PttFeedbackPrefs
 import com.abinath.wifitalkie.wtengine.engine.core.EngineErrorReason
@@ -363,6 +364,43 @@ class WtEngineModule : Module() {
       )
       PttFeedbackPrefs.set(context, next)
       promise.resolve(PttFeedbackPrefs.toMap(next))
+    }
+
+    // Battery saver (ADR-041): stored natively, applied at once when online.
+    Function("getPowerSaver") {
+      val context = appContext.reactContext ?: return@Function false
+      EngineRuntime.getPowerSaver(context)
+    }
+
+    AsyncFunction("setPowerSaver") { params: Map<String, Any?>, promise: Promise ->
+      val context = appContext.reactContext
+      val enabled = params["enabled"] as? Boolean
+      if (context == null || enabled == null) {
+        promise.resolve(mapOf("ok" to false, "reason" to "INVALID_PARAMS"))
+        return@AsyncFunction
+      }
+      EngineRuntime.setPowerSaver(context, enabled)
+      promise.resolve(mapOf("ok" to true, "wifiLockHeld" to EngineRuntime.isWifiLockHeld()))
+    }
+
+    // Background chat alerts (ADR-041). Text is chat content, never key material.
+    AsyncFunction("postMessageNotification") { params: Map<String, Any?>, promise: Promise ->
+      val context = appContext.reactContext
+      val key = (params["key"] as? Number)?.toInt()
+      val title = params["title"] as? String
+      val text = params["text"] as? String
+      if (context == null || key == null || title == null || text == null) {
+        promise.resolve(mapOf("ok" to false, "reason" to "INVALID_PARAMS"))
+        return@AsyncFunction
+      }
+      val posted = NotificationHelper.postMessage(context, key, title.take(80), text.take(400))
+      promise.resolve(if (posted) mapOf("ok" to true) else mapOf("ok" to false, "reason" to "NOTIFICATIONS_OFF"))
+    }
+
+    Function("cancelMessageNotifications") {
+      val context = appContext.reactContext ?: return@Function false
+      NotificationHelper.cancelMessages(context)
+      true
     }
 
     // Listen/talk channel (ADR-038): stored natively, applied by the engine.

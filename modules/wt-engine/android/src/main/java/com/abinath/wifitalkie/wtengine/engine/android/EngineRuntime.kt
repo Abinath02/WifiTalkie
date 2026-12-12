@@ -90,6 +90,7 @@ object EngineRuntime {
   private val netListeners = CopyOnWriteArrayList<(Map<String, Any?>) -> Unit>()
 
   private var stateMachine: EngineStateMachine? = null
+  private var lockManager: LockManager? = null
   private var engineThread: HandlerThread? = null
   private var engineHandler: Handler? = null
   private var activeService: EngineService? = null
@@ -1219,6 +1220,17 @@ object EngineRuntime {
     return ListenRoomFilter.isHeard(listen, roomId, listen != null && engineCore?.hasRoomKey(listen) == true)
   }
 
+  /** Battery saver (ADR-041): drops the low-latency Wi-Fi lock. Applies at once if online. */
+  fun getPowerSaver(context: Context): Boolean = PowerSaverPrefs.get(context)
+
+  fun setPowerSaver(context: Context, enabled: Boolean) {
+    PowerSaverPrefs.set(context, enabled)
+    synchronized(guard) { lockManager }?.setPowerSaver(enabled)
+  }
+
+  /** Whether the low-latency Wi-Fi lock is held now (diagnostics). */
+  fun isWifiLockHeld(): Boolean = synchronized(guard) { lockManager }?.isWifiLockHeld() == true
+
   /** Current listen channel (ADR-038); null = every room. */
   fun getListenRoom(context: Context): Long? = ListenRoomPrefs.get(context)
 
@@ -1651,7 +1663,9 @@ object EngineRuntime {
   private fun ensureStateMachine(appContext: Context): EngineStateMachine {
     synchronized(guard) {
       stateMachine?.let { return it }
-      val created = EngineStateMachine(lockSet = LockManager(appContext))
+      val locks = LockManager(appContext)
+      lockManager = locks
+      val created = EngineStateMachine(lockSet = locks)
       created.addListener { event ->
         for (listener in externalListeners) {
           runCatching { listener(event) }

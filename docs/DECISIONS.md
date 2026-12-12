@@ -735,3 +735,31 @@ Running record of significant architectural, tooling, and platform decisions.
   - A real camera scan phone-to-phone (the camera permission was not granted from the PC).
   - A full successful restore on a phone, which would have made B an admin. That path is covered by the identity service tests.
   - `npx expo prebuild` with the new plugin entry.
+
+## ADR-041: Background Message Alerts, Radio Etiquette Guide, Battery Saver (`alerts-guide-saver`, roadmap steps 14 + part of 11)
+
+- **Date**: 2026-12-12
+- **Status**: Accepted
+- **Context**: With the app in the background (screen off, phone in a pocket), voice still plays but new chat messages went unnoticed. New users did not know how to talk on a shared channel. The engine always held a low-latency Wi-Fi lock, which keeps the radio out of power save the whole time it is online.
+- **Decision**:
+  - **Message alerts.**
+    - `MessageNotifier` (`src/services/messageNotifier.ts`) is wired once by `startLinkServices`. It follows `AppState` and the chat timeline.
+    - On going to the background it marks what is already in the timeline as read. Every later message from someone else raises or updates **one alert per channel**: "Ch N · Sender", the text, or "K new messages · latest".
+    - Coming to the foreground clears the alerts. Checks are coalesced, one at a time.
+    - Native `NotificationHelper.postMessage` / `cancelMessages` use a new `wt_messages` channel (importance high). Lock-screen visibility is private: the public version says only "New message".
+    - Alerts are not posted when notifications are off. Message text is never logged.
+  - **Radio etiquette guide.** A static `ETIQUETTE_TOPICS` list (before you talk, calling, while you talk, useful words, emergencies, channels and chat), shown as a collapsible card in Settings.
+  - **Battery saver.**
+    - `PowerSaverPrefs` (SharedPreferences `wt_power`). When on, `LockManager` does not take the low-latency Wi-Fi lock and keeps the wake and multicast locks.
+    - It applies at once while online: release, or re-acquire, the Wi-Fi lock.
+    - Bridge: `getPowerSaver` / `setPowerSaver`. Settings has a Battery saver switch.
+- **Tests**: `messageNotifier` tests (foreground silent, only others' new messages, one alert per channel with count, clear on foreground, coalescing, snippet length). jest 240/240, tsc and lint clean.
+- **Device check** (release APK, A16 + A21s):
+  - Smoke passes: PTT both ways, chat.
+  - B in the background, A sends: B shows "Ch 1 · Cmdr-1 / notif1", then "2 new messages · notif2". Opening B clears the alerts (active list checked, not the archive).
+  - Saver on: A holds no `wt:wifi` lock while online, and PTT still works both ways (played 107/105). Turning it off re-acquires the lock at once.
+  - The etiquette card renders. Fixed a clipped topic title on Samsung (flex + simple break strategy).
+- **Not verified**:
+  - Battery use, which was not measured.
+  - Alerts with the screen locked for a long time (Doze).
+  - Android 12 and lower.

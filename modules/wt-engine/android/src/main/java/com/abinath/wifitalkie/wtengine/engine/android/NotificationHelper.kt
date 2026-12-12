@@ -8,12 +8,18 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 
 object NotificationHelper {
   const val CHANNEL_ID = "wt_engine"
   const val NOTIFICATION_ID = 1001
   const val DEFAULT_TITLE = "WifiTalkie Engine"
   const val DEFAULT_TEXT = "Background voice engine active"
+
+  /** Chat message alerts while the app is in the background (ADR-041). */
+  const val MESSAGES_CHANNEL_ID = "wt_messages"
+  private const val MESSAGE_ID_BASE = 2000
+  private const val MESSAGE_ID_SPAN = 1000
 
   fun ensureChannel(context: Context) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
@@ -34,6 +40,71 @@ object NotificationHelper {
       setShowBadge(false)
     }
     manager.createNotificationChannel(channel)
+  }
+
+  private fun ensureMessagesChannel(context: Context) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+      ?: return
+    if (manager.getNotificationChannel(MESSAGES_CHANNEL_ID) != null) return
+    val channel = NotificationChannel(
+      MESSAGES_CHANNEL_ID,
+      "Team messages",
+      NotificationManager.IMPORTANCE_HIGH
+    ).apply {
+      description = "New chat messages while WifiTalkie is in the background"
+      lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+    }
+    manager.createNotificationChannel(channel)
+  }
+
+  /**
+   * Posts (or replaces) the message alert for one channel. Returns false when notifications are
+   * off or not permitted. The lock screen shows only "New message" (VISIBILITY_PRIVATE).
+   */
+  fun postMessage(context: Context, key: Int, title: String, text: String): Boolean {
+    val nm = NotificationManagerCompat.from(context)
+    if (!nm.areNotificationsEnabled()) return false
+    ensureMessagesChannel(context)
+    val pendingFlags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+    val launchIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)
+      ?.apply { addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP) }
+    val smallIcon = context.applicationInfo.icon.takeIf { it != 0 }
+      ?: android.R.drawable.ic_dialog_email
+    val publicVersion = NotificationCompat.Builder(context, MESSAGES_CHANNEL_ID)
+      .setSmallIcon(smallIcon)
+      .setContentTitle("WifiTalkie")
+      .setContentText("New message")
+      .build()
+    val builder = NotificationCompat.Builder(context, MESSAGES_CHANNEL_ID)
+      .setSmallIcon(smallIcon)
+      .setContentTitle(title)
+      .setContentText(text)
+      .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+      .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+      .setPriority(NotificationCompat.PRIORITY_HIGH)
+      .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+      .setPublicVersion(publicVersion)
+      .setAutoCancel(true)
+    if (launchIntent != null) {
+      builder.setContentIntent(PendingIntent.getActivity(context, 2, launchIntent, pendingFlags))
+    }
+    return try {
+      nm.notify(MESSAGE_ID_BASE + Math.floorMod(key, MESSAGE_ID_SPAN), builder.build())
+      true
+    } catch (_: SecurityException) {
+      false
+    }
+  }
+
+  /** Clears every message alert (the app came to the foreground). */
+  fun cancelMessages(context: Context) {
+    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+      ?: return
+    val ids = manager.activeNotifications.map { it.id }
+    for (id in ids) {
+      if (id in MESSAGE_ID_BASE until MESSAGE_ID_BASE + MESSAGE_ID_SPAN) manager.cancel(id)
+    }
   }
 
   fun buildNotification(

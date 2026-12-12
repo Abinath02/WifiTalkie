@@ -726,6 +726,65 @@ export async function setPttFeedbackOptions(
   }
 }
 
+/** Battery saver (ADR-041): true = the low-latency Wi-Fi lock is not held. */
+export function getPowerSaver(): boolean {
+  if (!WtEngineModule || typeof WtEngineModule.getPowerSaver !== 'function') {
+    return false;
+  }
+  try {
+    return WtEngineModule.getPowerSaver() === true;
+  } catch (err) {
+    log.error('getPowerSaver threw', {
+      message: err instanceof Error ? err.message : String(err),
+    });
+    return false;
+  }
+}
+
+/** Stores battery saver natively; applies at once while online (ADR-041). */
+export async function setPowerSaver(enabled: boolean): Promise<EngineNetActionResult> {
+  if (!WtEngineModule || typeof WtEngineModule.setPowerSaver !== 'function') {
+    return { ok: false, reason: 'MODULE_UNAVAILABLE' };
+  }
+  try {
+    return await WtEngineModule.setPowerSaver({ enabled });
+  } catch (err) {
+    log.error('setPowerSaver threw', {
+      message: err instanceof Error ? err.message : String(err),
+    });
+    return { ok: false, reason: 'SET_POWER_SAVER_FAILED' };
+  }
+}
+
+/** Posts or replaces the background chat alert for key (ADR-041). Content is never logged. */
+export async function postMessageNotification(params: {
+  key: number;
+  title: string;
+  text: string;
+}): Promise<EngineNetActionResult> {
+  if (!WtEngineModule || typeof WtEngineModule.postMessageNotification !== 'function') {
+    return { ok: false, reason: 'MODULE_UNAVAILABLE' };
+  }
+  try {
+    return await WtEngineModule.postMessageNotification(params);
+  } catch {
+    log.error('postMessageNotification threw');
+    return { ok: false, reason: 'NOTIFY_FAILED' };
+  }
+}
+
+/** Clears every background chat alert (ADR-041). */
+export function cancelMessageNotifications(): void {
+  if (!WtEngineModule || typeof WtEngineModule.cancelMessageNotifications !== 'function') {
+    return;
+  }
+  try {
+    WtEngineModule.cancelMessageNotifications();
+  } catch {
+    log.error('cancelMessageNotifications threw');
+  }
+}
+
 /** Channel this phone listens to and talks on (ADR-038); null = not chosen yet. */
 export function getListenRoom(): number | null {
   if (!WtEngineModule || typeof WtEngineModule.getListenRoom !== 'function') {
