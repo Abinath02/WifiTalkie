@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { useEngineStore } from '../../state/useEngineStore';
 import { useIdentityStore } from '../../state/useIdentityStore';
+import { startMembersAutoRefresh, useMembersStore } from '../../state/useMembersStore';
 import { colors, radii, spacing, typography } from '../theme';
 import { deriveTalkView, FLOOR_NOTICE_MS, type TalkTone } from './talkView';
 
@@ -38,6 +39,7 @@ export function TalkPanel() {
   const requestLocalNetwork = useEngineStore((s) => s.requestLocalNetwork);
   const pttDown = useEngineStore((s) => s.pttDown);
   const pttUp = useEngineStore((s) => s.pttUp);
+  const membersByShortId = useMembersStore((s) => s.byShortId);
 
   const hasTeam = publicState?.teamId != null;
   const roomId =
@@ -57,6 +59,8 @@ export function TalkPanel() {
     }
   }, [publicState, refreshIdentity]);
 
+  useEffect(() => startMembersAutoRefresh(), []);
+
   // Re-render once when a busy / floor-lost notice expires.
   useEffect(() => {
     // A fresh notice shows at once (stale nowMs < atMs); this timer hides it after it expires.
@@ -74,6 +78,7 @@ export function TalkPanel() {
     floor,
     notice,
     selfShortIdHex: publicState?.deviceShortId ?? null,
+    nameForShortId: (hex) => membersByShortId[hex.toLowerCase()]?.name ?? null,
     peerCount,
     lastPressError,
     nowMs,

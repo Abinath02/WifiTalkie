@@ -11,6 +11,12 @@ jest.mock('@expo/vector-icons', () => ({
   Ionicons: () => null,
 }));
 
+jest.mock('../../state/useMembersStore', () => ({
+  useMembersStore: (selector: (s: { byShortId: Record<string, never> }) => unknown) =>
+    selector({ byShortId: {} }),
+  startMembersAutoRefresh: () => () => undefined,
+}));
+
 jest.mock('../../services/devNetHelpers', () => ({
   setupDevEngineIdentity: jest.fn(async () => ({
     ok: true as const,

@@ -5,6 +5,8 @@
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
   <uses-permission android:name="android.permission.RECORD_AUDIO" />
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+  <!-- PTT cue haptics (ADR-031) -->
+  <uses-permission android:name="android.permission.VIBRATE" />
 
   <!-- Local Wi-Fi networking & NSD discovery (Step 5c-2a, ADR-023) -->
   <uses-permission android:name="android.permission.INTERNET" />

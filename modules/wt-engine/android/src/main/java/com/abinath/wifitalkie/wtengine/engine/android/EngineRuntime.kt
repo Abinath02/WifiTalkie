@@ -11,6 +11,8 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.abinath.wifitalkie.wtengine.engine.android.audio.AudioPipeline
+import com.abinath.wifitalkie.wtengine.engine.android.audio.CuePlayer
+import com.abinath.wifitalkie.wtengine.engine.core.audio.FloorCueTracker
 import com.abinath.wifitalkie.wtengine.engine.android.net.EventThrottler
 import com.abinath.wifitalkie.wtengine.engine.android.net.NsdAdapter
 import com.abinath.wifitalkie.wtengine.engine.android.net.TcpConnectResult
@@ -118,6 +120,9 @@ object EngineRuntime {
   private val voiceTxStats = VoiceTxStatsTracker()
   // Step 5d: real mic -> Opus -> VOICE and VOICE -> jitter -> Opus -> speaker (engine thread owned).
   private var audioPipeline: AudioPipeline? = null
+  // PTT cues (ADR-031): engine thread only.
+  private val floorCues = FloorCueTracker()
+  private var cuePlayer: CuePlayer? = null
 
   @Volatile
   private var latestNetSnapshot: Map<String, Any?> = emptyNetSnapshot()
@@ -1083,6 +1088,8 @@ object EngineRuntime {
       }
     )
     netActive.set(true)
+    floorCues.reset()
+    cuePlayer = CuePlayer(appContext)
     // Build the capture rig now so the first PTT does not pay AudioRecord/codec setup.
     audioPipelineOnEngineThread(handler).prewarm()
     refreshNetSnapshotOnEngineThread()
@@ -1167,6 +1174,9 @@ object EngineRuntime {
     }
     runCatching { audioPipeline?.stopAll() }
     audioPipeline = null
+    cuePlayer?.release()
+    cuePlayer = null
+    floorCues.reset()
     val unregWifi = unregisterWifiCallback
     val scheduler = tickScheduler
     val nsd = nsdAdapter
@@ -1299,6 +1309,12 @@ object EngineRuntime {
     val state = engineCore?.getRoomFloorState(roomId) ?: return
     val holderHex = state.holder?.let { ProtocolHelpers.bytesToHex(it.shortId) }
     val ts = System.currentTimeMillis()
+    if (floorCues.offer(roomId, state.status.name, eventKind, monoClock.nowMs())) {
+      // Play after the rest of this floor step's events (e.g. preempt = StopCapture + FloorLost).
+      val handler = synchronized(guard) { engineHandler }
+      val flush = Runnable { floorCues.flush()?.let { cue -> cuePlayer?.play(cue) } }
+      if (handler == null || !handler.post(flush)) flush.run()
+    }
     runCatching {
       Log.d(
         "WtEngine",

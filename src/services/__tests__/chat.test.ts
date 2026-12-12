@@ -99,6 +99,15 @@ describe('services/chat ChatService (persistence, own-stream safety, and wipe)',
       expect(teamRes.ok).toBe(true);
       await chat1.markIdentityBornWithDb();
 
+      // Roster: the admin's own cert, keyed by the 16-hex short id the engine's floor uses.
+      const members = await chat1.getMembers();
+      expect(members.ok).toBe(true);
+      if (members.ok) {
+        expect(members.value).toHaveLength(1);
+        expect(members.value[0]).toMatchObject({ name: 'Alpha', isSelf: true });
+        expect(members.value[0].shortIdHex).toMatch(/^[0-9a-f]{16}$/);
+      }
+
       for (let i = 1; i <= 5; i += 1) {
         now += 10;
         const sent = await chat1.sendText(DEFAULT_ROOM_ID, `hello-${i}`);

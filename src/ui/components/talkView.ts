@@ -21,6 +21,8 @@ export interface TalkViewInput {
   floor: EngineRoomFloorSnapshot | null;
   notice: FloorNotice | null;
   selfShortIdHex: string | null;
+  /** Team member name for a 16-hex short id, from the verified directory; null if unknown. */
+  nameForShortId?: (shortIdHex: string) => string | null;
   peerCount: number;
   lastPressError: string | null;
   nowMs: number;
@@ -28,6 +30,18 @@ export interface TalkViewInput {
 
 export function shortLabel(shortIdHex: string | null): string {
   return shortIdHex ? shortIdHex.slice(0, 8) : 'someone';
+}
+
+/** Talker label: directory name if known, else the short-id prefix. */
+export function holderLabel(
+  shortIdHex: string | null,
+  nameForShortId?: (shortIdHex: string) => string | null
+): string {
+  if (shortIdHex && nameForShortId) {
+    const name = nameForShortId(shortIdHex)?.trim();
+    if (name) return name;
+  }
+  return shortLabel(shortIdHex);
 }
 
 /** Pure mapping from engine/floor state to what the PTT button shows. */
@@ -60,7 +74,7 @@ export function deriveTalkView(input: TalkViewInput): TalkView {
       floor.holderShortIdHex.toLowerCase().startsWith(input.selfShortIdHex.toLowerCase());
     return {
       tone: 'receiving',
-      title: `${isSelf ? 'You' : shortLabel(floor.holderShortIdHex)} talking`,
+      title: `${isSelf ? 'You' : holderLabel(floor.holderShortIdHex, input.nameForShortId)} talking`,
       subtitle: 'Wait for them to finish',
       canPress: true,
     };
