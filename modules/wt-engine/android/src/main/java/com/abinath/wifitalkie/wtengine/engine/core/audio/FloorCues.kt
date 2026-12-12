@@ -9,7 +9,9 @@ enum class FloorCue {
   /** Own press refused: someone else holds the floor. */
   BUSY,
   /** Own talk cut by a higher-priority member. */
-  FLOOR_LOST
+  FLOOR_LOST,
+  /** Listener: a received burst has played out ("over"). Not produced by [FloorCueTracker]. */
+  RX_OVER
 }
 
 /**
@@ -44,7 +46,7 @@ class FloorCueTracker(private val busyRepeatMs: Long = BUSY_REPEAT_MS) {
   private fun rank(cue: FloorCue): Int = when (cue) {
     FloorCue.FLOOR_LOST -> 3
     FloorCue.BUSY -> 2
-    FloorCue.TALK_PERMIT, FloorCue.TALK_END -> 1
+    FloorCue.TALK_PERMIT, FloorCue.TALK_END, FloorCue.RX_OVER -> 1
   }
 
   /** [status] is IDLE / TALKING / RECEIVING; [eventKind] is state / busy / floor_lost / idle. */

@@ -12,6 +12,7 @@ export type {
   DevCryptoRecordCase,
   DevPttDownParams,
   PttParams,
+  PttFeedbackOptions,
   DevPttUpParams,
   DevSendFloorTestParams,
   DevSyntheticVoiceParams,

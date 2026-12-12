@@ -15,7 +15,9 @@ import com.abinath.wifitalkie.wtengine.engine.core.audio.VoiceJitterBuffer
  */
 class AudioPipeline(
   private val postToEngine: (Runnable) -> Unit,
-  private val sendFrame: (roomId: Long, packet: ByteArray) -> Unit
+  private val sendFrame: (roomId: Long, packet: ByteArray) -> Unit,
+  /** Engine thread: a received burst for this room has fully played out (not replaced). */
+  private val onRxPlayedOut: (roomId: Long) -> Unit = {}
 ) {
   val supported: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
 
@@ -75,7 +77,11 @@ class AudioPipeline(
       it.stopNow()
       draining.add(it)
     }
-    val p = VoicePlayback(VoiceJitterBuffer(), onError = { reason -> lastError = reason })
+    val p = VoicePlayback(
+      VoiceJitterBuffer(),
+      onError = { reason -> lastError = reason },
+      onPlayedOut = { postToEngine(Runnable { onRxPlayedOut(roomId) }) }
+    )
     playback = p
     playbackRoom = roomId
     playbackBursts += 1L

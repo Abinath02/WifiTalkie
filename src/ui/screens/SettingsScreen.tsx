@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { EmptyState } from '../components/EmptyState';
+import { PttSoundSettings } from '../components/PttSoundSettings';
 import { theme } from '../theme';
 import { ChatDebugScreen } from './ChatDebugScreen';
 import { IdentityDebugScreen } from './IdentityDebugScreen';
@@ -16,13 +16,7 @@ export function SettingsScreen() {
   return (
     <View style={styles.screen}>
       <ScrollView contentContainerStyle={styles.scrollContent}>
-        <EmptyState
-          icon="settings-outline"
-          badgeLabel="Device & Identity"
-          title="Settings Not Configured"
-          description="Callsign, device identity keys, audio codec preferences, and diagnostics controls will be added in upcoming milestones."
-          accent="cyan"
-        />
+        <PttSoundSettings />
 
         {__DEV__ ? (
           <View style={styles.card}>

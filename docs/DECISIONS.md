@@ -481,3 +481,22 @@ Running record of significant architectural, tooling, and platform decisions.
 - **Consequences**:
   - Presence only covers devices on the same LAN. "Last seen" times are not kept.
   - Tapping a member does nothing yet; the planned use is a direct call or a private room.
+
+## ADR-033: PTT Sound Settings and Listener "Over" Beep (`ptt-sound-settings`, step 5d slice 6)
+
+- **Date**: 2026-12-12
+- **Status**: Accepted
+- **Context**: ADR-031 added native cues with no way to turn them off. The listener also had no cue when a talker finished. That cue was deferred because the floor goes IDLE before the jitter tail has played.
+- **Decision**:
+  1. **Settings.** `PttFeedbackOptions {tones, haptics, overBeep}` (all on by default) is stored **natively** in SharedPreferences (`wt_ptt_feedback`). Cues play natively with the screen off and with JS paused, so they must not wait for JS to push options on each start.
+     - The bridge has `getPttFeedbackOptions()` (sync) and `setPttFeedbackOptions(patch)`, which merges the patch, saves it and returns the stored options. These are plain flags, not secrets.
+     - The Settings tab replaces the old "Settings Not Configured" placeholder with a **Push-to-talk sounds** card with three switches. A save that fails reverts the switch.
+  2. **Over beep.** `VoicePlayback` calls `onPlayedOut` after a burst ended normally (drained or deadline) **and** its track tail has played. A burst replaced by a new talker (`stopNow`) never calls it.
+     - The runtime plays `FloorCue.RX_OVER` (two short beeps) only if the room's floor is still IDLE, so the beep never lands over a new talker. It has its own switch and does not follow "tones".
+  3. `CuePlayer` reads the options on every cue: `tones` gates the PERMIT/END/BUSY/LOST tones, and `haptics` gates vibration.
+- **Device result** (A16 + A21s, 2026-12-12):
+  - With the defaults, B logs `rx burst end exit=drained` and then `cue RX_OVER` about 150 ms later.
+  - After turning off Over beep and Vibration on B, the prefs file shows both false and B logs no RX_OVER.
+  - After restarting B's app, the switches are still off and B's own PTT logs `haptics=false`.
+  - B was then set back to the defaults.
+- **Consequences**: The options are per device, not synced across the team.

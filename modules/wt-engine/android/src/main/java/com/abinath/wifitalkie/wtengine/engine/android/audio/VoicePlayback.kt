@@ -19,7 +19,9 @@ import java.util.concurrent.atomic.AtomicLong
  */
 class VoicePlayback(
   val jitter: VoiceJitterBuffer,
-  private val onError: (String) -> Unit
+  private val onError: (String) -> Unit,
+  /** Called on the playback thread once a burst ended normally and its tail has played. */
+  private val onPlayedOut: () -> Unit = {}
 ) {
   companion object {
     private const val DECODE_OUTPUT_TIMEOUT_US = 15_000L
@@ -192,11 +194,13 @@ class VoicePlayback(
           "ovf=${s.overflowDropped} rebuf=${s.rebuffers} trim=${s.trimmed} dec=${framesDecoded.get()} " +
           "decErr=${decodeErrors.get()} rate=$trackSampleRate"
       )
-      if (exitReason != "stopped") runCatching { awaitTrackTail(track) }
+      val playedOut = exitReason != "stopped"
+      if (playedOut) runCatching { awaitTrackTail(track) }
       runCatching { track?.stop() }
       runCatching { track?.release() }
       runCatching { decoder?.close() }
       finished = true
+      if (playedOut) runCatching { onPlayedOut() }
     }
   }
 }

@@ -24,7 +24,10 @@ import {
   devRunNativeCryptoCases,
   getEngineNetSnapshot,
   getEngineStatus,
+  getPttFeedbackOptions,
   isEngineAvailable,
+  normalizePttFeedbackOptions,
+  setPttFeedbackOptions,
   normalizeAudioStats,
   openBatterySettings,
   pingEngine,
@@ -472,5 +475,51 @@ describe('normalizeAudioStats', () => {
     expect(out?.lastError).toBeNull();
     expect(out?.tx.packets).toBe(9);
     expect(out?.rx.played).toBe(7);
+  });
+});
+
+describe('PTT feedback options', () => {
+  afterEach(() => {
+    mockNativeModule = null;
+  });
+
+  it('normalizes bridge values and keeps the fallback for bad fields', () => {
+    expect(normalizePttFeedbackOptions({ tones: false, haptics: 'no', overBeep: false })).toEqual({
+      tones: false,
+      haptics: true,
+      overBeep: false,
+    });
+    expect(normalizePttFeedbackOptions(null)).toEqual({
+      tones: true,
+      haptics: true,
+      overBeep: true,
+    });
+  });
+
+  it('uses defaults and reports failure without the native module', async () => {
+    mockNativeModule = null;
+    expect(getPttFeedbackOptions()).toEqual({ tones: true, haptics: true, overBeep: true });
+    await expect(setPttFeedbackOptions({ tones: false })).resolves.toBeNull();
+  });
+
+  it('passes a partial patch to the bridge and returns the stored options', async () => {
+    const setFn = jest.fn(async (patch: Record<string, boolean>) => ({
+      tones: true,
+      haptics: true,
+      overBeep: true,
+      ...patch,
+    }));
+    mockNativeModule = {
+      ...createMockNativeModule(),
+      getPttFeedbackOptions: jest.fn(() => ({ tones: true, haptics: false, overBeep: true })),
+      setPttFeedbackOptions: setFn,
+    } as unknown as MockNativeModule;
+    expect(getPttFeedbackOptions().haptics).toBe(false);
+    await expect(setPttFeedbackOptions({ overBeep: false })).resolves.toEqual({
+      tones: true,
+      haptics: true,
+      overBeep: false,
+    });
+    expect(setFn).toHaveBeenCalledWith({ overBeep: false });
   });
 });
