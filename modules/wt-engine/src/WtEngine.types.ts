@@ -321,6 +321,15 @@ export interface EngineSafetyEvent {
   tsMs: number;
 }
 
+/** This phone's Wi-Fi link for the HUD (ADR-043). */
+export interface EngineWifiInfo {
+  connected: boolean;
+  wifiEnabled?: boolean;
+  rssi?: number;
+  frequencyMhz?: number;
+  linkSpeedMbps?: number;
+}
+
 export interface EngineNetworkChangedEvent {
   type: 'networkChanged';
   available: boolean;

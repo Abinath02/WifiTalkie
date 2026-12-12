@@ -811,3 +811,42 @@ Running record of significant architectural, tooling, and platform decisions.
   - DND behaviour of the alarm channel.
   - Battery cost of 50 Hz sensing.
   - The SOS carries no location yet; that comes with the map step.
+
+## ADR-043: Link HUD, Team Radar and Channels Polish (`hud-radar`, roadmap steps 12–13)
+
+- **Date**: 2026-12-12
+- **Status**: Accepted
+- **Context**: Users need to know whether a problem is their Wi-Fi, lost voice, or a teammate who is not reachable, without opening the developer panel.
+- **Decision**:
+  - **Wi-Fi facts.** A native `WifiInfoReader` returns `{connected, rssi, frequencyMhz, linkSpeedMbps}`, exposed as `getWifiInfo()`.
+    - No SSID or BSSID, so no location permission is needed.
+    - A phone that is itself the hotspot is not a Wi-Fi client and shows "No Wi-Fi".
+    - The HUD polls it every 5 s, only while the app is in front.
+  - **Voice loss** (`LossTracker`):
+    - It sums the engine's cumulative per-sender `framesReceived` and `seqGaps`.
+    - The reading is the gap share over the last 15 s, once at least 20 frames have arrived.
+    - When the channel goes quiet, the last value is kept and labelled "Loss, last talk".
+    - A counter reset (engine restart) starts the tracker over.
+    - This is network loss (sequence gaps). Jitter-buffer concealment is not counted.
+  - **HUD strip** (`LinkHud`): signal bars, level and dBm/band/speed; voice loss; linked teammates.
+  - **Team radar** (`TeamRadar`, `radarBlips`):
+    - Teammates sit on three rings: linked (authenticated, open link), seen (in the peer table, not linked) and not seen. The card says the rings show the link, not distance.
+    - The talker is cyan with a halo, and a member with an active SOS is red.
+    - It is static, with no sweep animation, to avoid a constant render loop on a radio that runs for hours.
+  - **Polish.**
+    - With a team, the Channels screen stacks its cards from the top, with side margins.
+    - `VIBRATE` is no longer in `blockedPermissions`. It had been stripped from release builds since the foundation, so the PTT haptic cue never fired.
+- **Tests**:
+  - `hudView` (levels, bands, window, quiet, reset, multiple senders) and `radarView` (rings, angles, talker, SOS).
+  - jest 266/266, tsc and lint clean.
+- **Device check** (release APK, A16 + A21s):
+  - Smoke passes (played 99/100).
+  - The HUD shows real dBm/band/speed on both phones, "1 Linked" and 0.0% loss after a talk.
+  - Radar: alone, the teammate is on the "Not seen" ring. With both phones online, each shows the other on the inner ring. While B talks, A shows Unit-3 cyan.
+  - The PTT press now vibrates (vibrator history shows a TOUCH effect from the app).
+  - The layout fits on 720 px and 1080 px screens.
+- **Not verified**:
+  - A non-zero loss reading on a device (unit tests only).
+  - The hotspot-owner view.
+  - 5/6 GHz labels on real hardware (both phones were on 2.4 GHz).
+  - Radar with more than two members.

@@ -19,8 +19,10 @@ import {
   VoiceRxStatsList,
 } from '../components/EngineLiveStats';
 import { LinkSyncPanel } from '../components/LinkSyncPanel';
+import { LinkHud } from '../components/LinkHud';
 import { SosPanel } from '../components/SosPanel';
 import { TalkPanel } from '../components/TalkPanel';
+import { TeamRadar } from '../components/TeamRadar';
 import { theme } from '../theme';
 
 const log = createLogger('ui/ChannelsScreen');
@@ -344,11 +346,13 @@ export function ChannelsScreen() {
   return (
     <ScrollView
       style={styles.screen}
-      contentContainerStyle={styles.content}
+      contentContainerStyle={[styles.content, hasTeam && styles.contentTop]}
       showsVerticalScrollIndicator={false}
     >
       {hasTeam ? <SosPanel /> : null}
+      {hasTeam ? <LinkHud /> : null}
       <TalkPanel />
+      {hasTeam ? <TeamRadar /> : null}
       {hasTeam && !__DEV__ ? null : (
         <EmptyState
           icon="radio-outline"
@@ -968,6 +972,11 @@ const styles = StyleSheet.create({
     flexGrow: 1,
     justifyContent: 'center',
     paddingVertical: theme.spacing.md,
+  },
+  // With a team the screen is a stack of cards: start at the top instead of centring.
+  contentTop: {
+    justifyContent: 'flex-start',
+    paddingHorizontal: theme.spacing.sm,
   },
   bridgeCard: {
     width: '100%',
