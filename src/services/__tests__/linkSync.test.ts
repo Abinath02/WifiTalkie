@@ -185,6 +185,7 @@ interface Pair {
   syncA: LinkSyncService;
   syncB: LinkSyncService;
   pttLog: { side: 'A' | 'B'; action: 'down' | 'up'; atMs: number }[];
+  memberCertBytes: Uint8Array;
   advanceSec: () => void;
   cleanup: () => Promise<void>;
 }
@@ -269,10 +270,16 @@ async function makePair(prefix: string): Promise<Pair> {
   syncA.start();
   syncB.start();
 
+  const memberCert = await memberId.getOwnCertBytes();
+  if (!memberCert.ok || memberCert.value === null) {
+    throw new Error('member cert missing');
+  }
+
   return {
     vt,
     adminChat,
     memberChat,
+    memberCertBytes: memberCert.value,
     epA,
     epB,
     syncA,
@@ -305,6 +312,25 @@ function connect(p: Pair): void {
 }
 
 describe('services/linkSync LinkSyncService (chat sync over the link)', () => {
+  it('stores the handshake-verified peer cert so the roster names a member who never chatted', async () => {
+    const p = await makePair('wt-linksync-cert-');
+    try {
+      const before = await p.adminChat.getMembers();
+      expect(before.ok && before.value.map((m) => m.name)).toEqual(['Admin']);
+
+      const certFor = jest.fn((_peerIdHex: string) => p.memberCertBytes);
+      Object.assign(p.epA, { getPeerCertBytes: certFor });
+      connect(p);
+      await p.vt.runFor(1_000);
+
+      expect(certFor).toHaveBeenCalledWith('bb'.repeat(32));
+      const after = await p.adminChat.getMembers();
+      expect(after.ok && after.value.map((m) => m.name).sort()).toEqual(['Admin', 'Member']);
+    } finally {
+      await p.cleanup();
+    }
+  });
+
   it('offline catch-up on connect, then live push with ACK latency', async () => {
     const p = await makePair('wt-linksync-basic-');
     try {

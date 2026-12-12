@@ -47,6 +47,8 @@ export interface LinkSyncTransport {
     body: Uint8Array
   ): Promise<EngineNetActionResult>;
   getEstablishedLinks(): { linkId: string; peerIdHex: string; role: 'initiator' | 'responder' }[];
+  /** Verified cert bytes of an authenticated peer (from the link handshake), if known. */
+  getPeerCertBytes?(peerIdHex: string): Uint8Array | null;
 }
 
 /** Narrow view of ChatService that LinkSyncService needs. */
@@ -55,6 +57,8 @@ export interface LinkSyncChat {
   completeSyncSession(session: SyncSession): Promise<ChatResult<unknown>>;
   ingestLiveEntriesFrame(frame: Uint8Array): Promise<ChatResult<LiveIngestSummary>>;
   subscribeLocalAppends(listener: LocalAppendListener): () => void;
+  /** Stores a peer's member cert so the roster can name it even before it sends chat. */
+  addMemberCert?(certBytes: Uint8Array): Promise<ChatResult<boolean>>;
 }
 
 /** DEV push-to-talk hooks used by fire-at-T. */
@@ -423,6 +427,18 @@ export class LinkSyncService {
 
   // ---------------------------------------------------------------------------------------------
 
+  /**
+   * ADR-034: a member who never sent chat was unknown to the roster (its cert only lived in the
+   * link layer's handshake directory). Persist the handshake-verified cert on every new link.
+   */
+  private rememberPeerCert(peerIdHex: string): void {
+    const certBytes = this.link.getPeerCertBytes?.(peerIdHex) ?? null;
+    if (certBytes === null || !this.chat.addMemberCert) {
+      return;
+    }
+    void this.chat.addMemberCert(certBytes).catch(() => undefined);
+  }
+
   private onLifecycle(event: LinkLifecycleEvent): void {
     if (event.type === 'closed') {
       const e = this.entries.get(event.linkId);
@@ -436,6 +452,7 @@ export class LinkSyncService {
     if (this.entries.has(event.linkId)) {
       return;
     }
+    this.rememberPeerCert(event.peerIdHex);
     const e: LinkSyncEntry = {
       linkId: event.linkId,
       peerIdHex: event.peerIdHex,

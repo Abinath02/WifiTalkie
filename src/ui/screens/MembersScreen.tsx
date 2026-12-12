@@ -39,7 +39,7 @@ export function MembersScreen() {
     [members, peers, floors, engineRunning]
   );
 
-  if (publicState?.teamId == null) {
+  if (publicState === null || publicState.status === 'none') {
     return (
       <View style={[styles.screen, styles.centered]}>
         <EmptyState

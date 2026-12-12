@@ -311,6 +311,18 @@ export class LinkService {
     return this.directory;
   }
 
+  /** Cert bytes the handshake verified for `peerIdHex` (public data), or null if unknown. */
+  public getPeerCertBytes(peerIdHex: string): Uint8Array | null {
+    if (this.directory === null || !/^[0-9a-fA-F]+$/.test(peerIdHex)) {
+      return null;
+    }
+    try {
+      return this.directory.getCertBytes(hexToBytes(peerIdHex));
+    } catch {
+      return null;
+    }
+  }
+
   public subscribeState(listener: (state: PublicLinkServiceState) => void): () => void {
     this.stateListeners.add(listener);
     listener(this.getPublicState());

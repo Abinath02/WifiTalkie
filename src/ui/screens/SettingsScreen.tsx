@@ -3,6 +3,7 @@ import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-nati
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { PttSoundSettings } from '../components/PttSoundSettings';
+import { TeamSetupCard } from '../components/TeamSetupCard';
 import { theme } from '../theme';
 import { ChatDebugScreen } from './ChatDebugScreen';
 import { IdentityDebugScreen } from './IdentityDebugScreen';
@@ -16,6 +17,7 @@ export function SettingsScreen() {
   return (
     <View style={styles.screen}>
       <ScrollView contentContainerStyle={styles.scrollContent}>
+        <TeamSetupCard />
         <PttSoundSettings />
 
         {__DEV__ ? (

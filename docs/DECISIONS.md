@@ -500,3 +500,30 @@ Running record of significant architectural, tooling, and platform decisions.
   - After restarting B's app, the switches are still off and B's own PTT logs `haptics=false`.
   - B was then set back to the defaults.
 - **Consequences**: The options are per device, not synced across the team.
+
+## ADR-034: Team Setup in Settings and Peer Certs in the Roster (`team-setup`, step 5d slice 7)
+
+- **Date**: 2026-12-12
+- **Status**: Accepted
+- **Context**: Creating or joining a team was only possible from the DEV Identity Debug screen. Also, a member who had never sent chat was missing from the admin's roster: its cert only lived in the link layer's handshake directory, so Members showed it as "unverified device nearby".
+- **Decision**:
+  1. **Team card.** Settings gets a **Team** card above the PTT sounds card. It drives the existing three-code exchange (`WTINV1:` invite, `WTREQ1:` join request, `WTWEL1:` welcome) through `useIdentityStore`:
+     - **No team.** Pick Join or Create. Join: paste the invite, check it, compare the fingerprint read aloud by the admin, then confirm. Create: team name and callsign.
+     - **Joining** (an invite is pinned but there is no cert yet). Step 1: callsign, then create the join request. Step 2: paste the welcome code, then finish. "Use a different invite" clears the pinned invite.
+     - **Admin.** Team info, the invite code, then paste a join request, pick Member or Supervisor, and create the welcome code.
+     - **Member.** Team info only.
+     - Codes have Copy, Share and Paste. Pasting the wrong kind of code gives a plain message, for example "That is a team invite; expected a join request.", before calling the store.
+     - Only public material is shown or shared. The welcome carries key grants wrapped to the joiner's agreement key; no private keys travel.
+  2. **"Has a team" means admin or member.** A pinned invite alone is not a team. Channels, TalkPanel and Members now check `status !== 'none'` instead of `publicState !== null`.
+  3. **Peer certs reach the roster.** `ChatService.addMemberCert(bytes)` verifies the cert against the pinned root through `MemberDirectory`, then persists it and notifies the roster.
+     - LinkSyncService calls it on every new ESTABLISHED link, using `LinkService.getPeerCertBytes(peerIdHex)`. That is the cert the handshake already verified.
+     - `issueWelcome` also adds the new member's cert, so the admin's roster names the member before their first link.
+- **Device result** (A16 admin + A21s, 2026-12-12):
+  - B's identity was wiped (approved) and B rejoined Alpha Team using only the Team card.
+  - B's invite preview showed fingerprint `B8F8 2150 43BB 0527 E2F0 3A3C`, matching A. A issued a Member welcome, and B's card then showed "Unit-3 · member".
+  - After going online, PTT worked both ways: each side logged TALK_PERMIT, then tx burst end, then on the other side rx burst end (drained) and RX_OVER.
+  - Before the cert fix, A's Members showed "0 of 1 online" plus "1 unverified device nearby". After it, both phones showed "3 members · 1 of 2 online", with Unit-3 online by name.
+  - Codes were moved between the phones with `adb input text`, not by a person using Share or Paste on two phones.
+- **Consequences**:
+  - The old Unit-2 cert stays in the roster as an offline member. There is no revoke or remove flow yet.
+  - Codes are moved by hand (copy, share or paste). There is no QR yet.
