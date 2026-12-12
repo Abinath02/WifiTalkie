@@ -55,6 +55,8 @@ import {
 export const IDENTITY_STORAGE_VERSION = 1;
 export const DEFAULT_ROOM_ID = 1;
 export const DEFAULT_ROOM_EPOCH = 1;
+/** Most channels (rooms) one team can have (ADR-038). */
+export const MAX_ROOMS = 8;
 
 export const IDENTITY_STORAGE_KEYS = {
   DEVICE_SIGN_SEED: 'device.sign_seed',
@@ -1041,6 +1043,40 @@ export class IdentityService {
       grants.push(...rotated.value.grants);
     }
     return { ok: true, value: { rooms, grants } };
+  }
+
+  /**
+   * Admin-only (ADR-038): adds a channel (room) with a fresh random key at epoch 1. Room ids
+   * count up from the highest one held; at most MAX_ROOMS. Members get the key as a KeyGrant.
+   */
+  public async createRoom(): Promise<IdentityResult<{ roomId: number; keyEpoch: number }>> {
+    const rootSeedRes = await this.readRootSeed();
+    if (!rootSeedRes.ok) {
+      return rootSeedRes;
+    }
+    if (rootSeedRes.value === null) {
+      return err('NOT_ADMIN', 'Admin root seed is not present on this device');
+    }
+    const keyringRes = await this.readKeyring();
+    if (!keyringRes.ok) {
+      return keyringRes;
+    }
+    if (keyringRes.value === null) {
+      return err('STORAGE_CORRUPTED', 'Admin room keyring is missing');
+    }
+    const keyring = keyringRes.value;
+    const roomIds = keyring.listRoomIds();
+    if (roomIds.length >= MAX_ROOMS) {
+      return err('TOO_MANY_ROOMS', `A team has at most ${MAX_ROOMS} channels`);
+    }
+    const roomId = roomIds.reduce((max, id) => Math.max(max, id), 0) + 1;
+    if (roomId > 0xffffffff) {
+      return err('TOO_MANY_ROOMS', 'No room id left');
+    }
+    keyring.setKey(roomId, DEFAULT_ROOM_EPOCH, generateRoomKey(this.rng));
+    await this.store.set(IDENTITY_STORAGE_KEYS.TEAM_KEYRING, encodeKeyring(keyring));
+    this.logger.info('Created room', { roomId });
+    return { ok: true, value: { roomId, keyEpoch: DEFAULT_ROOM_EPOCH } };
   }
 
   /**

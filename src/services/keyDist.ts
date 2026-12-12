@@ -44,6 +44,8 @@ export interface KeyDistIdentity {
   acceptKeyGrant(
     bytes: Uint8Array
   ): Promise<IdentityResult<{ changed: boolean; roomId: number; keyEpoch: number }>>;
+  /** Admin: adds a channel with a fresh key (ADR-038). */
+  createRoom(): Promise<IdentityResult<{ roomId: number; keyEpoch: number }>>;
 }
 
 /** Narrow view of ChatService: the verified, non-revoked roster. */
@@ -239,6 +241,46 @@ export class KeyDistributionService {
     }
     this.emit();
     return { ok: true, value: res.value.rooms };
+  }
+
+  /**
+   * Admin-only (ADR-038): adds a channel, pushes its key to this phone's engine and sends its
+   * grants to every connected teammate (others get them from the mailbox on their next link).
+   */
+  public addChannelNow(): Promise<IdentityResult<{ roomId: number; keyEpoch: number }>> {
+    return new Promise((resolve) => {
+      this.enqueue(async () => {
+        resolve(await this.addChannelOnQueue());
+      });
+    });
+  }
+
+  private async addChannelOnQueue(): Promise<IdentityResult<{ roomId: number; keyEpoch: number }>> {
+    const created = await this.identity.createRoom();
+    if (!created.ok) {
+      return created;
+    }
+    const { roomId } = created.value;
+    const certs = await this.chat.getMemberCertBytes();
+    const grantsRes = await this.identity.createCurrentKeyGrants(certs);
+    const root = await this.rootPub();
+    const fresh: Uint8Array[] = [];
+    if (grantsRes.ok && root !== null) {
+      for (const g of grantsRes.value) {
+        const info = inspectKeyGrant(g, root);
+        if (info.ok && info.roomId === roomId && this.storeInspected(g, info)) {
+          fresh.push(g);
+        }
+      }
+    }
+    this.adminGrantsSignature = null;
+    await this.link.refreshRoomKeys();
+    this.logger.info('Added channel', { roomId, grants: fresh.length });
+    for (const l of this.link.getEstablishedLinks()) {
+      await this.sendGrants(l.linkId, fresh);
+    }
+    this.emit();
+    return created;
   }
 
   private enqueue(task: () => Promise<void>): void {
