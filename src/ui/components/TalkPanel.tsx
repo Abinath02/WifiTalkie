@@ -41,7 +41,8 @@ export function TalkPanel() {
   const pttUp = useEngineStore((s) => s.pttUp);
   const membersByShortId = useMembersStore((s) => s.byShortId);
 
-  const hasTeam = publicState?.teamId != null;
+  // A pinned invite (still joining) is not a team yet: there are no room keys until the welcome.
+  const hasTeam = publicState !== null && publicState.status !== 'none';
   const roomId =
     hasTeam && publicState && publicState.rooms.length > 0 ? publicState.rooms[0].roomId : null;
   const floor = useEngineStore((s) =>

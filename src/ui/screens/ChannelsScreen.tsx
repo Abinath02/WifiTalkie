@@ -28,7 +28,9 @@ const DEV_TIMED_PTT_DELAY_MS = 3_000;
 const DEV_TIMED_PTT_HOLD_MS = 8_000;
 
 export function ChannelsScreen() {
-  const hasTeam = useIdentityStore((s) => s.publicState?.teamId != null);
+  const hasTeam = useIdentityStore(
+    (s) => s.publicState !== null && s.publicState.status !== 'none'
+  );
   const engineState = useEngineStore((s) => s.state);
   const sinceMs = useEngineStore((s) => s.sinceMs);
   const permissions = useEngineStore((s) => s.permissions);

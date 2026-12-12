@@ -580,6 +580,33 @@ export class ChatService {
   }
 
   /**
+   * Adds a member cert learned outside chat sync (link handshake, or a welcome this admin just
+   * issued). The directory verifies it against the pinned team root; untrusted bytes are safe.
+   * Persists and notifies timeline listeners (roster refresh) when it is new or newer.
+   * Resolves true if the directory changed.
+   */
+  public async addMemberCert(certBytes: Uint8Array): Promise<ChatResult<boolean>> {
+    const ctx = await this.syncIdentityContext();
+    if (!ctx.ok) {
+      return ctx;
+    }
+    if (!ctx.value || this.directory === null || this.dirStorage === null) {
+      return { ok: true, value: false };
+    }
+    const res = this.directory.addCert(certBytes, this.clock.nowSec());
+    if (!res.ok) {
+      this.logger.warn('Member cert rejected', { reason: res.reason });
+      return { ok: true, value: false };
+    }
+    if (res.status !== 'ADDED' && res.status !== 'REPLACED') {
+      return { ok: true, value: false };
+    }
+    await this.dirStorage.persistFromDirectory(this.directory);
+    this.notifyTimelineChanged();
+    return { ok: true, value: true };
+  }
+
+  /**
    * Verified, non-revoked team members (public cert fields only), sorted by peerId. Used to
    * name a floor holder: its engine short id is the cert's `senderShortId`.
    */

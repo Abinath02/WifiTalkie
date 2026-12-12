@@ -145,6 +145,8 @@ export const useIdentityStore = create<IdentityStoreState>((set) => ({
       set({ loading: false, error: res.error });
       return false;
     }
+    // The admin knows the new member at once (roster name before their first link/chat).
+    await chatService.addMemberCert(res.value.certBytes);
     set({
       loading: false,
       lastWelcomeText: res.value.welcomeText,
