@@ -115,6 +115,7 @@ object EngineRuntime {
   private var discoveryDesired: Boolean = false
   private var statsThrottler = EventThrottler(STATS_THROTTLE_MS)
   private var peersThrottler = EventThrottler(PEERS_THROTTLE_MS)
+  private var peersTrailingPending = false
   private val syntheticVoiceRunnables = LinkedHashMap<Long, Runnable>()
   private var syntheticVoiceCounter: Long = 0L
   private val voiceTxStats = VoiceTxStatsTracker()
@@ -978,6 +979,7 @@ object EngineRuntime {
     discoveryDesired = false
     statsThrottler.reset()
     peersThrottler.reset()
+    peersTrailingPending = false
 
     lateinit var coreRef: EngineCore
     val udp = UdpAdapter(
@@ -1250,6 +1252,17 @@ object EngineRuntime {
               "tsMs" to System.currentTimeMillis()
             )
           )
+        } else if (!peersTrailingPending && handler != null) {
+          // Throttled: still deliver the latest table once the window ends, or a link close
+          // right after another peer change (e.g. NSD lost) never reaches JS.
+          peersTrailingPending = true
+          handler.postDelayed({
+            peersTrailingPending = false
+            if (netActive.get()) {
+              peersThrottler.shouldEmit(monoClock.nowMs())
+              emitPeersNowOnEngineThread()
+            }
+          }, PEERS_THROTTLE_MS)
         }
       }
       is EngineSinkEvent.StartCapture -> {
