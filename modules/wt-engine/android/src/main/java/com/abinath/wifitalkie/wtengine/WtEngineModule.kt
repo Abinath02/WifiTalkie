@@ -333,7 +333,9 @@ class WtEngineModule : Module() {
         promise.resolve(mapOf("ok" to false, "reason" to "INVALID_PARAMS"))
         return@AsyncFunction
       }
-      EngineRuntime.devPttDown(roomId, priority) { res ->
+      val delayMs = (params["delayMs"] as? Number)?.toLong() ?: 0L
+      val holdMs = (params["holdMs"] as? Number)?.toLong() ?: 0L
+      EngineRuntime.devPttDown(roomId, priority, delayMs, holdMs) { res ->
         resolveNetAction(promise, res)
       }
     }

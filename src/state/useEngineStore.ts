@@ -93,7 +93,11 @@ interface PublicEngineStoreState {
     linkId: string,
     helloCount?: number
   ) => Promise<{ ok: boolean; sent: number; failedAt?: number; reason?: string }>;
-  devPttDown: (roomId: number, priority?: number) => Promise<EngineNetActionResult>;
+  devPttDown: (
+    roomId: number,
+    priority?: number,
+    timed?: { delayMs: number; holdMs: number }
+  ) => Promise<EngineNetActionResult>;
   devPttUp: (roomId: number) => Promise<EngineNetActionResult>;
   devStartSyntheticVoice: (roomId: number) => Promise<EngineNetActionResult>;
   devStopSyntheticVoice: (roomId: number) => Promise<void>;
@@ -421,8 +425,8 @@ export const useEngineStore = create<PublicEngineStoreState>((set, get) => ({
     return res;
   },
 
-  devPttDown: async (roomId, priority) => {
-    const res = await devEnginePttDown({ roomId, priority });
+  devPttDown: async (roomId, priority, timed) => {
+    const res = await devEnginePttDown({ roomId, priority, ...timed });
     set({
       netSnapshot: getEngineNetSnapshot(),
       lastNetReason: res.ok ? null : res.reason,

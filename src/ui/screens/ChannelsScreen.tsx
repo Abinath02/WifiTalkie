@@ -22,6 +22,8 @@ import { theme } from '../theme';
 
 const log = createLogger('ui/ChannelsScreen');
 const DEV_DEFAULT_ROOM_ID = 1;
+const DEV_TIMED_PTT_DELAY_MS = 3_000;
+const DEV_TIMED_PTT_HOLD_MS = 8_000;
 
 export function ChannelsScreen() {
   const engineState = useEngineStore((s) => s.state);
@@ -188,6 +190,15 @@ export function ChannelsScreen() {
 
   const handleDevPttUp = () => {
     void devPttUp(DEV_DEFAULT_ROOM_ID);
+  };
+
+  // DEV: timed PTT scheduled natively, so a burst can start/run with the screen off or the app
+  // in the background (JS timers pause there).
+  const handleDevTimedPtt = () => {
+    void devPttDown(DEV_DEFAULT_ROOM_ID, priorityOverride ?? undefined, {
+      delayMs: DEV_TIMED_PTT_DELAY_MS,
+      holdMs: DEV_TIMED_PTT_HOLD_MS,
+    });
   };
 
   const handlePttSynthStart = () => {
@@ -722,6 +733,21 @@ export function ChannelsScreen() {
                   testID="dev-floor-test-btn"
                 >
                   <Text style={styles.smallButtonText}>Floor Burst</Text>
+                </Pressable>
+              </View>
+
+              <View style={styles.buttonRow}>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={handleDevTimedPtt}
+                  style={({ pressed }) => [
+                    styles.smallButton,
+                    styles.flexBtn,
+                    pressed && styles.testButtonPressed,
+                  ]}
+                  testID="dev-ptt-timed-btn"
+                >
+                  <Text style={styles.smallButtonText}>PTT 3s→8s</Text>
                 </Pressable>
               </View>
 

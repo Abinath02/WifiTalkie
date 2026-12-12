@@ -55,6 +55,7 @@ object EngineRuntime {
   private const val PEERS_THROTTLE_MS = 250L
   private const val SYNTHETIC_VOICE_INTERVAL_MS = 20L
   private const val SYNTHETIC_VOICE_PAYLOAD_BYTES = 60
+  private const val DEV_TIMED_PTT_MAX_MS = 60_000L
 
   sealed class StartResult {
     data object Success : StartResult()
@@ -583,13 +584,35 @@ object EngineRuntime {
     }
   }
 
-  fun devPttDown(roomId: Long, priority: Int?, onComplete: (NetActionResult) -> Unit) {
+  /**
+   * DEV PTT press. With [delayMs]/[holdMs] the press (and release after [holdMs]) is scheduled
+   * on the engine thread, so a burst can start and run with the screen off or the app in the
+   * background (JS timers pause there). The callback then reports "scheduled".
+   */
+  fun devPttDown(
+    roomId: Long,
+    priority: Int?,
+    delayMs: Long = 0L,
+    holdMs: Long = 0L,
+    onComplete: (NetActionResult) -> Unit
+  ) {
     val handler = synchronized(guard) { engineHandler }
     if (handler == null || !netActive.get()) {
       return onComplete(NetActionResult.Err("ENGINE_NOT_RUNNING"))
     }
     if (localIdentity == null) {
       return onComplete(NetActionResult.Err("IDENTITY_NOT_SET"))
+    }
+    if (delayMs > 0L || holdMs > 0L) {
+      val delay = delayMs.coerceIn(0L, DEV_TIMED_PTT_MAX_MS)
+      val hold = holdMs.coerceIn(0L, DEV_TIMED_PTT_MAX_MS)
+      handler.postDelayed({
+        devPttDown(roomId, priority) { }
+        if (hold > 0L) {
+          handler.postDelayed({ devPttUp(roomId) { } }, hold)
+        }
+      }, delay)
+      return onComplete(NetActionResult.Ok)
     }
     handler.post {
       val core = engineCore
@@ -1034,6 +1057,8 @@ object EngineRuntime {
       }
     )
     netActive.set(true)
+    // Build the capture rig now so the first PTT does not pay AudioRecord/codec setup.
+    audioPipelineOnEngineThread(handler).prewarm()
     refreshNetSnapshotOnEngineThread()
     return true
   }
