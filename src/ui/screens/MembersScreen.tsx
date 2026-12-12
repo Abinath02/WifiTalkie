@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo } from 'react';
-import { FlatList, StyleSheet, Text, View } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Alert, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { useEngineStore } from '../../state/useEngineStore';
 import { useIdentityStore } from '../../state/useIdentityStore';
@@ -25,6 +25,9 @@ export function MembersScreen() {
   const engineRunning = useEngineStore((s) => s.state === 'RUNNING');
   const peers = useEngineStore((s) => s.netSnapshot.peers);
   const floors = useEngineStore((s) => s.netSnapshot.floors);
+  const revoke = useMembersStore((s) => s.revoke);
+  const [removeError, setRemoveError] = useState<string | null>(null);
+  const viewerIsAdmin = publicState?.status === 'admin';
 
   useEffect(() => {
     if (publicState === null) {
@@ -35,8 +38,28 @@ export function MembersScreen() {
   useEffect(() => startMembersAutoRefresh(), []);
 
   const view = useMemo(
-    () => deriveMembersView({ members, peers, floors, engineRunning }),
-    [members, peers, floors, engineRunning]
+    () => deriveMembersView({ members, peers, floors, engineRunning, viewerIsAdmin }),
+    [members, peers, floors, engineRunning, viewerIsAdmin]
+  );
+
+  const confirmRemove = useCallback(
+    (row: MemberRow) => {
+      Alert.alert(
+        `Remove ${row.name}?`,
+        `They will no longer be able to connect to ${publicState?.teamName ?? 'the team'}. Every teammate learns this when they next sync. This cannot be undone; to come back they need a new invite.`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Remove',
+            style: 'destructive',
+            onPress: () => {
+              void revoke(row.peerIdHex).then(setRemoveError);
+            },
+          },
+        ]
+      );
+    },
+    [publicState?.teamName, revoke]
   );
 
   if (publicState === null || publicState.status === 'none') {
@@ -72,11 +95,20 @@ export function MembersScreen() {
             {`${view.unknownNearby} unverified ${view.unknownNearby === 1 ? 'device' : 'devices'} nearby`}
           </Text>
         ) : null}
+        {removeError !== null ? (
+          <Text
+            style={styles.error}
+            testID="members-remove-error"
+            onPress={() => setRemoveError(null)}
+          >
+            {removeError}
+          </Text>
+        ) : null}
       </View>
       <FlatList
         data={view.rows}
         keyExtractor={(r) => r.key}
-        renderItem={({ item }) => <MemberRowView row={item} />}
+        renderItem={({ item }) => <MemberRowView row={item} onRemove={confirmRemove} />}
         contentContainerStyle={styles.list}
         ItemSeparatorComponent={() => <View style={styles.separator} />}
         ListEmptyComponent={<Text style={styles.summary}>Loading members…</Text>}
@@ -85,7 +117,7 @@ export function MembersScreen() {
   );
 }
 
-function MemberRowView({ row }: { row: MemberRow }) {
+function MemberRowView({ row, onRemove }: { row: MemberRow; onRemove: (row: MemberRow) => void }) {
   const tone = PRESENCE_COLORS[row.presence];
   return (
     <View style={styles.row} testID={`member-row-${row.shortIdPrefix}`}>
@@ -106,6 +138,18 @@ function MemberRowView({ row }: { row: MemberRow }) {
           {row.statusText}
         </Text>
       </View>
+      {row.canRemove ? (
+        <Pressable
+          onPress={() => onRemove(row)}
+          style={styles.removeBtn}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel={`Remove ${row.name}`}
+          testID={`member-remove-${row.shortIdPrefix}`}
+        >
+          <Text style={styles.removeText}>Remove</Text>
+        </Pressable>
+      ) : null}
     </View>
   );
 }
@@ -182,6 +226,22 @@ const styles = StyleSheet.create({
     borderRadius: radii.pill,
     paddingHorizontal: spacing.sm,
     paddingVertical: spacing.xxs,
+  },
+  error: {
+    ...typography.body,
+    fontSize: 13,
+    color: colors.dangerSos,
+    marginTop: spacing.xxs,
+  },
+  removeBtn: {
+    marginLeft: spacing.xs,
+    paddingHorizontal: spacing.xs,
+    paddingVertical: spacing.xxs,
+  },
+  removeText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.dangerSos,
   },
   pillText: {
     fontSize: 13,

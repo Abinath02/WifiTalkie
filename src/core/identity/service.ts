@@ -16,6 +16,7 @@ import { createLogger, type Logger } from '../logger';
 import { bytesToHex } from '../protocol';
 import { issueCert, verifyCert } from './cert';
 import { createKeyGrant, openKeyGrant } from './keygrant';
+import { issueRevocation } from './revocation';
 import {
   deviceIdentityFromSeeds,
   generateDeviceIdentity,
@@ -859,6 +860,56 @@ export class IdentityService {
         grants,
       },
     };
+  }
+
+  /**
+   * Admin-only: signs a RevocationRecord (revSeq 1) that removes `revokedPeerId` from the team.
+   * Revocation bytes are public; they spread to every member through directory sync.
+   * Refuses this device's own peerId so the admin cannot lock itself out.
+   */
+  public async revokeMember(revokedPeerId: Uint8Array): Promise<IdentityResult<Uint8Array>> {
+    if (revokedPeerId.byteLength !== 32) {
+      return err('INVALID_PEER', 'peerId must be 32 bytes');
+    }
+    const rootSeedRes = await this.readRootSeed();
+    if (!rootSeedRes.ok) {
+      return rootSeedRes;
+    }
+    if (rootSeedRes.value === null) {
+      return err('NOT_ADMIN', 'Admin root seed is not present on this device');
+    }
+    const pinnedRes = await this.readPinnedInvite();
+    if (!pinnedRes.ok) {
+      return pinnedRes;
+    }
+    if (pinnedRes.value === null) {
+      return err('NO_PINNED_TEAM', 'No pinned team found on this device');
+    }
+    const root = teamRootFromSeed(rootSeedRes.value);
+    if (!constantTimeEqual(root.publicKey, pinnedRes.value.rootPub)) {
+      return err('STORAGE_CORRUPTED', 'Stored root seed does not match pinned team root');
+    }
+    const deviceRes = await this.readDeviceIdentityIfPresent();
+    if (!deviceRes.ok) {
+      return deviceRes;
+    }
+    if (deviceRes.value !== null && constantTimeEqual(deviceRes.value.peerId, revokedPeerId)) {
+      return err('CANNOT_REVOKE_SELF', 'The admin device cannot revoke itself');
+    }
+
+    const revocation = issueRevocation(
+      {
+        teamId: root.teamId,
+        revokedPeerId,
+        revSeq: 1,
+        issuedAt: clampU32(this.clock.nowSec()),
+      },
+      root.privateKey
+    );
+    this.logger.info('Issued member revocation', {
+      revokedPeerPrefix: bytesToHex(revokedPeerId).slice(0, 16),
+    });
+    return { ok: true, value: revocation };
   }
 
   /**

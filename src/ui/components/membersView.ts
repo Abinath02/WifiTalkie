@@ -16,6 +16,9 @@ export interface MemberRow {
   presence: MemberPresence;
   statusText: string;
   shortIdPrefix: string;
+  peerIdHex: string;
+  /** The viewer is the team admin and this row is someone else (ADR-035). */
+  canRemove: boolean;
 }
 
 export interface MembersViewInput {
@@ -23,6 +26,8 @@ export interface MembersViewInput {
   peers: EnginePeerSnapshot[];
   floors: EngineRoomFloorSnapshot[];
   engineRunning: boolean;
+  /** True on the admin device: other members get a Remove action. */
+  viewerIsAdmin?: boolean;
 }
 
 export interface MembersView {
@@ -110,6 +115,8 @@ export function deriveMembersView(input: MembersViewInput): MembersView {
           ? `You · ${STATUS_TEXT[presence]}`
           : STATUS_TEXT[presence],
       shortIdPrefix: m.shortIdHex.slice(0, 8),
+      peerIdHex: m.peerIdHex,
+      canRemove: input.viewerIsAdmin === true && !m.isSelf,
     };
   });
 

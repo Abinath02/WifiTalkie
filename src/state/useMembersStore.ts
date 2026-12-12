@@ -11,6 +11,8 @@ interface MembersStoreState {
   /** Lowercase 16-hex short id -> member, for naming a floor holder. */
   byShortId: Record<string, PublicMember>;
   refresh: () => Promise<void>;
+  /** Admin-only: revokes a member. Resolves null on success, else a short error message. */
+  revoke: (peerIdHex: string) => Promise<string | null>;
 }
 
 export function indexByShortId(members: PublicMember[]): Record<string, PublicMember> {
@@ -21,7 +23,7 @@ export function indexByShortId(members: PublicMember[]): Record<string, PublicMe
   return out;
 }
 
-export const useMembersStore = create<MembersStoreState>((set) => ({
+export const useMembersStore = create<MembersStoreState>((set, get) => ({
   members: [],
   byShortId: {},
   refresh: async () => {
@@ -36,6 +38,15 @@ export const useMembersStore = create<MembersStoreState>((set) => ({
       log.warn('members refresh failed', {
         message: err instanceof Error ? err.message : String(err),
       });
+    }
+  },
+  revoke: async (peerIdHex) => {
+    try {
+      const res = await chatService.revokeMember(peerIdHex);
+      await get().refresh();
+      return res.ok ? null : res.error.message;
+    } catch (err) {
+      return err instanceof Error ? err.message : 'Could not remove member';
     }
   },
 }));

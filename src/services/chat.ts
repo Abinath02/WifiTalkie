@@ -10,7 +10,7 @@ import {
   type TimelineKey,
 } from '../core/log';
 import { createLogger, type Logger } from '../core/logger';
-import { bytesToHex } from '../core/protocol';
+import { bytesToHex, hexToBytes } from '../core/protocol';
 import { SyncSession, entryToFrame, ingestLiveFrame, type SyncBudget } from '../core/sync';
 import {
   SqliteDirectoryStorage,
@@ -36,7 +36,8 @@ export type ChatErrorCode =
   | 'ROOM_UNKNOWN'
   | 'OWN_HEAD_UNKNOWN'
   | 'INVALID_TEXT'
-  | 'SYNC_INCOMPLETE';
+  | 'SYNC_INCOMPLETE'
+  | 'REVOKE_FAILED';
 
 export interface ChatError {
   code: ChatErrorCode;
@@ -148,6 +149,9 @@ export class ChatService {
   private schemaError: string | null = null;
   private readonly localAppendListeners = new Set<LocalAppendListener>();
   private readonly timelineListeners = new Set<() => void>();
+  private readonly revocationListeners = new Set<() => void>();
+  /** Revoked peerIds (hex) last announced to revocation listeners. */
+  private announcedRevocations = new Set<string>();
 
   public constructor(deps: ChatServiceDeps) {
     this.identityService = deps.identityService;
@@ -402,6 +406,7 @@ export class ChatService {
     }
     await this.metaStorage!.setOwnStreamOk(true);
     this.notifyTimelineChanged();
+    this.announceNewRevocations();
     return this.getState();
   }
 
@@ -586,7 +591,7 @@ export class ChatService {
    * Resolves true if the directory changed.
    */
   public async addMemberCert(certBytes: Uint8Array): Promise<ChatResult<boolean>> {
-    const ctx = await this.syncIdentityContext();
+    const ctx = await this.ensureIdentityContext();
     if (!ctx.ok) {
       return ctx;
     }
@@ -604,6 +609,85 @@ export class ChatService {
     await this.dirStorage.persistFromDirectory(this.directory);
     this.notifyTimelineChanged();
     return { ok: true, value: true };
+  }
+
+  /**
+   * Admin-only (ADR-035): revokes a team member. The signed revocation is stored in the
+   * directory (which drops the member's cert), persisted, and announced so LinkSync can close
+   * the member's links and push the revocation to every connected peer.
+   */
+  public async revokeMember(peerIdHex: string): Promise<ChatResult<boolean>> {
+    if (!/^[0-9a-f]{64}$/i.test(peerIdHex)) {
+      return chatErr('INVALID_TEXT', 'peerId must be 64 hex chars');
+    }
+    const ctx = await this.ensureIdentityContext();
+    if (!ctx.ok) {
+      return ctx;
+    }
+    if (!ctx.value || this.directory === null || this.dirStorage === null) {
+      return chatErr('NO_IDENTITY', 'Join or create a team first');
+    }
+    const revRes = await this.identityService.revokeMember(hexToBytes(peerIdHex));
+    if (!revRes.ok) {
+      return chatErr('REVOKE_FAILED', revRes.error.message, revRes.error.code);
+    }
+    const added = this.directory.addRevocation(revRes.value);
+    if (!added.ok) {
+      return chatErr('REVOKE_FAILED', 'Revocation was rejected by the directory', added.reason);
+    }
+    await this.dirStorage.persistFromDirectory(this.directory);
+    this.notifyTimelineChanged();
+    this.announceNewRevocations();
+    return { ok: true, value: added.status !== 'DUPLICATE' };
+  }
+
+  /** Every verified revocation record held locally (public bytes). */
+  public async getRevocationBytes(): Promise<Uint8Array[]> {
+    const ctx = await this.ensureIdentityContext();
+    const dir = this.directory;
+    if (!ctx.ok || !ctx.value || dir === null) {
+      return [];
+    }
+    const out: Uint8Array[] = [];
+    for (const rec of dir.summary().revocations) {
+      const raw = dir.getRevocationBytes(rec.revokedPeerId);
+      if (raw !== null) {
+        out.push(raw);
+      }
+    }
+    return out;
+  }
+
+  /** Fires when this device learns a revocation it had not announced yet (local or via sync). */
+  public subscribeRevocations(listener: () => void): () => void {
+    this.revocationListeners.add(listener);
+    return () => {
+      this.revocationListeners.delete(listener);
+    };
+  }
+
+  private announceNewRevocations(): void {
+    if (this.directory === null) {
+      return;
+    }
+    let changed = false;
+    for (const rec of this.directory.summary().revocations) {
+      const hex = bytesToHex(rec.revokedPeerId);
+      if (!this.announcedRevocations.has(hex)) {
+        this.announcedRevocations.add(hex);
+        changed = true;
+      }
+    }
+    if (!changed) {
+      return;
+    }
+    for (const listener of this.revocationListeners) {
+      try {
+        listener();
+      } catch {
+        // Isolate subscriber errors
+      }
+    }
   }
 
   /**
