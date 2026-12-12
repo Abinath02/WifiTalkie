@@ -1,5 +1,6 @@
 package com.abinath.wifitalkie.wtengine.engine.core.net
 
+import com.abinath.wifitalkie.wtengine.engine.core.floor.FloorSeqStore
 import com.abinath.wifitalkie.wtengine.engine.core.crypto.PacketCrypto
 import com.abinath.wifitalkie.wtengine.engine.core.crypto.SubkeyCache
 import com.abinath.wifitalkie.wtengine.engine.core.protocol.FloorPacket
@@ -155,7 +156,8 @@ class SimNetwork(
     tcpPort: Int = 50015,
     peerId: ByteArray,
     teamId: ByteArray,
-    defaultPriority: Int = 0
+    defaultPriority: Int = 0,
+    floorSeqStore: FloorSeqStore? = null
   ): SimNode {
     val events = mutableListOf<EngineSinkEvent>()
     val spySealer = SpyPacketSealer()
@@ -168,13 +170,35 @@ class SimNetwork(
       clock = { nowMs },
       random = nodePrng.asEngineRandom(),
       sink = { events.add(it) },
-      sealer = spySealer
+      sealer = spySealer,
+      floorSeqStore = floorSeqStore
     )
     core.setLocalIdentity(peerId, peerId.copyOfRange(0, 8), defaultPriority, teamId)
     val node = SimNode(name, ip, udpPort, tcpPort, peerId.copyOf(), core, events, spySealer)
     nodesByAddr[ip to udpPort] = node
     allNodes.add(node)
     return node
+  }
+
+  /** Simulates an app restart: a fresh EngineCore (empty floor memory) at the same address. */
+  fun restartNode(
+    old: SimNode,
+    teamId: ByteArray,
+    defaultPriority: Int = 0,
+    floorSeqStore: FloorSeqStore? = null
+  ): SimNode {
+    nodesByAddr.remove(old.ip to old.udpPort)
+    allNodes.remove(old)
+    return addNode(
+      name = old.name,
+      ip = old.ip,
+      udpPort = old.udpPort,
+      tcpPort = old.tcpPort,
+      peerId = old.peerId,
+      teamId = teamId,
+      defaultPriority = defaultPriority,
+      floorSeqStore = floorSeqStore
+    )
   }
 
   fun discoverAll(teamId: ByteArray) {

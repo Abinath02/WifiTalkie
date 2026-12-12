@@ -11,6 +11,7 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.abinath.wifitalkie.wtengine.engine.android.audio.AudioPipeline
+import com.abinath.wifitalkie.wtengine.engine.android.floor.PrefsFloorSeqStore
 import com.abinath.wifitalkie.wtengine.engine.android.audio.CuePlayer
 import com.abinath.wifitalkie.wtengine.engine.core.audio.FloorCue
 import com.abinath.wifitalkie.wtengine.engine.core.audio.FloorCueTracker
@@ -1002,7 +1003,8 @@ object EngineRuntime {
       udpOut = udp,
       clock = monoClock,
       random = engineRandom,
-      sink = sink
+      sink = sink,
+      floorSeqStore = PrefsFloorSeqStore(appContext)
     )
 
     localIdentity?.let { id ->

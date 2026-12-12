@@ -7,14 +7,15 @@ import com.abinath.wifitalkie.wtengine.engine.core.protocol.ProtocolConstants
 import com.abinath.wifitalkie.wtengine.engine.core.protocol.ProtocolHelpers
 
 object FloorReducer {
-  fun createInitialState(config: FloorConfig): FloorState {
+  /** [initialLocalFloorSeq]: last floorSeq this device may have used (ADR-037); 0 when unknown. */
+  fun createInitialState(config: FloorConfig, initialLocalFloorSeq: Int = 0): FloorState {
     require(config.localShortId.size == ProtocolConstants.SENDER_SHORT_ID_BYTES) {
       "localShortId must be ${ProtocolConstants.SENDER_SHORT_ID_BYTES} bytes, got ${config.localShortId.size}"
     }
     return FloorState(
       status = FloorStatus.IDLE,
       holder = null,
-      localFloorSeq = 0,
+      localFloorSeq = initialLocalFloorSeq and 0xFFFF,
       lastHeartbeatSentMs = null,
       peerLastFloorSeq = emptyMap(),
       config = config.copy(localShortId = config.localShortId.copyOf())
