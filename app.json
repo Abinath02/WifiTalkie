@@ -24,7 +24,8 @@
         "android.permission.INTERNET",
         "android.permission.ACCESS_NETWORK_STATE",
         "android.permission.ACCESS_WIFI_STATE",
-        "android.permission.CHANGE_WIFI_MULTICAST_STATE"
+        "android.permission.CHANGE_WIFI_MULTICAST_STATE",
+        "android.permission.CAMERA"
       ],
       "blockedPermissions": [
         "android.permission.READ_EXTERNAL_STORAGE",
@@ -34,6 +35,19 @@
       ],
       "predictiveBackGestureEnabled": false
     },
-    "plugins": ["expo-secure-store", "expo-sqlite", "expo-asset", "./plugins/withReleaseSigning"]
+    "plugins": [
+      "expo-secure-store",
+      "expo-sqlite",
+      "expo-asset",
+      "./plugins/withReleaseSigning",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "WifiTalkie uses the camera to scan team QR codes.",
+          "microphonePermission": false,
+          "recordAudioAndroid": false
+        }
+      ]
+    ]
   }
 }
