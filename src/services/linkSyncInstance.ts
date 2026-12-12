@@ -1,5 +1,7 @@
 import { chatService } from './chat';
 import { devEnginePttDown, devEnginePttUp } from './engine';
+import { identityService } from './identity';
+import { KeyDistributionService } from './keyDist';
 import { linkService } from './link';
 import { LinkSyncService } from './linkSync';
 
@@ -22,3 +24,16 @@ export const linkSyncService = new LinkSyncService({
   },
   nowMs: () => Date.now(),
 });
+
+/** App-wide room-key distribution over the KEYS link channel (ADR-036). */
+export const keyDistService = new KeyDistributionService({
+  link: linkService,
+  identity: identityService,
+  chat: chatService,
+});
+
+/** Starts every service that rides on established links. Idempotent. */
+export function startLinkServices(): void {
+  linkSyncService.start();
+  keyDistService.start();
+}

@@ -2,6 +2,7 @@ import { create } from 'zustand';
 
 import { createLogger } from '../core/logger';
 import { chatService, type PublicMember } from '../services/chat';
+import { keyDistService } from '../services/linkSyncInstance';
 
 const log = createLogger('state/members');
 
@@ -44,7 +45,17 @@ export const useMembersStore = create<MembersStoreState>((set, get) => ({
     try {
       const res = await chatService.revokeMember(peerIdHex);
       await get().refresh();
-      return res.ok ? null : res.error.message;
+      if (!res.ok) {
+        return res.error.message;
+      }
+      if (!res.value) {
+        return null; // already revoked
+      }
+      // ADR-036: the removed phone still holds the old room key, so move everyone to a new one.
+      const rotated = await keyDistService.rotateNow();
+      return rotated.ok
+        ? null
+        : `Removed, but the room key was not rotated: ${rotated.error.message}`;
     } catch (err) {
       return err instanceof Error ? err.message : 'Could not remove member';
     }

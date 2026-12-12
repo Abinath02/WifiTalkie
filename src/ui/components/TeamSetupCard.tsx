@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { Pressable, Share, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Pressable, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { MemberRole, type MemberRoleValue } from '../../core/identity';
 import { copyTextToClipboard, readTextFromClipboard } from '../../services/clipboard';
 import { roleLabel } from '../../services/link';
+import { keyDistService } from '../../services/linkSyncInstance';
 import { useIdentityStore } from '../../state/useIdentityStore';
 import { useMembersStore } from '../../state/useMembersStore';
 import { theme } from '../theme';
@@ -23,6 +24,9 @@ export function TeamSetupCard() {
   const storeError = useIdentityStore((s) => s.error);
   const refresh = useIdentityStore((s) => s.refresh);
   const clearError = useIdentityStore((s) => s.clearError);
+
+  // A rotated room key can arrive at any time (ADR-036): keep the shown key epoch current.
+  useEffect(() => keyDistService.subscribe(() => void refresh()), [refresh]);
 
   useEffect(() => {
     if (publicState === null) void refresh();
@@ -236,6 +240,31 @@ function AdminTeam() {
   const [role, setRole] = useState<MemberRoleValue>(MemberRole.MEMBER);
   const [localError, setLocalError] = useState<string | null>(null);
   const [issuedFor, setIssuedFor] = useState<string | null>(null);
+  const [rotating, setRotating] = useState(false);
+  const [rotateNote, setRotateNote] = useState<string | null>(null);
+
+  const rotate = async () => {
+    setRotating(true);
+    const res = await keyDistService.rotateNow();
+    setRotating(false);
+    await useIdentityStore.getState().refresh();
+    setRotateNote(
+      res.ok
+        ? `New room key in use (epoch ${res.value.map((r) => r.keyEpoch).join(', ')}). Teammates get it as they connect.`
+        : `Could not rotate: ${res.error.message}`
+    );
+  };
+
+  const confirmRotate = () => {
+    Alert.alert(
+      'Rotate room key?',
+      'Everyone gets a new key over the network. Teammates who are offline cannot hear new talk until they reconnect to someone who has it.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Rotate', onPress: () => void rotate() },
+      ]
+    );
+  };
 
   const onIssue = async () => {
     const wrong = wrongCodeMessage(request, 'joinRequest');
@@ -290,6 +319,23 @@ function AdminTeam() {
       {welcomeText && issuedFor === request.trim() ? (
         <CodeBox label="Welcome code (send back)" code={welcomeText} testID="team-welcome-code" />
       ) : null}
+
+      <Text style={styles.step}>Room key</Text>
+      <Text style={styles.hint}>
+        Rotate after removing a member or if a phone may have been lost. Removing a member rotates
+        it for you.
+      </Text>
+      <PrimaryButton
+        label={rotating ? 'Rotating…' : 'Rotate room key'}
+        disabled={rotating}
+        onPress={confirmRotate}
+        testID="team-rotate-key-btn"
+      />
+      {rotateNote ? (
+        <Text style={styles.muted} testID="team-rotate-note">
+          {rotateNote}
+        </Text>
+      ) : null}
     </View>
   );
 }
@@ -307,6 +353,9 @@ function TeamInfo() {
       <Text style={styles.label}>Fingerprint</Text>
       <Text style={styles.mono} testID="team-info-fingerprint">
         {publicState?.fingerprint ?? '-'}
+      </Text>
+      <Text style={styles.muted} testID="team-info-epoch">
+        {`Room key epoch ${publicState?.rooms.find((r) => r.roomId === 1)?.epoch ?? '-'}`}
       </Text>
     </View>
   );

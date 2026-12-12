@@ -187,3 +187,45 @@ export function openKeyGrant(
     },
   };
 }
+
+export type InspectKeyGrantResult =
+  | { ok: true; roomId: number; keyEpoch: number; recipientPeerId: Uint8Array }
+  | { ok: false; reason: 'BAD_LENGTH' | 'BAD_VERSION' | 'TEAM_ID_MISMATCH' | 'BAD_SIGNATURE' };
+
+/**
+ * Checks a KeyGrant's structure, team and issuer signature WITHOUT decrypting it, so any
+ * teammate can relay grants addressed to someone else (ADR-036). Never throws.
+ */
+export function inspectKeyGrant(
+  bytes: Uint8Array,
+  rootPublicKey: Uint8Array
+): InspectKeyGrantResult {
+  if (rootPublicKey.byteLength !== ED25519_KEY_SIZE) {
+    return { ok: false, reason: 'BAD_SIGNATURE' };
+  }
+  if (bytes.byteLength !== KEYGRANT_SIZE) {
+    return { ok: false, reason: 'BAD_LENGTH' };
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (view.getUint8(0) !== KEYGRANT_VERSION) {
+    return { ok: false, reason: 'BAD_VERSION' };
+  }
+  if (!constantTimeEqual(bytes.subarray(1, 33), deriveTeamId(rootPublicKey))) {
+    return { ok: false, reason: 'TEAM_ID_MISMATCH' };
+  }
+  const sigOk = ed25519VerifyWithDomain(
+    rootPublicKey,
+    DOMAIN_LABELS.KEYGRANT,
+    bytes.subarray(0, KEYGRANT_SIGNED_PREFIX_SIZE),
+    bytes.subarray(KEYGRANT_SIGNED_PREFIX_SIZE, KEYGRANT_SIZE)
+  );
+  if (!sigOk) {
+    return { ok: false, reason: 'BAD_SIGNATURE' };
+  }
+  return {
+    ok: true,
+    roomId: view.getUint32(33, false),
+    keyEpoch: view.getUint8(37),
+    recipientPeerId: bytes.slice(38, 70),
+  };
+}

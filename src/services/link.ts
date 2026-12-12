@@ -56,6 +56,8 @@ export const LinkChannel = {
   SYNC: 0x02,
   LIVE: 0x03,
   CTRL: 0x04,
+  /** Root-signed KeyGrants relayed between teammates (ADR-036). */
+  KEYS: 0x05,
 } as const;
 export type LinkChannelValue = (typeof LinkChannel)[keyof typeof LinkChannel];
 
@@ -83,7 +85,8 @@ function isLinkChannel(tag: number): tag is LinkChannelValue {
     tag === LinkChannel.DEV ||
     tag === LinkChannel.SYNC ||
     tag === LinkChannel.LIVE ||
-    tag === LinkChannel.CTRL
+    tag === LinkChannel.CTRL ||
+    tag === LinkChannel.KEYS
   );
 }
 
@@ -530,36 +533,9 @@ export class LinkService {
     let syncedRooms = 0;
 
     if (pushRoomKeys) {
-      for (const room of pub.rooms) {
-        const epochsRes = await this.identityService.listRoomEpochs(room.roomId);
-        if (!epochsRes.ok) {
-          continue;
-        }
-        // Push oldest epoch first so current epoch ends up as active current in native RoomKeyring
-        const epochsOldestFirst = [...epochsRes.value].reverse();
-        for (const ep of epochsOldestFirst) {
-          const keyRes = await this.identityService.getRoomKey(room.roomId, ep);
-          if (!keyRes.ok || keyRes.value === null) {
-            continue;
-          }
-          const keyBytes = keyRes.value.key;
-          try {
-            if (room.roomId === 1 && ep === room.epoch) {
-              roomKeyFingerprintHex = bytesToHex(hashSha256(keyBytes).slice(0, 4));
-            }
-            const setRes = await this.bridge.setRoomKey({
-              roomId: room.roomId,
-              keyEpoch: ep,
-              keyHex: bytesToHex(keyBytes),
-            });
-            if (setRes.ok) {
-              syncedRooms += 1;
-            }
-          } finally {
-            keyBytes.fill(0);
-          }
-        }
-      }
+      const pushed = await this.pushRoomKeys(pub.rooms);
+      roomKeyFingerprintHex = pushed.roomKeyFingerprintHex;
+      syncedRooms = pushed.syncedRooms;
     } else {
       // Compute public fingerprint without pushing to stopped native engine
       const keyRes = await this.identityService.getRoomKey(1);
@@ -594,6 +570,70 @@ export class LinkService {
       syncedRooms,
     });
     return { ok: true };
+  }
+
+  /**
+   * Pushes every held epoch of every room key to the native engine (oldest first, so the
+   * current epoch ends up current). Used after a key rotation or an accepted grant (ADR-036).
+   */
+  public async refreshRoomKeys(): Promise<EngineNetActionResult> {
+    if (!this.publicState.identitySynced) {
+      return { ok: false, reason: 'IDENTITY_NOT_SYNCED' };
+    }
+    const pubRes = await this.identityService.getPublicState();
+    if (!pubRes.ok) {
+      return { ok: false, reason: pubRes.error.code };
+    }
+    const pushed = await this.pushRoomKeys(pubRes.value.rooms);
+    this.publicState = {
+      ...this.publicState,
+      roomKeyFingerprintHex: pushed.roomKeyFingerprintHex ?? this.publicState.roomKeyFingerprintHex,
+      syncedRoomCount: pushed.syncedRooms,
+    };
+    this.emitState();
+    this.logger.info('Pushed room keys to native engine', {
+      roomKeyFingerprintHex: this.publicState.roomKeyFingerprintHex,
+      syncedRooms: pushed.syncedRooms,
+    });
+    return { ok: true };
+  }
+
+  private async pushRoomKeys(
+    rooms: readonly { roomId: number; epoch: number }[]
+  ): Promise<{ roomKeyFingerprintHex: string | null; syncedRooms: number }> {
+    let roomKeyFingerprintHex: string | null = null;
+    let syncedRooms = 0;
+    for (const room of rooms) {
+      const epochsRes = await this.identityService.listRoomEpochs(room.roomId);
+      if (!epochsRes.ok) {
+        continue;
+      }
+      // Push oldest epoch first so current epoch ends up as active current in native RoomKeyring
+      const epochsOldestFirst = [...epochsRes.value].reverse();
+      for (const ep of epochsOldestFirst) {
+        const keyRes = await this.identityService.getRoomKey(room.roomId, ep);
+        if (!keyRes.ok || keyRes.value === null) {
+          continue;
+        }
+        const keyBytes = keyRes.value.key;
+        try {
+          if (room.roomId === 1 && ep === room.epoch) {
+            roomKeyFingerprintHex = bytesToHex(hashSha256(keyBytes).slice(0, 4));
+          }
+          const setRes = await this.bridge.setRoomKey({
+            roomId: room.roomId,
+            keyEpoch: ep,
+            keyHex: bytesToHex(keyBytes),
+          });
+          if (setRes.ok) {
+            syncedRooms += 1;
+          }
+        } finally {
+          keyBytes.fill(0);
+        }
+      }
+    }
+    return { roomKeyFingerprintHex, syncedRooms };
   }
 
   public clearCredentials(): void {

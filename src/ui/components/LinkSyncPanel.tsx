@@ -3,7 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { chatService } from '../../services/chat';
 import type { LatencyStats, PublicLinkSyncState, PublicSyncRun } from '../../services/linkSync';
-import { linkSyncService } from '../../services/linkSyncInstance';
+import { linkSyncService, startLinkServices } from '../../services/linkSyncInstance';
 import { theme } from '../theme';
 
 const ROOM_ID = 1;
@@ -61,7 +61,7 @@ export function LinkSyncPanel() {
   const [report, setReport] = useState<string | null>(null);
 
   useEffect(() => {
-    linkSyncService.start();
+    startLinkServices();
     return linkSyncService.subscribe(setState);
   }, []);
 
