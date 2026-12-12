@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { EtiquetteGuide } from '../components/EtiquetteGuide';
+import { PowerSaverSettings } from '../components/PowerSaverSettings';
 import { PttSoundSettings } from '../components/PttSoundSettings';
 import { TeamSetupCard } from '../components/TeamSetupCard';
 import { theme } from '../theme';
@@ -19,6 +21,8 @@ export function SettingsScreen() {
       <ScrollView contentContainerStyle={styles.scrollContent}>
         <TeamSetupCard />
         <PttSoundSettings />
+        <PowerSaverSettings />
+        <EtiquetteGuide />
 
         {__DEV__ ? (
           <View style={styles.card}>

@@ -25,6 +25,9 @@ class LockManager(context: Context) : LockSet {
   private var wakeLock: PowerManager.WakeLock? = null
   private var wifiLock: WifiManager.WifiLock? = null
   private var multicastLock: WifiManager.MulticastLock? = null
+  private var held = false
+  /** Battery saver (ADR-041): skip the low-latency Wi-Fi lock. */
+  private var powerSaver = PowerSaverPrefs.get(appContext)
 
   override fun acquire() {
     synchronized(lock) {
@@ -44,11 +47,8 @@ class LockManager(context: Context) : LockSet {
 
         val wifiManager = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
         if (wifiManager != null) {
-          val wfl = wifiLock ?: createWifiLockCompat(wifiManager).apply {
-            setReferenceCounted(false)
-          }.also { wifiLock = it }
-          if (!wfl.isHeld) {
-            wfl.acquire()
+          if (!powerSaver) {
+            acquireWifiLockLocked(wifiManager)
           }
 
           val mcl = multicastLock ?: wifiManager.createMulticastLock(MULTICAST_LOCK_TAG).apply {
@@ -58,10 +58,37 @@ class LockManager(context: Context) : LockSet {
             mcl.acquire()
           }
         }
+        held = true
       } catch (t: Throwable) {
         releaseLocked()
         throw t
       }
+    }
+  }
+
+  /** Applies battery saver at once while the locks are held, else at the next acquire. */
+  fun setPowerSaver(enabled: Boolean) {
+    synchronized(lock) {
+      powerSaver = enabled
+      if (!held) return
+      if (enabled) {
+        runCatching { wifiLock?.let { if (it.isHeld) it.release() } }
+      } else {
+        val wifiManager = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        if (wifiManager != null) runCatching { acquireWifiLockLocked(wifiManager) }
+      }
+    }
+  }
+
+  /** True while the low-latency Wi-Fi lock is held (for tests and diagnostics). */
+  fun isWifiLockHeld(): Boolean = synchronized(lock) { wifiLock?.isHeld == true }
+
+  private fun acquireWifiLockLocked(wifiManager: WifiManager) {
+    val wfl = wifiLock ?: createWifiLockCompat(wifiManager).apply {
+      setReferenceCounted(false)
+    }.also { wifiLock = it }
+    if (!wfl.isHeld) {
+      wfl.acquire()
     }
   }
 
@@ -82,6 +109,7 @@ class LockManager(context: Context) : LockSet {
   }
 
   private fun releaseLocked() {
+    held = false
     runCatching {
       wakeLock?.let { if (it.isHeld) it.release() }
     }
