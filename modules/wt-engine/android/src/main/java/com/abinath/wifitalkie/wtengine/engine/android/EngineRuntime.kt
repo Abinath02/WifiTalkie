@@ -12,6 +12,7 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import com.abinath.wifitalkie.wtengine.engine.android.audio.AudioPipeline
 import com.abinath.wifitalkie.wtengine.engine.android.audio.CuePlayer
+import com.abinath.wifitalkie.wtengine.engine.core.audio.FloorCue
 import com.abinath.wifitalkie.wtengine.engine.core.audio.FloorCueTracker
 import com.abinath.wifitalkie.wtengine.engine.android.net.EventThrottler
 import com.abinath.wifitalkie.wtengine.engine.android.net.NsdAdapter
@@ -1210,10 +1211,18 @@ object EngineRuntime {
     audioPipeline?.let { return it }
     val created = AudioPipeline(
       postToEngine = { r -> handler.post(r) },
-      sendFrame = { roomId, packet -> sendCapturedVoiceOnEngineThread(roomId, packet) }
+      sendFrame = { roomId, packet -> sendCapturedVoiceOnEngineThread(roomId, packet) },
+      onRxPlayedOut = { roomId -> onRxPlayedOutOnEngineThread(roomId) }
     )
     audioPipeline = created
     return created
+  }
+
+  /** A received burst played out: "over" beep, unless a new talk already started meanwhile. */
+  private fun onRxPlayedOutOnEngineThread(roomId: Long) {
+    if (!netActive.get()) return
+    val status = engineCore?.getRoomFloorState(roomId)?.status?.name
+    if (status == "IDLE") cuePlayer?.play(FloorCue.RX_OVER)
   }
 
   /** One encoded mic packet (posted from the capture thread). Sent only while still TALKING. */

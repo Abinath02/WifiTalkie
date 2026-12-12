@@ -14,6 +14,7 @@ import WtEngineModule, {
   type DevPttDownParams,
   type DevPttUpParams,
   type PttParams,
+  type PttFeedbackOptions,
   type DevSendFloorTestParams,
   type DevSyntheticVoiceParams,
   type EngineAudioStats,
@@ -94,6 +95,7 @@ export type {
   EngineNetStats,
   EngineNetworkChangedEvent,
   EnginePeerSnapshot,
+  PttFeedbackOptions,
   EnginePeersEvent,
   EnginePermissionsStatus,
   EnginePingAckEvent,
@@ -672,6 +674,55 @@ export async function devEnginePttUp(params: DevPttUpParams): Promise<EngineNetA
       message: err instanceof Error ? err.message : String(err),
     });
     return { ok: false, reason: 'BRIDGE_ERROR' };
+  }
+}
+
+export const DEFAULT_PTT_FEEDBACK_OPTIONS: PttFeedbackOptions = {
+  tones: true,
+  haptics: true,
+  overBeep: true,
+};
+
+/** Coerces a bridge value to options; anything missing or malformed falls back to `fallback`. */
+export function normalizePttFeedbackOptions(
+  raw: unknown,
+  fallback: PttFeedbackOptions = DEFAULT_PTT_FEEDBACK_OPTIONS
+): PttFeedbackOptions {
+  const r = (raw !== null && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const pick = (k: keyof PttFeedbackOptions) =>
+    typeof r[k] === 'boolean' ? (r[k] as boolean) : fallback[k];
+  return { tones: pick('tones'), haptics: pick('haptics'), overBeep: pick('overBeep') };
+}
+
+/** Current PTT cue switches (defaults when the native module is missing). */
+export function getPttFeedbackOptions(): PttFeedbackOptions {
+  if (!WtEngineModule || typeof WtEngineModule.getPttFeedbackOptions !== 'function') {
+    return { ...DEFAULT_PTT_FEEDBACK_OPTIONS };
+  }
+  try {
+    return normalizePttFeedbackOptions(WtEngineModule.getPttFeedbackOptions());
+  } catch (err) {
+    log.error('getPttFeedbackOptions threw', {
+      message: err instanceof Error ? err.message : String(err),
+    });
+    return { ...DEFAULT_PTT_FEEDBACK_OPTIONS };
+  }
+}
+
+/** Saves changed PTT cue switches; resolves to the stored options, or null on failure. */
+export async function setPttFeedbackOptions(
+  patch: Partial<PttFeedbackOptions>
+): Promise<PttFeedbackOptions | null> {
+  if (!WtEngineModule || typeof WtEngineModule.setPttFeedbackOptions !== 'function') {
+    return null;
+  }
+  try {
+    return normalizePttFeedbackOptions(await WtEngineModule.setPttFeedbackOptions(patch));
+  } catch (err) {
+    log.error('setPttFeedbackOptions threw', {
+      message: err instanceof Error ? err.message : String(err),
+    });
+    return null;
   }
 }
 

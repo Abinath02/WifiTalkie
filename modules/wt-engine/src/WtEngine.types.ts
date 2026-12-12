@@ -93,6 +93,16 @@ export interface RemoveRoomKeyParams {
   keyEpoch?: number;
 }
 
+/** PTT cue switches (ADR-033), stored natively. */
+export interface PttFeedbackOptions {
+  /** Talk-permit / end / busy / floor-lost tones. */
+  tones: boolean;
+  /** Haptics for permit / busy / floor-lost. */
+  haptics: boolean;
+  /** Listener "over" beep when a received burst has played out. */
+  overBeep: boolean;
+}
+
 /** User PTT press/release. `priority` is ignored by `pttUp`; omit it to use the role default. */
 export interface PttParams {
   roomId: number;

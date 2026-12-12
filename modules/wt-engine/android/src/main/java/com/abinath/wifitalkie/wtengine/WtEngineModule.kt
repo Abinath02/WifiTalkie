@@ -5,6 +5,8 @@ import android.content.pm.ApplicationInfo
 import android.provider.Settings
 import com.abinath.wifitalkie.wtengine.engine.android.DevCryptoRunner
 import com.abinath.wifitalkie.wtengine.engine.android.EngineRuntime
+import com.abinath.wifitalkie.wtengine.engine.android.audio.PttFeedbackOptions
+import com.abinath.wifitalkie.wtengine.engine.android.audio.PttFeedbackPrefs
 import com.abinath.wifitalkie.wtengine.engine.core.EngineErrorReason
 import com.abinath.wifitalkie.wtengine.engine.core.EngineEvent
 import expo.modules.kotlin.Promise
@@ -338,6 +340,29 @@ class WtEngineModule : Module() {
       EngineRuntime.devPttDown(roomId, priority, delayMs, holdMs) { res ->
         resolveNetAction(promise, res)
       }
+    }
+
+    // PTT cue options (ADR-033): stored natively, read by the native cue player.
+    Function("getPttFeedbackOptions") {
+      val context = appContext.reactContext
+        ?: return@Function PttFeedbackPrefs.toMap(PttFeedbackOptions())
+      PttFeedbackPrefs.toMap(PttFeedbackPrefs.get(context))
+    }
+
+    AsyncFunction("setPttFeedbackOptions") { params: Map<String, Any?>, promise: Promise ->
+      val context = appContext.reactContext
+      if (context == null) {
+        promise.resolve(PttFeedbackPrefs.toMap(PttFeedbackOptions()))
+        return@AsyncFunction
+      }
+      val current = PttFeedbackPrefs.get(context)
+      val next = PttFeedbackOptions(
+        tones = (params["tones"] as? Boolean) ?: current.tones,
+        haptics = (params["haptics"] as? Boolean) ?: current.haptics,
+        overBeep = (params["overBeep"] as? Boolean) ?: current.overBeep
+      )
+      PttFeedbackPrefs.set(context, next)
+      promise.resolve(PttFeedbackPrefs.toMap(next))
     }
 
     // User PTT (not DEV-gated). Audio itself never crosses the bridge; only press/release does.

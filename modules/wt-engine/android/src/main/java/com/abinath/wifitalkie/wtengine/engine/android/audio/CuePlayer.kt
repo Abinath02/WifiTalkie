@@ -21,19 +21,25 @@ class CuePlayer(context: Context) {
   private val vibrator: Vibrator? = resolveVibrator(appContext)
 
   fun play(cue: FloorCue) {
+    val options = PttFeedbackPrefs.get(appContext)
+    if (cue == FloorCue.RX_OVER && !options.overBeep) return
     val (tone, toneMs, pattern) = when (cue) {
       FloorCue.TALK_PERMIT -> Triple(ToneGenerator.TONE_PROP_BEEP, 90, longArrayOf(0, 35))
       FloorCue.TALK_END -> Triple(ToneGenerator.TONE_PROP_PROMPT, 120, null)
       FloorCue.BUSY -> Triple(ToneGenerator.TONE_PROP_NACK, 300, longArrayOf(0, 40, 80, 40))
       FloorCue.FLOOR_LOST -> Triple(ToneGenerator.TONE_PROP_NACK, 300, longArrayOf(0, 60, 80, 60))
+      FloorCue.RX_OVER -> Triple(ToneGenerator.TONE_PROP_BEEP2, 150, null)
     }
-    runCatching { toneGenerator()?.startTone(tone, toneMs) }
-      .onFailure { Log.w(TAG, "tone failed: ${it.javaClass.simpleName}") }
-    if (pattern != null) {
+    // The over beep is its own switch; the other tones follow "tones".
+    if (cue == FloorCue.RX_OVER || options.tones) {
+      runCatching { toneGenerator()?.startTone(tone, toneMs) }
+        .onFailure { Log.w(TAG, "tone failed: ${it.javaClass.simpleName}") }
+    }
+    if (pattern != null && options.haptics) {
       runCatching { vibrate(pattern) }
         .onFailure { Log.w(TAG, "vibrate failed: ${it.javaClass.simpleName}") }
     }
-    Log.i(TAG, "cue ${cue.name}")
+    Log.i(TAG, "cue ${cue.name} tones=${options.tones} haptics=${options.haptics}")
   }
 
   fun release() {
