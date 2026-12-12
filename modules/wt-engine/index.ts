@@ -33,6 +33,7 @@ export type {
   EngineNetSnapshot,
   EngineNetStats,
   EngineNetworkChangedEvent,
+  EngineSafetyEvent,
   EnginePeerSnapshot,
   EnginePeersEvent,
   EnginePermissionsStatus,

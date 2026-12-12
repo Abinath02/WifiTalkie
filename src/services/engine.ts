@@ -34,6 +34,7 @@ import WtEngineModule, {
   type EngineNetSnapshot,
   type EngineNetStats,
   type EngineNetworkChangedEvent,
+  type EngineSafetyEvent,
   type EnginePeerSnapshot,
   type EnginePeersEvent,
   type EnginePermissionsStatus,
@@ -94,6 +95,7 @@ export type {
   EngineNetSnapshot,
   EngineNetStats,
   EngineNetworkChangedEvent,
+  EngineSafetyEvent,
   EnginePeerSnapshot,
   PttFeedbackOptions,
   EnginePeersEvent,
@@ -723,6 +725,67 @@ export async function setPttFeedbackOptions(
       message: err instanceof Error ? err.message : String(err),
     });
     return null;
+  }
+}
+
+/** Man-down alarm switch (ADR-042). */
+export function getManDownEnabled(): boolean {
+  if (!WtEngineModule || typeof WtEngineModule.getManDownEnabled !== 'function') {
+    return false;
+  }
+  try {
+    return WtEngineModule.getManDownEnabled() === true;
+  } catch {
+    log.error('getManDownEnabled threw');
+    return false;
+  }
+}
+
+export async function setManDownEnabled(enabled: boolean): Promise<EngineNetActionResult> {
+  if (!WtEngineModule || typeof WtEngineModule.setManDownEnabled !== 'function') {
+    return { ok: false, reason: 'MODULE_UNAVAILABLE' };
+  }
+  try {
+    return await WtEngineModule.setManDownEnabled({ enabled });
+  } catch {
+    log.error('setManDownEnabled threw');
+    return { ok: false, reason: 'SET_MAN_DOWN_FAILED' };
+  }
+}
+
+/** "I'm OK": cancels a running man-down countdown (ADR-042). */
+export function safetyImOk(): void {
+  if (!WtEngineModule || typeof WtEngineModule.safetyImOk !== 'function') return;
+  try {
+    WtEngineModule.safetyImOk();
+  } catch {
+    log.error('safetyImOk threw');
+  }
+}
+
+/** Loud alarm for a teammate's SOS (ADR-042). */
+export async function postSosAlarm(params: {
+  key: number;
+  title: string;
+  text: string;
+}): Promise<EngineNetActionResult> {
+  if (!WtEngineModule || typeof WtEngineModule.postSosAlarm !== 'function') {
+    return { ok: false, reason: 'MODULE_UNAVAILABLE' };
+  }
+  try {
+    return await WtEngineModule.postSosAlarm(params);
+  } catch {
+    log.error('postSosAlarm threw');
+    return { ok: false, reason: 'NOTIFY_FAILED' };
+  }
+}
+
+export function cancelSosAlarm(key: number): void {
+  if (!WtEngineModule || typeof WtEngineModule.cancelSosAlarm !== 'function') return;
+  try {
+    WtEngineModule.cancelSosAlarm(key);
+  } catch {
+    log.error('cancelSosAlarm threw');
   }
 }
 

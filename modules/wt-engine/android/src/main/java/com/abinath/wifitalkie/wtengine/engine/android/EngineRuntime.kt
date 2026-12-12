@@ -14,6 +14,9 @@ import com.abinath.wifitalkie.wtengine.engine.android.audio.AudioPipeline
 import com.abinath.wifitalkie.wtengine.engine.android.floor.PrefsFloorSeqStore
 import com.abinath.wifitalkie.wtengine.engine.android.audio.CuePlayer
 import com.abinath.wifitalkie.wtengine.engine.android.audio.ListenRoomPrefs
+import com.abinath.wifitalkie.wtengine.engine.android.safety.ManDownMonitor
+import com.abinath.wifitalkie.wtengine.engine.android.safety.SafetyNotifications
+import com.abinath.wifitalkie.wtengine.engine.android.safety.SafetyPrefs
 import com.abinath.wifitalkie.wtengine.engine.core.audio.FloorCue
 import com.abinath.wifitalkie.wtengine.engine.core.audio.FloorCueTracker
 import com.abinath.wifitalkie.wtengine.engine.core.audio.ListenRoomFilter
@@ -91,6 +94,8 @@ object EngineRuntime {
 
   private var stateMachine: EngineStateMachine? = null
   private var lockManager: LockManager? = null
+  /** Man-down monitor (ADR-042); engine thread only. */
+  private var manDownMonitor: ManDownMonitor? = null
   private var engineThread: HandlerThread? = null
   private var engineHandler: Handler? = null
   private var activeService: EngineService? = null
@@ -1099,6 +1104,7 @@ object EngineRuntime {
     )
     netActive.set(true)
     floorCues.reset()
+    if (SafetyPrefs.manDownEnabled(appContext)) startManDownOnEngineThread(appContext, handler)
     listenRoomId = ListenRoomPrefs.get(appContext)
     cuePlayer = CuePlayer(appContext)
     // Build the capture rig now so the first PTT does not pay AudioRecord/codec setup.
@@ -1183,6 +1189,8 @@ object EngineRuntime {
     } else {
       syntheticVoiceRunnables.clear()
     }
+    runCatching { manDownMonitor?.stop() }
+    manDownMonitor = null
     runCatching { audioPipeline?.stopAll() }
     audioPipeline = null
     cuePlayer?.release()
@@ -1218,6 +1226,43 @@ object EngineRuntime {
   private fun isHeardRoomOnEngineThread(roomId: Long): Boolean {
     val listen = listenRoomId
     return ListenRoomFilter.isHeard(listen, roomId, listen != null && engineCore?.hasRoomKey(listen) == true)
+  }
+
+  /** True while the engine network is up. */
+  fun isOnline(): Boolean = netActive.get()
+
+  /** Man-down alarm switch (ADR-042). Starts or stops the monitor at once if online. */
+  fun getManDownEnabled(context: Context): Boolean = SafetyPrefs.manDownEnabled(context)
+
+  fun setManDownEnabled(context: Context, enabled: Boolean) {
+    SafetyPrefs.setManDownEnabled(context, enabled)
+    val appContext = context.applicationContext
+    val handler = synchronized(guard) { engineHandler } ?: return
+    handler.post {
+      if (!netActive.get()) return@post
+      if (enabled) {
+        startManDownOnEngineThread(appContext, handler)
+      } else {
+        runCatching { manDownMonitor?.stop() }
+        manDownMonitor = null
+      }
+    }
+  }
+
+  /** True while the man-down monitor is sensing (diagnostics). */
+  fun isManDownRunning(): Boolean = manDownMonitor != null
+
+  /** "I'm OK": cancels a man-down countdown (ADR-042). */
+  fun safetyImOk(context: Context) {
+    SafetyNotifications.cancelPrealarm(context.applicationContext)
+    val handler = synchronized(guard) { engineHandler } ?: return
+    handler.post { manDownMonitor?.imOk() }
+  }
+
+  private fun startManDownOnEngineThread(appContext: Context, handler: Handler) {
+    if (manDownMonitor != null) return
+    val monitor = ManDownMonitor(appContext, handler, emit = { emitNetEvent(it) })
+    if (monitor.start()) manDownMonitor = monitor
   }
 
   /** Battery saver (ADR-041): drops the low-latency Wi-Fi lock. Applies at once if online. */

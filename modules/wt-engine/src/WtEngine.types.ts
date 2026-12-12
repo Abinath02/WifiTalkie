@@ -312,6 +312,15 @@ export interface EngineStatsEvent {
   tsMs: number;
 }
 
+/** Man-down monitor state (ADR-042). deadlineMs is wall-clock ms when the SOS is sent. */
+export interface EngineSafetyEvent {
+  type: 'safety';
+  state: 'prealarm' | 'trigger' | 'ok';
+  reason: 'mandown' | 'fall';
+  deadlineMs: number;
+  tsMs: number;
+}
+
 export interface EngineNetworkChangedEvent {
   type: 'networkChanged';
   available: boolean;
@@ -376,7 +385,8 @@ export type EngineEventPayload =
   | EngineLinkEstablishedEvent
   | EngineLinkMessageEvent
   | EngineLinkClosedEvent
-  | EngineNetworkChangedEvent;
+  | EngineNetworkChangedEvent
+  | EngineSafetyEvent;
 
 export interface DevCryptoEnvelopeCase {
   id: string;

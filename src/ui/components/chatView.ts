@@ -1,3 +1,4 @@
+import { stripSosMarker } from '../../core/sos';
 import { utf8ToBytes } from '../../core/crypto';
 
 /** Message time: "14:05" today, "12 Dec 14:05" otherwise (local time). */
@@ -21,7 +22,8 @@ const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', '
 
 /** Text that can be sent: trimmed, not empty, within the entry payload limit (UTF-8 bytes). */
 export function sendableText(raw: string, maxBytes: number): string | null {
-  const t = raw.trim();
+  // Typed text can never carry the SOS marker (ADR-042).
+  const t = stripSosMarker(raw).trim();
   if (t.length === 0) {
     return null;
   }

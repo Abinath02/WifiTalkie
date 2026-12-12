@@ -5,6 +5,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { EtiquetteGuide } from '../components/EtiquetteGuide';
 import { PowerSaverSettings } from '../components/PowerSaverSettings';
 import { PttSoundSettings } from '../components/PttSoundSettings';
+import { SafetySettings } from '../components/SafetySettings';
 import { TeamSetupCard } from '../components/TeamSetupCard';
 import { theme } from '../theme';
 import { ChatDebugScreen } from './ChatDebugScreen';
@@ -21,6 +22,7 @@ export function SettingsScreen() {
       <ScrollView contentContainerStyle={styles.scrollContent}>
         <TeamSetupCard />
         <PttSoundSettings />
+        <SafetySettings />
         <PowerSaverSettings />
         <EtiquetteGuide />
 

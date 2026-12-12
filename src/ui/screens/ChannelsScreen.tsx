@@ -19,6 +19,7 @@ import {
   VoiceRxStatsList,
 } from '../components/EngineLiveStats';
 import { LinkSyncPanel } from '../components/LinkSyncPanel';
+import { SosPanel } from '../components/SosPanel';
 import { TalkPanel } from '../components/TalkPanel';
 import { theme } from '../theme';
 
@@ -346,6 +347,7 @@ export function ChannelsScreen() {
       contentContainerStyle={styles.content}
       showsVerticalScrollIndicator={false}
     >
+      {hasTeam ? <SosPanel /> : null}
       <TalkPanel />
       {hasTeam && !__DEV__ ? null : (
         <EmptyState

@@ -6,6 +6,7 @@ import android.provider.Settings
 import com.abinath.wifitalkie.wtengine.engine.android.DevCryptoRunner
 import com.abinath.wifitalkie.wtengine.engine.android.EngineRuntime
 import com.abinath.wifitalkie.wtengine.engine.android.NotificationHelper
+import com.abinath.wifitalkie.wtengine.engine.android.safety.SafetyNotifications
 import com.abinath.wifitalkie.wtengine.engine.android.audio.PttFeedbackOptions
 import com.abinath.wifitalkie.wtengine.engine.android.audio.PttFeedbackPrefs
 import com.abinath.wifitalkie.wtengine.engine.core.EngineErrorReason
@@ -364,6 +365,49 @@ class WtEngineModule : Module() {
       )
       PttFeedbackPrefs.set(context, next)
       promise.resolve(PttFeedbackPrefs.toMap(next))
+    }
+
+    // Man-down alarm (ADR-042): stored natively, runs while the engine is online.
+    Function("getManDownEnabled") {
+      val context = appContext.reactContext ?: return@Function false
+      EngineRuntime.getManDownEnabled(context)
+    }
+
+    AsyncFunction("setManDownEnabled") { params: Map<String, Any?>, promise: Promise ->
+      val context = appContext.reactContext
+      val enabled = params["enabled"] as? Boolean
+      if (context == null || enabled == null) {
+        promise.resolve(mapOf("ok" to false, "reason" to "INVALID_PARAMS"))
+        return@AsyncFunction
+      }
+      EngineRuntime.setManDownEnabled(context, enabled)
+      promise.resolve(mapOf("ok" to true))
+    }
+
+    Function("safetyImOk") {
+      val context = appContext.reactContext ?: return@Function false
+      EngineRuntime.safetyImOk(context)
+      true
+    }
+
+    // Teammate SOS alarm (ADR-042). Title/text are public SOS data (name, reason, channel).
+    AsyncFunction("postSosAlarm") { params: Map<String, Any?>, promise: Promise ->
+      val context = appContext.reactContext
+      val key = (params["key"] as? Number)?.toInt()
+      val title = params["title"] as? String
+      val text = params["text"] as? String
+      if (context == null || key == null || title == null || text == null) {
+        promise.resolve(mapOf("ok" to false, "reason" to "INVALID_PARAMS"))
+        return@AsyncFunction
+      }
+      val posted = SafetyNotifications.postSos(context, key, title.take(80), text.take(300))
+      promise.resolve(if (posted) mapOf("ok" to true) else mapOf("ok" to false, "reason" to "NOTIFICATIONS_OFF"))
+    }
+
+    Function("cancelSosAlarm") { key: Int ->
+      val context = appContext.reactContext ?: return@Function false
+      SafetyNotifications.cancelSos(context, key)
+      true
     }
 
     // Battery saver (ADR-041): stored natively, applied at once when online.

@@ -12,6 +12,8 @@ class EngineService : Service() {
   companion object {
     const val ACTION_START = "com.abinath.wifitalkie.wtengine.ACTION_START"
     const val ACTION_STOP = "com.abinath.wifitalkie.wtengine.ACTION_STOP"
+    /** Man-down countdown answered from the notification (ADR-042). */
+    const val ACTION_IM_OK = "com.abinath.wifitalkie.wtengine.ACTION_IM_OK"
     const val EXTRA_NOTIFICATION_TITLE = "notificationTitle"
     const val EXTRA_NOTIFICATION_TEXT = "notificationText"
   }
@@ -19,6 +21,13 @@ class EngineService : Service() {
   override fun onBind(intent: Intent?): IBinder? = null
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    if (intent?.action == ACTION_IM_OK) {
+      EngineRuntime.safetyImOk(applicationContext)
+      // Only stop if this start did not find the engine running in the foreground.
+      if (!EngineRuntime.isOnline()) stopSelf(startId)
+      return START_NOT_STICKY
+    }
+
     if (intent?.action == ACTION_STOP) {
       EngineRuntime.requestStop(applicationContext, reason = "notification_stop")
       stopSelf(startId)

@@ -763,3 +763,51 @@ Running record of significant architectural, tooling, and platform decisions.
   - Battery use, which was not measured.
   - Alerts with the screen locked for a long time (Doze).
   - Android 12 and lower.
+
+## ADR-042: SOS, Man-Down and Fall Detection (`sos-mandown`, roadmap step 11)
+
+- **Date**: 2026-12-12
+- **Status**: Accepted
+- **Context**: A walkie-talkie team needs a way to call for help that reaches everyone, including members who are offline at that moment. It also needs an automatic call when someone falls or stops moving and cannot press a button.
+- **Decision**:
+  - **Transport: the signed chat log.**
+    - An SOS, or its cancel, is a CHAT_TEXT entry sent to every channel the phone holds. It is signed by the device, synced to members who come online later, and kept in history.
+    - The text has a readable first line ("🆘 SOS: Fall detected") and a last marker line `U+2063 WTSOS1:<sos|clear>:<manual|mandown|fall>`.
+    - The composer strips U+2063 (`sendableText`), so typed text can never look like an SOS. Older app versions show the readable line.
+    - A new entry kind was rejected for now: it would break hash chains on phones that do not know it.
+  - **Active SOS** (`activeSosAlerts`): a member's newest SOS signal, by claimed time then seq, across all rooms is an SOS younger than 6 h.
+  - **`SosWatcher`.** It runs in the foreground and in the background, on each timeline and key change, coalesced. It publishes `useSosStore`.
+    - A new SOS from another member raises one loud alarm per member: channel `wt_safety`, alarm sound, vibration, visible on the lock screen.
+    - Their cancel removes it.
+    - Background message alerts (ADR-041) skip SOS messages.
+  - **Emergency talk.** While this phone's SOS is active, `pttDown` uses `FloorPriority.EMERGENCY`, which preempts a talker of lower priority.
+  - **Man-down / fall (native).**
+    - `ManDownLogic` is pure Kotlin.
+      - Man down: no movement for 90 s. Movement means the magnitude differs from g, or from the previous sample, by more than 1.2 m/s².
+      - Fall: free fall (< 3 m/s² for ≥ 60 ms), an impact (> 24 m/s²) within 1 s, then no movement for 5 s.
+    - `ManDownMonitor` samples the accelerometer at about 50 Hz on the engine thread, only while the engine is online and the switch is on. The engine's wake lock keeps samples coming with the screen off.
+    - When the logic fires, a 30 s countdown notification with an **I'm OK** action starts (`EngineService.ACTION_IM_OK`). If nobody answers, a `safety` engine event (`trigger`) makes JS send the SOS. Native timers are used because JS timers pause in the background.
+    - A diagnostic log line (`WtSafety`, seconds still and magnitude) is written every 30 s.
+  - **UI.**
+    - `SosPanel` on the Channels screen shows team alerts, the countdown with **I'm OK**, your active SOS with **Cancel SOS — I'm OK**, and **Hold 2 s for SOS**.
+    - The hold button stays mounted until the finger lifts. Swapping it out mid-press left a stale touch responder that swallowed the next tap.
+    - SOS messages are red in chat.
+    - Settings → Safety has a **Man-down alarm** switch, off by default.
+- **Tests**:
+  - `sosText` tests (round trip, look-alikes, marker stripped, active per member, max age).
+  - `SosWatcher` / `sendSosSignal` and `sosView` tests.
+  - `ManDownLogicTest` (Kotlin, 4).
+  - jest 249/249, tsc and lint clean.
+- **Device check** (release APK, A16 + A21s):
+  - Smoke passes.
+  - Manual SOS both ways: the other phone shows the red banner and the "SOS: <name>" alarm. One cancel tap clears both (3 rounds).
+  - Emergency priority: with B's SOS active, B's PTT preempted A mid-talk (A played 99 frames). Control without SOS: B was refused.
+  - Man-down on B lying still: the countdown at 90 s, then an automatic SOS at 120 s that reached A. **I'm OK** in the app stopped the countdown, no SOS was sent, and the monitor restarted.
+  - Turning the switch off unregisters the sensor.
+- **Not verified**:
+  - A real fall. Only unit tests with synthetic samples cover it.
+  - The notification's **I'm OK** action (the in-app button was tested).
+  - Long Doze or screen-off periods.
+  - DND behaviour of the alarm channel.
+  - Battery cost of 50 Hz sensing.
+  - The SOS carries no location yet; that comes with the map step.
