@@ -887,3 +887,31 @@ Running record of significant architectural, tooling, and platform decisions.
   - The lost-chunk retry on a device: after the fix no chunk was lost (unit tests only).
   - Taking a photo with the camera, the 10 MB limit, and getting a file from a third teammate after the author goes offline (two phones only).
   - Old blobs are never deleted yet; storage grows with every file seen.
+
+## ADR-045: Blackbox Recording (`blackbox`, roadmap step 13)
+
+- **Date**: 2026-12-13
+- **Status**: Accepted
+- **Context**: After an incident a team lead wants to hear what was said on the radio, including talk that was missed. The voice path never crosses the JS bridge, so recording has to be native.
+- **Decision**:
+  - **What is kept.** Every talk burst on every channel this phone has a key for: its own talk (TX) and teammates' talk (RX), heard or not. The Opus packets are stored exactly as sent or received; nothing is decoded or re-encoded while recording, so it adds almost no CPU on a radio that runs for hours.
+  - **Where.** `filesDir/wt_blackbox`, one file per burst (`BlackboxStore`, pure JVM): a 44-byte header (direction, room, start time, talker short id, duration, packet count) and records `seq | offsetMs | len | packet`. A burst cut short by the app being killed has no length in its header; listing counts its records instead.
+  - **Hooks** (engine thread, `EngineRuntime`): StartCapture/StartPlayback begin a burst; sent mic packets and received `VoicePayload`s are appended; StopCapture, FloorLost, StopPlayback and Idle end it; going offline ends all. A new talker on the same channel ends the old burst first.
+  - **Off by default.** The "Record talk" switch (Settings > Blackbox) is stored natively (`wt_blackbox` prefs), so recording works with JS paused. Turning it off ends the burst in progress and keeps what was recorded.
+  - **Retention.** At most 64 MB and 7 days (about 6 hours of talk at 24 kbps); after each burst the oldest files go first. One burst is capped at 10 minutes.
+  - **Playback.** Settings > Blackbox > Recordings lists bursts newest first ("You" or the member name, channel, time, length). Tap plays through the platform Opus decoder and a media AudioTrack; lost packets play as silence (at most 0.5 s per gap); tap again stops. Starting to talk stops playback. "Delete all" asks first.
+  - **Privacy.** Recordings stay on this phone, in app-private storage, not encrypted at rest (like ADR-044 blobs). Nothing is sent to teammates. Logs carry only an end reason and a packet count.
+- **Tests**:
+  - Kotlin `BlackboxStoreTest`: seq order and duplicates, empty bursts, a new talker ending the old burst, bursts cut short, retention by size and age, bad ids/sizes, foreign files. Kotlin suite 114/114.
+  - `blackboxView` (durations, usage, row labels and order). jest 296/296, tsc and lint clean.
+- **Device check** (release APK, A16 + A21s):
+  - With the switch on, a smoke run (PTT both ways) leaves two bursts on each phone: "You" (TX) and the teammate by name (RX), with channel, time and length.
+  - Recordings survive an app reinstall/restart, and the switch stays on.
+  - Playback: "Playing 0:01 / 0:02" one second in, then `playback end: done`; tapping again stops it (`stopped`).
+  - Delete all (with confirmation) empties the list on both phones. With the switch off, a smoke run records nothing.
+  - No new Android permissions.
+- **Not verified**:
+  - How the playback sounds (both phones were muted; checked by state and logs only).
+  - Retention limits on a device (unit tests only), long bursts, and a burst cut short by a crash on a device.
+  - Recording a channel this phone does not listen to (only one channel was used).
+  - Export or share of a recording is not built.

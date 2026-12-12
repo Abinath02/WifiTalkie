@@ -13,7 +13,11 @@ import androidx.core.content.ContextCompat
 import com.abinath.wifitalkie.wtengine.engine.android.audio.AudioPipeline
 import com.abinath.wifitalkie.wtengine.engine.android.floor.PrefsFloorSeqStore
 import com.abinath.wifitalkie.wtengine.engine.android.audio.CuePlayer
+import com.abinath.wifitalkie.wtengine.engine.android.audio.BlackboxPlayer
+import com.abinath.wifitalkie.wtengine.engine.android.audio.BlackboxPrefs
 import com.abinath.wifitalkie.wtengine.engine.android.audio.ListenRoomPrefs
+import com.abinath.wifitalkie.wtengine.engine.core.blackbox.BlackboxStore
+import com.abinath.wifitalkie.wtengine.engine.core.blackbox.BurstDirection
 import com.abinath.wifitalkie.wtengine.engine.android.safety.ManDownMonitor
 import com.abinath.wifitalkie.wtengine.engine.android.safety.SafetyNotifications
 import com.abinath.wifitalkie.wtengine.engine.android.safety.SafetyPrefs
@@ -53,6 +57,7 @@ import com.abinath.wifitalkie.wtengine.engine.core.net.VoiceTxStatsTracker
 import com.abinath.wifitalkie.wtengine.engine.core.protocol.FloorPriority
 import com.abinath.wifitalkie.wtengine.engine.core.protocol.ProtocolConstants
 import com.abinath.wifitalkie.wtengine.engine.core.protocol.ProtocolHelpers
+import java.io.File
 import java.security.SecureRandom
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
@@ -134,6 +139,11 @@ object EngineRuntime {
   // PTT cues (ADR-031): engine thread only.
   private val floorCues = FloorCueTracker()
   private var cuePlayer: CuePlayer? = null
+
+  // Blackbox recording (ADR-045). Engine thread records; the store is synchronized for the UI.
+  @Volatile private var blackboxOn = false
+  @Volatile private var blackboxStoreRef: BlackboxStore? = null
+  private val blackboxTxSeq = HashMap<Long, Long>()
   // Channel this phone plays (ADR-038); null = every room. Written from any thread.
   @Volatile private var listenRoomId: Long? = null
 
@@ -1107,6 +1117,8 @@ object EngineRuntime {
     if (SafetyPrefs.manDownEnabled(appContext)) startManDownOnEngineThread(appContext, handler)
     listenRoomId = ListenRoomPrefs.get(appContext)
     cuePlayer = CuePlayer(appContext)
+    blackboxOn = BlackboxPrefs.enabled(appContext)
+    blackboxStore(appContext)
     // Build the capture rig now so the first PTT does not pay AudioRecord/codec setup.
     audioPipelineOnEngineThread(handler).prewarm()
     refreshNetSnapshotOnEngineThread()
@@ -1193,6 +1205,8 @@ object EngineRuntime {
     manDownMonitor = null
     runCatching { audioPipeline?.stopAll() }
     audioPipeline = null
+    runCatching { blackboxStoreRef?.endAll(System.currentTimeMillis()) }
+    blackboxTxSeq.clear()
     cuePlayer?.release()
     cuePlayer = null
     floorCues.reset()
@@ -1327,7 +1341,52 @@ object EngineRuntime {
     if (audioPipeline?.isCapturing(roomId) != true) return
     if (core.sendVoiceFrame(roomId, packet, monoClock.nowMs())) {
       voiceTxStats.recordSend(SystemClock.uptimeMillis(), 0L)
+      val store = blackboxStoreRef
+      if (blackboxOn && store != null) {
+        val seq = blackboxTxSeq[roomId] ?: 0L
+        blackboxTxSeq[roomId] = seq + 1
+        store.packet(BurstDirection.TX, roomId, seq, System.currentTimeMillis(), packet)
+      }
     }
+  }
+
+  /** The blackbox store (created on first use, also while the engine is stopped). */
+  fun blackboxStore(context: Context): BlackboxStore {
+    blackboxStoreRef?.let { return it }
+    synchronized(guard) {
+      blackboxStoreRef?.let { return it }
+      val created = BlackboxStore(File(context.applicationContext.filesDir, "wt_blackbox"))
+      blackboxStoreRef = created
+      return created
+    }
+  }
+
+  fun isBlackboxEnabled(context: Context): Boolean = BlackboxPrefs.enabled(context)
+
+  /** Turning it off finishes any burst being recorded; recordings already made are kept. */
+  fun setBlackboxEnabled(context: Context, enabled: Boolean) {
+    BlackboxPrefs.setEnabled(context, enabled)
+    blackboxOn = enabled
+    if (!enabled) {
+      val store = blackboxStore(context)
+      val handler = synchronized(guard) { engineHandler }
+      if (handler != null) {
+        handler.post { store.endAll(System.currentTimeMillis()) }
+      } else {
+        store.endAll(System.currentTimeMillis())
+      }
+    }
+  }
+
+  private fun blackboxBeginOnEngineThread(direction: BurstDirection, roomId: Long, talker: ByteArray?) {
+    val store = blackboxStoreRef ?: return
+    if (!blackboxOn || talker == null) return
+    if (direction == BurstDirection.TX) blackboxTxSeq[roomId] = 0L
+    store.begin(direction, roomId, talker, System.currentTimeMillis())
+  }
+
+  private fun blackboxEndOnEngineThread(direction: BurstDirection, roomId: Long) {
+    blackboxStoreRef?.end(direction, roomId, System.currentTimeMillis())
   }
 
   private fun stopSyntheticVoiceOnEngineThread(roomId: Long, handler: Handler) {
@@ -1374,14 +1433,18 @@ object EngineRuntime {
           voiceTxStats.startNewBurst()
           audioPipelineOnEngineThread(handler).onStartCapture(event.roomId)
         }
+        BlackboxPlayer.stop()
+        blackboxBeginOnEngineThread(BurstDirection.TX, event.roomId, localIdentity?.shortId)
         emitFloorEventIfPresentOnEngineThread(event.roomId, "state")
       }
       is EngineSinkEvent.StopCapture -> {
         if (handler != null) stopSyntheticVoiceOnEngineThread(event.roomId, handler)
         audioPipeline?.onStopCapture(event.roomId)
+        blackboxEndOnEngineThread(BurstDirection.TX, event.roomId)
         emitFloorEventIfPresentOnEngineThread(event.roomId, "state")
       }
       is EngineSinkEvent.StartPlayback -> {
+        blackboxBeginOnEngineThread(BurstDirection.RX, event.roomId, event.holderShortId)
         if (handler != null && isHeardRoomOnEngineThread(event.roomId)) {
           audioPipelineOnEngineThread(handler).onStartPlayback(event.roomId)
         }
@@ -1389,21 +1452,29 @@ object EngineRuntime {
       }
       is EngineSinkEvent.StopPlayback -> {
         audioPipeline?.onStopPlayback(event.roomId)
+        blackboxEndOnEngineThread(BurstDirection.RX, event.roomId)
         emitFloorEventIfPresentOnEngineThread(event.roomId, "state")
       }
       is EngineSinkEvent.Busy -> emitFloorEventIfPresentOnEngineThread(event.roomId, "busy")
       is EngineSinkEvent.FloorLost -> {
         if (handler != null) stopSyntheticVoiceOnEngineThread(event.roomId, handler)
         audioPipeline?.onStopCapture(event.roomId)
+        blackboxEndOnEngineThread(BurstDirection.TX, event.roomId)
         emitFloorEventIfPresentOnEngineThread(event.roomId, "floor_lost")
       }
       is EngineSinkEvent.Idle -> {
         if (handler != null) stopSyntheticVoiceOnEngineThread(event.roomId, handler)
         audioPipeline?.onStopCapture(event.roomId)
+        blackboxEndOnEngineThread(BurstDirection.TX, event.roomId)
+        blackboxEndOnEngineThread(BurstDirection.RX, event.roomId)
         emitFloorEventIfPresentOnEngineThread(event.roomId, "idle")
         refreshAndMaybeEmitStatsOnEngineThread(now, force = true)
       }
       is EngineSinkEvent.VoicePayload -> {
+        // Recorded for every channel with a key, heard or not (the blackbox keeps all traffic).
+        if (blackboxOn) {
+          blackboxStoreRef?.packet(BurstDirection.RX, event.roomId, event.seq, System.currentTimeMillis(), event.bytes)
+        }
         // Audio never crosses the JS bridge: straight into the native jitter buffer.
         if (isHeardRoomOnEngineThread(event.roomId)) {
           audioPipeline?.onVoicePayload(event.roomId, event.seq, event.bytes)

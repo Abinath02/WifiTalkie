@@ -26,6 +26,8 @@ import type {
   SetPeerAuthenticatedParams,
   SetRoomKeyParams,
   SetSessionKeysParams,
+  EngineBlackboxList,
+  EngineBlackboxPlaybackState,
   EngineBlobImportResult,
   EngineBlobStat,
   EngineWifiInfo,
@@ -67,7 +69,17 @@ declare class WtEngineNativeModule extends NativeModule<WtEngineModuleEvents> {
     quality: number;
   }): Promise<EngineBlobImportResult>;
   blobImportFile(params: { uri: string }): Promise<EngineBlobImportResult>;
-  blobShare(params: { hash: string; mime: string; name: string }): Promise<EngineNetActionResult>;  getManDownEnabled(): boolean;
+  blobShare(params: { hash: string; mime: string; name: string }): Promise<EngineNetActionResult>;
+  getBlackboxEnabled(): boolean;
+  setBlackboxEnabled(params: { enabled: boolean }): Promise<EngineNetActionResult>;
+  blackboxList(): Promise<EngineBlackboxList>;
+  blackboxPlay(params: { id: string }): Promise<EngineNetActionResult>;
+  blackboxStop(): boolean;
+  blackboxPlaybackState(): EngineBlackboxPlaybackState;
+  blackboxDelete(params: {
+    id?: string;
+  }): Promise<{ ok: boolean; deleted?: number; reason?: string }>;
+  getManDownEnabled(): boolean;
   setManDownEnabled(params: { enabled: boolean }): Promise<EngineNetActionResult>;
   safetyImOk(): boolean;
   postSosAlarm(params: {

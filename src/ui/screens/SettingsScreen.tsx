@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { BlackboxSettings } from '../components/BlackboxSettings';
 import { EtiquetteGuide } from '../components/EtiquetteGuide';
 import { PowerSaverSettings } from '../components/PowerSaverSettings';
 import { PttSoundSettings } from '../components/PttSoundSettings';
@@ -23,6 +24,7 @@ export function SettingsScreen() {
         <TeamSetupCard />
         <PttSoundSettings />
         <SafetySettings />
+        <BlackboxSettings />
         <PowerSaverSettings />
         <EtiquetteGuide />
 
