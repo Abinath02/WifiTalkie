@@ -10,11 +10,13 @@ import com.abinath.wifitalkie.wtengine.engine.core.floor.FloorConfig
 import com.abinath.wifitalkie.wtengine.engine.core.floor.FloorEffect
 import com.abinath.wifitalkie.wtengine.engine.core.floor.FloorEvent
 import com.abinath.wifitalkie.wtengine.engine.core.floor.FloorReducer
+import com.abinath.wifitalkie.wtengine.engine.core.floor.FloorSeqStore
 import com.abinath.wifitalkie.wtengine.engine.core.floor.FloorState
 import com.abinath.wifitalkie.wtengine.engine.core.floor.FloorStatus
 import com.abinath.wifitalkie.wtengine.engine.core.floor.FloorTimingDefaults
 import com.abinath.wifitalkie.wtengine.engine.core.protocol.AudioCodec
 import com.abinath.wifitalkie.wtengine.engine.core.protocol.CommonHeader
+import com.abinath.wifitalkie.wtengine.engine.core.protocol.FloorAction
 import com.abinath.wifitalkie.wtengine.engine.core.protocol.FloorPacket
 import com.abinath.wifitalkie.wtengine.engine.core.protocol.FloorPriority
 import com.abinath.wifitalkie.wtengine.engine.core.protocol.PacketFlags
@@ -42,7 +44,9 @@ class EngineCore(
   private val peerTtlMs: Long = PeerTable.DEFAULT_PEER_TTL_MS,
   private val maxPeers: Int = PeerTable.MAX_PEERS,
   subkeyCacheMaxEntries: Int = 512,
-  replayTableMaxEntries: Int = 1024
+  replayTableMaxEntries: Int = 1024,
+  /** Keeps the local floorSeq increasing across engine restarts (ADR-037). */
+  private val floorSeqStore: FloorSeqStore? = null
 ) {
   companion object {
     const val MAX_ACTIVE_TICK_DELAY_MS: Long = 50L
@@ -509,6 +513,11 @@ class EngineCore(
   private fun getOrCreateRoomState(roomId: Long): FloorState {
     floorStates[roomId]?.let { return it }
     val shortId = requireNotNull(localShortId) { "Local identity must be set first" }
+    val saved = try {
+      floorSeqStore?.load(ProtocolHelpers.bytesToHex(shortId), roomId)
+    } catch (_: Throwable) {
+      null
+    }
     val created = FloorReducer.createInitialState(
       FloorConfig(
         roomId = roomId,
@@ -518,7 +527,8 @@ class EngineCore(
         watchdogMs = FloorTimingDefaults.WATCHDOG_MS,
         contentionWindowMs = FloorTimingDefaults.CONTENTION_WINDOW_MS,
         maxTalkMs = FloorTimingDefaults.MAX_TALK_MS
-      )
+      ),
+      initialLocalFloorSeq = FloorSeqStore.seedFor(saved)
     )
     floorStates[roomId] = created
     return created
@@ -544,6 +554,13 @@ class EngineCore(
 
   private fun sendFloorEffect(roomId: Long, effect: FloorEffect.SendFloor, nowMs: Long) {
     val shortId = localShortId ?: return
+    if (effect.action == FloorAction.START) {
+      try {
+        floorSeqStore?.save(ProtocolHelpers.bytesToHex(shortId), roomId, effect.floorSeq)
+      } catch (_: Throwable) {
+        // A lost save only costs the restart gap; never block the floor.
+      }
+    }
     val currentKey = keyring.getCurrent(roomId)
     if (currentKey == null) {
       txNoKeyDrops += 1L

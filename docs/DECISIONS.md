@@ -587,3 +587,31 @@ Running record of significant architectural, tooling, and platform decisions.
   - The mailbox is in memory. Only the admin can rebuild it after a restart; relays lose theirs.
   - A key epoch is one byte and wraps after 255 rotations (`isNewerEpoch` handles the wrap).
   - Grants for a member go to every link, which is fine for small teams.
+
+## ADR-037: Keep the Local floorSeq Increasing Across Engine Restarts (`floor-seq-restart`, step 5d slice 10)
+
+- **Date**: 2026-12-12
+- **Status**: Accepted
+- **Context**: ADR-036's device test found the bug. `FloorReducer` started `localFloorSeq` at 0 on every engine start, while every peer keeps each sender's last floorSeq (and whether it ended) to ignore stale or replayed FLOOR packets. After **one** phone restarted its app, its FLOOR START (floorSeq 1, 2, …) looked stale to a phone that kept running. That phone then dropped the restarted phone's voice as `after_stop` until its floorSeq passed the remembered value.
+- **Options**:
+  - (a) The receiver forgets a sender's floorSeq when its `sessionId` changes. Rejected: a replayed FLOOR START from an old session would also reset it, which weakens the stale/replay guard.
+  - (b) The sender never goes backwards. **Chosen.**
+- **Decision**:
+  - A `FloorSeqStore` (core interface) remembers the last floorSeq sent per (shortId, room). `PrefsFloorSeqStore` keeps it in SharedPreferences `wt_floor_seq`. It is a public counter, not a secret.
+  - `EngineCore` saves on every local FLOOR **START** (not on heartbeats). When it creates a room's floor state, it seeds from `saved + 16`, wrapped to u16. The gap covers a save that never reached disk before a crash.
+  - `FloorReducer.createInitialState(config, initialLocalFloorSeq)` takes the seed.
+  - A store that fails never blocks the floor.
+  - A new identity (wipe or rejoin) gets a new shortId, so there is nothing stale.
+- **Tests**:
+  - `FloorSeqRestartTest` in SimNetwork, using a new `restartNode` helper:
+    - B talks 3 times, restarts, and talks again. A hears all 3 frames with the store, and **0 without it** (the bug, reproduced).
+    - Saves happen only on START.
+    - The seed wraps correctly at u16.
+  - Kotlin suite: 99 tests across 17 suites pass. jest is unchanged.
+- **Device result** (A16 + A21s, fresh install of this build, 2026-12-12):
+  - B talked 3 times; its prefs file held 3. After force-stopping and relaunching B, its next START used floorSeq 20, and A played the burst (rcv=114, played=100).
+  - A talked twice, restarted, and started at floorSeq 19. B played it (rcv=113, played=100).
+  - Before this fix, the same steps gave A `after_stop=253` drops.
+- **Consequences**:
+  - Restarting a peer that has a different, older build still has the old behaviour, until that peer runs this build.
+  - Clearing app data also clears the identity, so nothing goes stale.
