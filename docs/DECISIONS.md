@@ -457,3 +457,27 @@ Running record of significant architectural, tooling, and platform decisions.
 - **Consequences**:
   - An "over" beep for the listener at the end of a burst would need the playback drain, not the floor event (the floor goes IDLE before the jitter tail plays). This is deferred.
   - There is no setting to mute cues yet.
+
+## ADR-032: Members Screen with Live Presence (`members-screen`, step 5d slice 5)
+
+- **Date**: 2026-12-12
+- **Status**: Accepted
+- **Context**: The Members tab was a placeholder. Since ADR-031 the app has a verified roster (`useMembersStore`), and the engine reports peers (`linkOpen`, `nsdPresent`) and floor holders.
+- **Decision**:
+  1. `MembersScreen` lists the team roster. Each row shows an initial avatar, the name, the role and the short-id prefix, plus a presence pill. The header gives "N members · X of Y online" and a count of unverified devices nearby (discovered peers not in the roster, never named).
+  2. Presence comes from the pure `deriveMembersView`, which matches engine peers to certs by peerId:
+     - **talking**: holds the floor in any room;
+     - **online**: has an open link (self counts as online while the engine runs);
+     - **nearby**: advertised by NSD but not linked;
+     - **offline**: everything else.
+     - Rows are sorted self first, then by presence, then by name.
+  3. `authenticated` is **not** used as a sign of presence: it stays true after a link closes. It is only a fallback when an engine does not report `linkOpen`.
+  4. **Engine fix:** peer updates throttled at 250 ms were dropped with no trailing emit. A link close that came right after another peer change (for example NSD lost) never reached JS, so a stopped teammate stayed "Online" for more than 2 minutes. A throttled `PeerChanged` now schedules one trailing `peers` emit at the end of the window.
+- **Device result** (A16 "Cmdr-1" admin, A21s "Unit-2", 2026-12-12):
+  - B lists both members, with B shown as "You · Online".
+  - While A holds PTT, B shows Cmdr-1 as **Talking**, then **Online** again after A releases.
+  - When A's engine stops, B shows Cmdr-1 **Offline** within 5 s (before the fix it stayed Online for more than 134 s).
+  - When A's engine restarts, B shows **Online** again within 8 s.
+- **Consequences**:
+  - Presence only covers devices on the same LAN. "Last seen" times are not kept.
+  - Tapping a member does nothing yet; the planned use is a direct call or a private room.

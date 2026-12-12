@@ -1,19 +1,111 @@
-import React from 'react';
-import { StyleSheet, View } from 'react-native';
+import React, { useEffect, useMemo } from 'react';
+import { FlatList, StyleSheet, Text, View } from 'react-native';
 
+import { useEngineStore } from '../../state/useEngineStore';
+import { useIdentityStore } from '../../state/useIdentityStore';
+import { startMembersAutoRefresh, useMembersStore } from '../../state/useMembersStore';
 import { EmptyState } from '../components/EmptyState';
+import { deriveMembersView, type MemberPresence, type MemberRow } from '../components/membersView';
 import { theme } from '../theme';
 
+const { colors, spacing, radii, typography } = theme;
+
+const PRESENCE_COLORS: Record<MemberPresence, { fg: string; bg: string }> = {
+  talking: { fg: colors.dangerSos, bg: colors.dangerSosDim },
+  online: { fg: colors.accentEmerald, bg: colors.accentEmeraldDim },
+  nearby: { fg: colors.warningAmber, bg: colors.warningAmberDim },
+  offline: { fg: colors.textMuted, bg: colors.surfaceElevated },
+};
+
+/** Team roster with live presence: talking / online / nearby / offline (ADR-032). */
 export function MembersScreen() {
+  const publicState = useIdentityStore((s) => s.publicState);
+  const refreshIdentity = useIdentityStore((s) => s.refresh);
+  const members = useMembersStore((s) => s.members);
+  const engineRunning = useEngineStore((s) => s.state === 'RUNNING');
+  const peers = useEngineStore((s) => s.netSnapshot.peers);
+  const floors = useEngineStore((s) => s.netSnapshot.floors);
+
+  useEffect(() => {
+    if (publicState === null) {
+      void refreshIdentity();
+    }
+  }, [publicState, refreshIdentity]);
+
+  useEffect(() => startMembersAutoRefresh(), []);
+
+  const view = useMemo(
+    () => deriveMembersView({ members, peers, floors, engineRunning }),
+    [members, peers, floors, engineRunning]
+  );
+
+  if (publicState?.teamId == null) {
+    return (
+      <View style={[styles.screen, styles.centered]}>
+        <EmptyState
+          icon="people-outline"
+          badgeLabel="No team"
+          title="No Team Yet"
+          description="Create or join a team in Settings. Your teammates will be listed here with live talk status."
+          accent="amber"
+        />
+      </View>
+    );
+  }
+
+  const others = view.rows.filter((r) => !r.isSelf).length;
+  const summary = engineRunning
+    ? `${view.rows.length} ${view.rows.length === 1 ? 'member' : 'members'} · ${view.onlineCount} of ${others} online`
+    : `${view.rows.length} ${view.rows.length === 1 ? 'member' : 'members'} · offline`;
+
   return (
-    <View style={styles.screen}>
-      <EmptyState
-        icon="people-outline"
-        badgeLabel="LAN Discovery"
-        title="No Peers Discovered"
-        description="Teammates on the same local Wi-Fi network or hotspot will appear here automatically with live talk-status indicators."
-        accent="amber"
+    <View style={styles.screen} testID="members-screen">
+      <View style={styles.header}>
+        <Text style={styles.team} testID="members-team-name">
+          {publicState.teamName ?? 'Team'}
+        </Text>
+        <Text style={styles.summary} testID="members-summary">
+          {summary}
+        </Text>
+        {view.unknownNearby > 0 ? (
+          <Text style={styles.unknown} testID="members-unknown">
+            {`${view.unknownNearby} unverified ${view.unknownNearby === 1 ? 'device' : 'devices'} nearby`}
+          </Text>
+        ) : null}
+      </View>
+      <FlatList
+        data={view.rows}
+        keyExtractor={(r) => r.key}
+        renderItem={({ item }) => <MemberRowView row={item} />}
+        contentContainerStyle={styles.list}
+        ItemSeparatorComponent={() => <View style={styles.separator} />}
+        ListEmptyComponent={<Text style={styles.summary}>Loading members…</Text>}
       />
+    </View>
+  );
+}
+
+function MemberRowView({ row }: { row: MemberRow }) {
+  const tone = PRESENCE_COLORS[row.presence];
+  return (
+    <View style={styles.row} testID={`member-row-${row.shortIdPrefix}`}>
+      <View style={[styles.avatar, { backgroundColor: tone.bg, borderColor: tone.fg }]}>
+        <Text style={[styles.avatarText, { color: tone.fg }]}>{row.initial}</Text>
+      </View>
+      <View style={styles.rowBody}>
+        <Text style={styles.name} numberOfLines={1}>
+          {row.name}
+        </Text>
+        <Text style={styles.meta}>{`${row.roleText} · ${row.shortIdPrefix}`}</Text>
+      </View>
+      <View style={[styles.pill, { backgroundColor: tone.bg }]}>
+        <Text
+          style={[styles.pillText, { color: tone.fg }]}
+          testID={`member-status-${row.shortIdPrefix}`}
+        >
+          {row.statusText}
+        </Text>
+      </View>
     </View>
   );
 }
@@ -21,7 +113,78 @@ export function MembersScreen() {
 const styles = StyleSheet.create({
   screen: {
     flex: 1,
-    backgroundColor: theme.colors.background,
+    backgroundColor: colors.background,
+  },
+  centered: {
     justifyContent: 'center',
+  },
+  header: {
+    paddingHorizontal: spacing.lg,
+    paddingTop: spacing.lg,
+    paddingBottom: spacing.md,
+  },
+  team: {
+    ...typography.title,
+    color: colors.textPrimary,
+  },
+  summary: {
+    ...typography.body,
+    color: colors.textSecondary,
+    marginTop: spacing.xxs,
+  },
+  unknown: {
+    ...typography.body,
+    fontSize: 13,
+    color: colors.warningAmber,
+    marginTop: spacing.xxs,
+  },
+  list: {
+    paddingHorizontal: spacing.lg,
+    paddingBottom: spacing.xl,
+  },
+  separator: {
+    height: spacing.xs,
+  },
+  row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+    borderWidth: 1,
+    borderRadius: radii.md,
+    padding: spacing.sm,
+  },
+  avatar: {
+    width: 40,
+    height: 40,
+    borderRadius: radii.pill,
+    borderWidth: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarText: {
+    ...typography.heading,
+  },
+  rowBody: {
+    flex: 1,
+    marginHorizontal: spacing.sm,
+  },
+  name: {
+    ...typography.heading,
+    color: colors.textPrimary,
+  },
+  meta: {
+    ...typography.body,
+    fontSize: 13,
+    color: colors.textMuted,
+  },
+  pill: {
+    borderRadius: radii.pill,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xxs,
+  },
+  pillText: {
+    fontSize: 13,
+    fontWeight: '600',
   },
 });
