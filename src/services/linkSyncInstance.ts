@@ -32,8 +32,18 @@ export const keyDistService = new KeyDistributionService({
   chat: chatService,
 });
 
-/** Starts every service that rides on established links. Idempotent. */
+let chatRoomsWired = false;
+
+/**
+ * Starts every service that rides on established links (sync, key delivery). Idempotent.
+ * Called once at app start, so release builds sync without the DEV panel.
+ */
 export function startLinkServices(): void {
   linkSyncService.start();
   keyDistService.start();
+  if (!chatRoomsWired) {
+    chatRoomsWired = true;
+    // A new channel or rotated key changes which rooms chat may write to (ADR-038).
+    keyDistService.subscribe(() => chatService.invalidateIdentityContext());
+  }
 }

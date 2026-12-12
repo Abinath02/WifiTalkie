@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import {
   DarkTheme,
   NavigationContainer,
@@ -7,6 +7,7 @@ import {
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { Ionicons } from '@expo/vector-icons';
 
+import { startLinkServices } from '../../services/linkSyncInstance';
 import { ChannelsScreen } from '../screens/ChannelsScreen';
 import { ChatScreen } from '../screens/ChatScreen';
 import { MembersScreen } from '../screens/MembersScreen';
@@ -45,6 +46,9 @@ const TAB_ICONS: Record<keyof RootTabParamList, { active: IoniconName; inactive:
 };
 
 export function AppNavigator() {
+  // Sync and key delivery run for the whole app, not only while a DEV panel is open.
+  useEffect(() => startLinkServices(), []);
+
   return (
     <NavigationContainer theme={navigationTheme}>
       <Tab.Navigator

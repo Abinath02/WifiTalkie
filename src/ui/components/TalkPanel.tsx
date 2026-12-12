@@ -2,12 +2,12 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { keyDistService } from '../../services/linkSyncInstance';
-import { useChannelStore } from '../../state/useChannelStore';
+import { useChannelStore, useSelectedChannel } from '../../state/useChannelStore';
 import { useEngineStore } from '../../state/useEngineStore';
 import { useIdentityStore } from '../../state/useIdentityStore';
 import { startMembersAutoRefresh, useMembersStore } from '../../state/useMembersStore';
 import { colors, radii, spacing, typography } from '../theme';
-import { channelRoomIds, deriveChannelChips, resolveSelectedRoom } from './channelsView';
+import { deriveChannelChips } from './channelsView';
 import { deriveTalkView, FLOOR_NOTICE_MS, type TalkTone } from './talkView';
 
 const TONE_COLORS: Record<TalkTone, { fill: string; ring: string; text: string }> = {
@@ -36,6 +36,7 @@ export function TalkPanel() {
   const peerCount = useEngineStore((s) => s.netSnapshot.peers.length);
   const notice = useEngineStore((s) => s.floorNotice);
   const start = useEngineStore((s) => s.start);
+  const stop = useEngineStore((s) => s.stop);
   const startDiscovery = useEngineStore((s) => s.startDiscovery);
   const requestRecordAudio = useEngineStore((s) => s.requestRecordAudio);
   const requestPostNotifications = useEngineStore((s) => s.requestPostNotifications);
@@ -52,8 +53,7 @@ export function TalkPanel() {
 
   // A pinned invite (still joining) is not a team yet: there are no room keys until the welcome.
   const hasTeam = publicState !== null && publicState.status !== 'none';
-  const roomIds = hasTeam && publicState ? channelRoomIds(publicState.rooms) : [];
-  const roomId = resolveSelectedRoom(roomIds, storedRoomId);
+  const { roomIds, roomId } = useSelectedChannel();
   const floor = useEngineStore((s) =>
     roomId === null ? null : (s.netSnapshot.floors.find((f) => f.roomId === roomId) ?? null)
   );
@@ -156,6 +156,7 @@ export function TalkPanel() {
   };
 
   const showGoOnline = hasTeam && engineState !== 'RUNNING';
+  const showGoOffline = hasTeam && engineState === 'RUNNING';
 
   return (
     <View style={styles.card} testID="talk-panel">
@@ -221,6 +222,17 @@ export function TalkPanel() {
           testID="talk-go-online-btn"
         >
           <Text style={styles.onlineBtnText}>Go online</Text>
+        </Pressable>
+      ) : null}
+      {showGoOffline ? (
+        <Pressable
+          accessibilityRole="button"
+          disabled={busy || view.tone === 'talking'}
+          onPress={() => void stop()}
+          style={({ pressed }) => [styles.offlineBtn, pressed && styles.onlineBtnPressed]}
+          testID="talk-go-offline-btn"
+        >
+          <Text style={styles.offlineBtnText}>Go offline</Text>
         </Pressable>
       ) : null}
       {onlineError ? (
@@ -321,6 +333,15 @@ const styles = StyleSheet.create({
     borderRadius: radii.pill,
     paddingVertical: spacing.sm,
     paddingHorizontal: spacing.xl,
+  },
+  offlineBtn: {
+    marginTop: spacing.md,
+    paddingVertical: spacing.xs,
+    paddingHorizontal: spacing.lg,
+  },
+  offlineBtnText: {
+    ...typography.body,
+    color: colors.textMuted,
   },
   onlineBtnPressed: {
     opacity: 0.8,

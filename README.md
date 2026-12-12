@@ -64,6 +64,38 @@ $env:JAVA_HOME = "C:\Program Files\Java\jdk-17"
 > - If your Windows username contains a space (e.g., `C:\Users\First Last\AppData\Local\Android\Sdk`), Android NDK / CMake 3.22 can shorten `clang++.exe` to `CLANG_~1.EXE` and fail to link `libc++_shared`. Move the Android SDK to a space-free path (e.g., `C:\Android\Sdk`) or alias it temporarily with `subst S: "$env:LOCALAPPDATA\Android\Sdk"` and set `$env:ANDROID_HOME = "S:\"`.
 > - If Ninja hits Windows' 260-character `MAX_PATH` limit during C++ codegen, enable Win32 Long Paths (`LongPathsEnabled = 1`) and install CMake `3.31.6+` in Android Studio SDK Tools, or move the repo closer to a drive root (e.g., `C:\dev\wifitalkie`).
 
+### Build a Release APK (no Metro needed)
+
+Release builds bundle the JavaScript, so the app runs without a dev server.
+
+1. One time, create your upload key **outside the repo** (keytool asks for the passwords):
+
+   ```powershell
+   ./scripts/new-release-key.ps1
+   ```
+
+   Then add the four `WT_UPLOAD_*` lines it prints to `%USERPROFILE%\.gradle\gradle.properties`. Back up the `.jks` file: an app signed with a different key cannot update the installed one. Without these properties, release builds are signed with the debug key (fine for testing only).
+
+2. Apply the signing plugin to the generated project and build:
+
+   ```powershell
+   npx expo prebuild --platform android --no-install
+   $env:TMP='C:\dev\tmp'; $env:TEMP='C:\dev\tmp'
+   cd android; ./gradlew.bat :app:assembleRelease; cd ..
+   ```
+
+   The APK is `android/app/build/outputs/apk/release/app-release.apk`. Install it with `adb install -r <apk>`.
+
+### Two-Phone Smoke Test
+
+With two phones on the same Wi-Fi/hotspot, both on adb, and both already in the same team:
+
+```powershell
+./scripts/dev/smoke-2phones.ps1 -A <serialA> -B <serialB>
+```
+
+It relaunches both apps, goes online, checks push-to-talk both ways and a chat message A → B, and exits 1 on any failure. Add `-Metro` for debug (dev-client) builds.
+
 ### Run Development Build on a Connected Android Device
 
 ```powershell

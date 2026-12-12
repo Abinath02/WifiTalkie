@@ -666,3 +666,37 @@ Running record of significant architectural, tooling, and platform decisions.
   - There is no scan mode (hearing several channels).
   - Channels cannot be deleted.
   - Adding a channel while a member is offline was tested in unit tests only (relay and refill paths); on device it rides the same mailbox path that ADR-036 verified for rotation.
+
+## ADR-039: Release-Ready App — Link Services at Start, Chat Screen, Release Signing (`release-ready`, v1 part 1)
+
+- **Date**: 2026-12-12
+- **Status**: Accepted
+- **Context**: v1 = a release APK the team can install, plus QR onboarding (next slice). The first release build showed what only the DEV build had been hiding:
+  - `startLinkServices()` (chat sync, key delivery) ran only inside the DEV `LinkSyncPanel`, so a release build would never sync or receive keys.
+  - The Chat tab was a placeholder.
+  - There was no way to go offline.
+  - On edge-to-edge Android (RN 0.8x, Android 16) the keyboard covered the chat composer, because the window no longer resizes.
+- **Decision**:
+  - **App start.** `AppNavigator` calls `startLinkServices()` once. It also invalidates the chat identity context whenever key distribution changes, so a new channel becomes writable (ADR-038).
+  - **Chat screen.**
+    - It follows the selected channel (shared `useSelectedChannel`).
+    - It uses an inverted list with load-older, live refresh (coalesced to 250 ms) and a composer capped at `ENTRY_MAX_PAYLOAD` UTF-8 bytes.
+    - The keyboard inset is computed as screen height − keyboard `screenY` (the reported height can leave out toolbars) minus the tab bar.
+    - Pure helpers live in `chatView`.
+  - **Talk panel.** Adds a **Go offline** link that stops the engine and foreground service.
+  - **Release signing.**
+    - Config plugin `plugins/withReleaseSigning.js` adds a `release` signing config driven by `WT_UPLOAD_*` Gradle properties, kept in the user's `~/.gradle/gradle.properties` and never in the repo. Release builds fall back to the debug key when the properties are not set.
+    - `scripts/new-release-key.ps1` creates the key outside the repo. The user runs it and types the passwords.
+    - `android/` stays generated; locally the plugin's transform was applied to the existing `build.gradle`.
+  - **Smoke test.** `scripts/dev/smoke-2phones.ps1`: relaunch, go online, PTT both ways, chat A → B.
+- **Tests**:
+  - New `chatView` and `withReleaseSigning` tests (idempotent, no secret, fails loudly if the template changes, registered in `app.json`).
+  - jest 231/231; tsc, lint and prettier clean.
+- **Device result** (release APK, debug-key signed, A16 + A21s, 2026-12-12):
+  - The first release build took 29 min; incremental rebuilds take 1.3 min. The APK is 83.8 MB, all ABIs.
+  - Smoke: go online on both. PTT A→B played=99 and B→A played=103. Chat A→B arrived.
+  - The composer sits above the keyboard on both phones (screenshots checked). Go offline stops the service.
+- **Not covered / consequences**:
+  - The release key has not been created yet; that is the user's step.
+  - The APK carries every ABI; an arm64-only split would roughly halve it.
+  - Chat has no unread badges, and no delivery or read marks.
