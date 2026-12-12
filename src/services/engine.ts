@@ -35,6 +35,9 @@ import WtEngineModule, {
   type EngineNetStats,
   type EngineNetworkChangedEvent,
   type EngineSafetyEvent,
+  type EngineBlackboxBurst,
+  type EngineBlackboxList,
+  type EngineBlackboxPlaybackState,
   type EngineBlobImportResult,
   type EngineBlobStat,
   type EngineWifiInfo,
@@ -99,6 +102,9 @@ export type {
   EngineNetStats,
   EngineNetworkChangedEvent,
   EngineSafetyEvent,
+  EngineBlackboxBurst,
+  EngineBlackboxList,
+  EngineBlackboxPlaybackState,
   EngineBlobImportResult,
   EngineBlobStat,
   EngineWifiInfo,
@@ -1143,3 +1149,75 @@ export function subscribeToEngineEvents(
     return { remove: () => undefined };
   }
 }
+
+/** Blackbox recording (ADR-045). Every wrapper resolves or returns; failures read as off/empty. */
+export const nativeBlackbox = {
+  getEnabled(): boolean {
+    try {
+      return WtEngineModule?.getBlackboxEnabled?.() === true;
+    } catch {
+      log.error('getBlackboxEnabled threw');
+      return false;
+    }
+  },
+  async setEnabled(enabled: boolean): Promise<EngineNetActionResult> {
+    if (typeof WtEngineModule?.setBlackboxEnabled !== 'function') {
+      return { ok: false, reason: 'MODULE_UNAVAILABLE' };
+    }
+    try {
+      return await WtEngineModule.setBlackboxEnabled({ enabled });
+    } catch {
+      log.error('setBlackboxEnabled threw');
+      return { ok: false, reason: 'SET_BLACKBOX_FAILED' };
+    }
+  },
+  async list(): Promise<EngineBlackboxList> {
+    if (typeof WtEngineModule?.blackboxList !== 'function') {
+      return { ok: false, reason: 'MODULE_UNAVAILABLE' };
+    }
+    try {
+      return await WtEngineModule.blackboxList();
+    } catch {
+      log.error('blackboxList threw');
+      return { ok: false, reason: 'LIST_FAILED' };
+    }
+  },
+  async play(id: string): Promise<EngineNetActionResult> {
+    if (typeof WtEngineModule?.blackboxPlay !== 'function') {
+      return { ok: false, reason: 'MODULE_UNAVAILABLE' };
+    }
+    try {
+      return await WtEngineModule.blackboxPlay({ id });
+    } catch {
+      log.error('blackboxPlay threw');
+      return { ok: false, reason: 'PLAY_FAILED' };
+    }
+  },
+  stop(): void {
+    try {
+      WtEngineModule?.blackboxStop?.();
+    } catch {
+      log.error('blackboxStop threw');
+    }
+  },
+  playbackState(): EngineBlackboxPlaybackState {
+    try {
+      const s = WtEngineModule?.blackboxPlaybackState?.();
+      if (s) return s;
+    } catch {
+      log.error('blackboxPlaybackState threw');
+    }
+    return { playingId: null, positionMs: 0, durationMs: 0 };
+  },
+  /** One recording, or all of them when `id` is omitted. Resolves to the number deleted. */
+  async remove(id?: string): Promise<number> {
+    if (typeof WtEngineModule?.blackboxDelete !== 'function') return 0;
+    try {
+      const res = await WtEngineModule.blackboxDelete(id === undefined ? {} : { id });
+      return res.ok ? (res.deleted ?? 0) : 0;
+    } catch {
+      log.error('blackboxDelete threw');
+      return 0;
+    }
+  },
+};

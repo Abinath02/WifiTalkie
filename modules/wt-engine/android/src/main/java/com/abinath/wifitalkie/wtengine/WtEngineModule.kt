@@ -10,9 +10,12 @@ import com.abinath.wifitalkie.wtengine.engine.android.NotificationHelper
 import com.abinath.wifitalkie.wtengine.engine.android.WifiInfoReader
 import com.abinath.wifitalkie.wtengine.engine.android.files.BlobImporter
 import com.abinath.wifitalkie.wtengine.engine.android.safety.SafetyNotifications
+import com.abinath.wifitalkie.wtengine.engine.android.audio.BlackboxPlayer
 import com.abinath.wifitalkie.wtengine.engine.android.audio.PttFeedbackOptions
 import com.abinath.wifitalkie.wtengine.engine.android.audio.PttFeedbackPrefs
 import com.abinath.wifitalkie.wtengine.engine.core.EngineErrorReason
+import com.abinath.wifitalkie.wtengine.engine.core.blackbox.BlackboxStore
+import com.abinath.wifitalkie.wtengine.engine.core.blackbox.BurstDirection
 import com.abinath.wifitalkie.wtengine.engine.core.EngineEvent
 import com.abinath.wifitalkie.wtengine.engine.core.protocol.ProtocolHelpers
 import expo.modules.kotlin.Promise
@@ -439,6 +442,77 @@ class WtEngineModule : Module() {
       val name = params["name"] as? String ?: "file"
       runCatching { BlobImporter.share(context, hash, mime, name) }
         .getOrElse { mapOf("ok" to false, "reason" to "SHARE_FAILED") }
+    }
+
+    // Blackbox recording (ADR-045): talk bursts kept as Opus packets in app-private storage.
+    Function("getBlackboxEnabled") {
+      val context = appContext.reactContext ?: return@Function false
+      EngineRuntime.isBlackboxEnabled(context)
+    }
+
+    AsyncFunction("setBlackboxEnabled") { params: Map<String, Any?> ->
+      val context = appContext.reactContext ?: return@AsyncFunction mapOf("ok" to false, "reason" to "NO_CONTEXT")
+      val enabled = params["enabled"] as? Boolean ?: return@AsyncFunction mapOf("ok" to false, "reason" to "INVALID_PARAMS")
+      EngineRuntime.setBlackboxEnabled(context, enabled)
+      mapOf("ok" to true)
+    }
+
+    AsyncFunction("blackboxList") {
+      val context = appContext.reactContext ?: return@AsyncFunction mapOf("ok" to false, "reason" to "NO_CONTEXT")
+      runCatching {
+        val store = EngineRuntime.blackboxStore(context)
+        mapOf(
+          "ok" to true,
+          "totalBytes" to store.totalBytes().toDouble(),
+          "maxBytes" to BlackboxStore.MAX_TOTAL_BYTES.toDouble(),
+          "bursts" to store.list().map { b ->
+            mapOf(
+              "id" to b.id,
+              "direction" to (if (b.direction == BurstDirection.TX) "tx" else "rx"),
+              "roomId" to b.roomId.toDouble(),
+              "talkerShortIdHex" to b.talkerShortIdHex,
+              "startMs" to b.startWallMs.toDouble(),
+              "durationMs" to b.durationMs.toDouble(),
+              "bytes" to b.bytes.toDouble()
+            )
+          }
+        )
+      }.getOrElse { mapOf("ok" to false, "reason" to "LIST_FAILED") }
+    }
+
+    AsyncFunction("blackboxPlay") { params: Map<String, Any?> ->
+      val context = appContext.reactContext ?: return@AsyncFunction mapOf("ok" to false, "reason" to "NO_CONTEXT")
+      val id = params["id"] as? String ?: return@AsyncFunction mapOf("ok" to false, "reason" to "INVALID_PARAMS")
+      val packets = EngineRuntime.blackboxStore(context).read(id)
+      if (packets.isNullOrEmpty()) return@AsyncFunction mapOf("ok" to false, "reason" to "NOT_FOUND")
+      BlackboxPlayer.play(id, packets)
+      mapOf("ok" to true)
+    }
+
+    Function("blackboxStop") {
+      BlackboxPlayer.stop()
+      true
+    }
+
+    Function("blackboxPlaybackState") {
+      mapOf(
+        "playingId" to BlackboxPlayer.playingId,
+        "positionMs" to BlackboxPlayer.positionMs.toDouble(),
+        "durationMs" to BlackboxPlayer.durationMs.toDouble()
+      )
+    }
+
+    AsyncFunction("blackboxDelete") { params: Map<String, Any?> ->
+      val context = appContext.reactContext ?: return@AsyncFunction mapOf("ok" to false, "reason" to "NO_CONTEXT")
+      val id = params["id"] as? String
+      val store = EngineRuntime.blackboxStore(context)
+      if (id == null) {
+        BlackboxPlayer.stop()
+        return@AsyncFunction mapOf("ok" to true, "deleted" to store.deleteAll())
+      }
+      if (BlackboxPlayer.playingId == id) BlackboxPlayer.stop()
+      val deleted = store.delete(id)
+      mapOf("ok" to deleted, "deleted" to (if (deleted) 1 else 0))
     }
 
     // HUD Wi-Fi facts (ADR-043): RSSI, frequency, link speed. No SSID.

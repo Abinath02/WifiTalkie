@@ -329,6 +329,28 @@ export interface EngineBlobStat {
   uri: string | null;
 }
 
+/** One recorded talk burst (ADR-045). */
+export interface EngineBlackboxBurst {
+  id: string;
+  /** tx = this phone talked, rx = a teammate. */
+  direction: 'tx' | 'rx';
+  roomId: number;
+  talkerShortIdHex: string;
+  startMs: number;
+  durationMs: number;
+  bytes: number;
+}
+
+export type EngineBlackboxList =
+  | { ok: true; totalBytes: number; maxBytes: number; bursts: EngineBlackboxBurst[] }
+  | { ok: false; reason: string };
+
+export interface EngineBlackboxPlaybackState {
+  playingId: string | null;
+  positionMs: number;
+  durationMs: number;
+}
+
 export type EngineBlobImportResult =
   | {
       ok: true;
@@ -341,7 +363,7 @@ export type EngineBlobImportResult =
     }
   | { ok: false; reason: string };
 
-/** This phone's Wi-Fi link for the HUD (ADR-043). */export interface EngineWifiInfo {
+/** This phone's Wi-Fi link for the HUD (ADR-043). */ export interface EngineWifiInfo {
   connected: boolean;
   wifiEnabled?: boolean;
   rssi?: number;
