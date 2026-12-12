@@ -392,3 +392,18 @@ Running record of significant architectural, tooling, and platform decisions.
      - The hotspot is very jittery: phone-to-phone ping p50 7 ms, p90 170–186 ms, max 337 ms. The A16 capture HAL also hands frames over in clumps (TX interval p95 42 ms).
      - So on this network a 15 s burst still re-buffers about 11–12 times and trims about 14% of frames (mostly silent packets) to keep delay bounded (depth at end ≤ 12 frames). It needs re-measuring on a normal router before tuning the target.
 - **Consequences**: There is no native C toolchain dependency for audio, and APK size and build stay as they were. Codec quality and latency come from the platform's Codec2 software Opus, which is the same libopus but with fewer knobs: no FEC/DTX/complexity control through MediaFormat. If those are needed later, switching to NDK libopus is local to `OpusCodecs.kt`. Loss is concealed with silence, not Opus PLC.
+
+## ADR-029: PTT With the Screen Off / App in Background, and a Warm Capture Rig (`audio-5d-bg`, step 5d slice 2)
+
+- **Date**: 2026-12-12
+- **Status**: Accepted
+- **Context**: A walkie-talkie is used with the phone locked or in a pocket. Slice 1 was only tested with both screens on. The first test showed two problems. RN JS timers pause when the activity pauses (screen off or HOME), so PTT driven from JS cannot run in the background. And the first microphone frame arrived 0.2–1.4 s after StartCapture, because building the `VOICE_COMMUNICATION` AudioRecord (44–872 ms) and the Opus MediaCodec encoder (37–490 ms) happened on every burst. Speech in that window was lost.
+- **Decision**:
+  1. Background PTT is native. For DEV testing, `devPttDown` takes optional `delayMs`/`holdMs` (each capped at 60 s), and the press/release is scheduled on the engine thread. A future hardware-key, headset or notification PTT will use the same native path.
+  2. **Warm capture rig**: `CaptureRigPool` keeps one constructed-but-stopped AudioRecord plus a started encoder. It is built in the background when the network starts and after every burst. A burst takes the warm rig, calls `startRecording()`, and at the end calls `stop()` and `encoder.flush()` and hands the rig back. A rig that failed is closed and rebuilt. The microphone is only open while recording, so there is no mic indicator while idle.
+  3. Each burst writes one `WtAudio` "tx burst end" line: warm, rigMs, startMs, firstFrameMs, frames, zeroFrames (digital-zero frames mean the platform silenced the client), packets, bytes, readErr, max peak, and `isClientSilenced` at the end.
+- **Device result** (A16 SDK 36 talker, A21s SDK 31 listener, 2026-12-12):
+  - With the `microphone` foreground service, capture and playback ran in every case and were never silenced: listener screen off; talker screen off before the press; talker screen off mid-burst; talker app in background (launcher in front); both screens off.
+  - Warm rig: every burst was `warm=true`, the rig was ready in 1–12 ms, and the first frame came 94–485 ms after StartCapture, down from 189–1381 ms. The remaining time is `startRecording()`.
+  - AudioRecord `rec start`/`rec stop` events appear only around bursts.
+- **Consequences**: One idle AudioRecord and one idle encoder stay allocated while the engine runs; they are released on network teardown. The mic-silencing event seen once in slice 1 (after about 54 s) did not happen again in these runs. The `zeroFrames`/`silencedAtEnd` fields will show it if it does.

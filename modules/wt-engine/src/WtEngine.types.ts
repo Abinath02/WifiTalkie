@@ -96,6 +96,10 @@ export interface RemoveRoomKeyParams {
 export interface DevPttDownParams {
   roomId: number;
   priority?: number;
+  /** DEV: schedule the press natively after this delay (works with the screen off). */
+  delayMs?: number;
+  /** DEV: release natively after holding this long. */
+  holdMs?: number;
 }
 
 export interface DevPttUpParams {

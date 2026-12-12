@@ -48,6 +48,11 @@ class OpusEncoderMc(bitrateBps: Int = OpusConfig.BITRATE_BPS) : Closeable {
     return true
   }
 
+  /** Drops queued input/output and codec state so the next burst starts clean. */
+  fun reset() {
+    codec.flush()
+  }
+
   private fun drain(onPacket: (ByteArray) -> Unit) {
     while (true) {
       val outIdx = codec.dequeueOutputBuffer(info, 0L)
