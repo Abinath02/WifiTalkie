@@ -26,6 +26,8 @@ import type {
   SetPeerAuthenticatedParams,
   SetRoomKeyParams,
   SetSessionKeysParams,
+  EngineBlobImportResult,
+  EngineBlobStat,
   EngineWifiInfo,
   WtEngineModuleEvents,
 } from './WtEngine.types';
@@ -50,7 +52,22 @@ declare class WtEngineNativeModule extends NativeModule<WtEngineModuleEvents> {
   getPttFeedbackOptions(): PttFeedbackOptions;
   setPttFeedbackOptions(params: Partial<PttFeedbackOptions>): Promise<PttFeedbackOptions>;
   getWifiInfo(): EngineWifiInfo;
-  getManDownEnabled(): boolean;
+  blobStat(hash: string): Promise<EngineBlobStat>;
+  blobRead(params: {
+    hash: string;
+    offset: number;
+    length: number;
+  }): Promise<{ ok: boolean; hex?: string }>;
+  blobBegin(params: { hash: string; size: number }): Promise<boolean>;
+  blobWrite(params: { hash: string; offset: number; hex: string }): Promise<boolean>;
+  blobFinish(hash: string): Promise<boolean>;
+  blobImportImage(params: {
+    uri: string;
+    maxEdge: number;
+    quality: number;
+  }): Promise<EngineBlobImportResult>;
+  blobImportFile(params: { uri: string }): Promise<EngineBlobImportResult>;
+  blobShare(params: { hash: string; mime: string; name: string }): Promise<EngineNetActionResult>;  getManDownEnabled(): boolean;
   setManDownEnabled(params: { enabled: boolean }): Promise<EngineNetActionResult>;
   safetyImOk(): boolean;
   postSosAlarm(params: {

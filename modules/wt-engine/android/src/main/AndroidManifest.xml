@@ -24,5 +24,15 @@
       android:name="com.abinath.wifitalkie.wtengine.engine.android.EngineService"
       android:exported="false"
       android:foregroundServiceType="microphone" />
+    <!-- Share copies of received files with other apps (ADR-044). -->
+    <provider
+      android:name="com.abinath.wifitalkie.wtengine.engine.android.files.WtBlobFileProvider"
+      android:authorities="${applicationId}.wtblobs"
+      android:exported="false"
+      android:grantUriPermissions="true">
+      <meta-data
+        android:name="android.support.FILE_PROVIDER_PATHS"
+        android:resource="@xml/wt_blob_paths" />
+    </provider>
   </application>
 </manifest>

@@ -2,16 +2,19 @@ package com.abinath.wifitalkie.wtengine
 
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.net.Uri
 import android.provider.Settings
 import com.abinath.wifitalkie.wtengine.engine.android.DevCryptoRunner
 import com.abinath.wifitalkie.wtengine.engine.android.EngineRuntime
 import com.abinath.wifitalkie.wtengine.engine.android.NotificationHelper
 import com.abinath.wifitalkie.wtengine.engine.android.WifiInfoReader
+import com.abinath.wifitalkie.wtengine.engine.android.files.BlobImporter
 import com.abinath.wifitalkie.wtengine.engine.android.safety.SafetyNotifications
 import com.abinath.wifitalkie.wtengine.engine.android.audio.PttFeedbackOptions
 import com.abinath.wifitalkie.wtengine.engine.android.audio.PttFeedbackPrefs
 import com.abinath.wifitalkie.wtengine.engine.core.EngineErrorReason
 import com.abinath.wifitalkie.wtengine.engine.core.EngineEvent
+import com.abinath.wifitalkie.wtengine.engine.core.protocol.ProtocolHelpers
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -366,6 +369,76 @@ class WtEngineModule : Module() {
       )
       PttFeedbackPrefs.set(context, next)
       promise.resolve(PttFeedbackPrefs.toMap(next))
+    }
+
+    // File transfer (ADR-044): content-addressed blob store, import, share.
+    AsyncFunction("blobStat") { hash: String ->
+      val context = appContext.reactContext ?: return@AsyncFunction mapOf("state" to "missing", "size" to 0)
+      val store = BlobImporter.store(context)
+      val st = store.stat(hash)
+      mapOf(
+        "state" to st.state,
+        "size" to st.size,
+        "uri" to if (st.state == "complete") "file://" + store.completeFile(hash)!!.absolutePath else null
+      )
+    }
+
+    AsyncFunction("blobRead") { params: Map<String, Any?> ->
+      val context = appContext.reactContext ?: return@AsyncFunction mapOf("ok" to false)
+      val hash = params["hash"] as? String
+      val offset = (params["offset"] as? Number)?.toLong()
+      val length = (params["length"] as? Number)?.toInt()
+      if (hash == null || offset == null || length == null) return@AsyncFunction mapOf("ok" to false)
+      val bytes = BlobImporter.store(context).read(hash, offset, length)
+        ?: return@AsyncFunction mapOf("ok" to false)
+      mapOf("ok" to true, "hex" to ProtocolHelpers.bytesToHex(bytes))
+    }
+
+    AsyncFunction("blobBegin") { params: Map<String, Any?> ->
+      val context = appContext.reactContext ?: return@AsyncFunction false
+      val hash = params["hash"] as? String ?: return@AsyncFunction false
+      val size = (params["size"] as? Number)?.toLong() ?: return@AsyncFunction false
+      BlobImporter.store(context).begin(hash, size)
+    }
+
+    AsyncFunction("blobWrite") { params: Map<String, Any?> ->
+      val context = appContext.reactContext ?: return@AsyncFunction false
+      val hash = params["hash"] as? String ?: return@AsyncFunction false
+      val offset = (params["offset"] as? Number)?.toLong() ?: return@AsyncFunction false
+      val hex = params["hex"] as? String ?: return@AsyncFunction false
+      val bytes = runCatching { ProtocolHelpers.hexToBytes(hex) }.getOrNull()
+        ?: return@AsyncFunction false
+      BlobImporter.store(context).write(hash, offset, bytes)
+    }
+
+    AsyncFunction("blobFinish") { hash: String ->
+      val context = appContext.reactContext ?: return@AsyncFunction false
+      BlobImporter.store(context).finish(hash)
+    }
+
+    AsyncFunction("blobImportImage") { params: Map<String, Any?> ->
+      val context = appContext.reactContext ?: return@AsyncFunction mapOf("ok" to false, "reason" to "NO_CONTEXT")
+      val uri = params["uri"] as? String ?: return@AsyncFunction mapOf("ok" to false, "reason" to "INVALID_PARAMS")
+      val maxEdge = (params["maxEdge"] as? Number)?.toInt() ?: 1600
+      val quality = (params["quality"] as? Number)?.toInt() ?: 80
+      runCatching { BlobImporter.importImage(context, Uri.parse(uri), maxEdge, quality) }
+        .getOrElse { e -> BlobImporter.importThrew(e) }
+    }
+
+    AsyncFunction("blobImportFile") { params: Map<String, Any?> ->
+      val context = appContext.reactContext ?: return@AsyncFunction mapOf("ok" to false, "reason" to "NO_CONTEXT")
+      val uri = params["uri"] as? String ?: return@AsyncFunction mapOf("ok" to false, "reason" to "INVALID_PARAMS")
+      runCatching { BlobImporter.importFile(context, Uri.parse(uri)) }
+        .getOrElse { e -> BlobImporter.importThrew(e) }
+    }
+
+    AsyncFunction("blobShare") { params: Map<String, Any?> ->
+      val context = appContext.reactContext ?: return@AsyncFunction mapOf("ok" to false, "reason" to "NO_CONTEXT")
+      val hash = params["hash"] as? String ?: return@AsyncFunction mapOf("ok" to false, "reason" to "INVALID_PARAMS")
+      val mime = params["mime"] as? String ?: "application/octet-stream"
+      val name = params["name"] as? String ?: "file"
+      runCatching { BlobImporter.share(context, hash, mime, name) }
+        .getOrElse { mapOf("ok" to false, "reason" to "SHARE_FAILED") }
     }
 
     // HUD Wi-Fi facts (ADR-043): RSSI, frequency, link speed. No SSID.

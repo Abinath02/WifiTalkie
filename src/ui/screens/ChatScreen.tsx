@@ -1,9 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { useBottomTabBarHeight } from '@react-navigation/bottom-tabs';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Ionicons } from '@expo/vector-icons';
 import {
   Dimensions,
   FlatList,
   Keyboard,
+  Modal,
   Platform,
   Pressable,
   StyleSheet,
@@ -13,15 +16,33 @@ import {
 } from 'react-native';
 
 import { ENTRY_MAX_PAYLOAD } from '../../core/log';
+import { parseFileText } from '../../core/files';
 import { parseSosText, sosDisplayText } from '../../core/sos';
 import { chatService, type PublicTimelineMessage } from '../../services/chat';
 import { useSelectedChannel } from '../../state/useChannelStore';
 import { useChatStore } from '../../state/useChatStore';
 import { useEngineStore } from '../../state/useEngineStore';
+import { useFilesStore } from '../../state/useFilesStore';
+import { sendPickedFile } from '../../services/linkSyncInstance';
 import { useIdentityStore } from '../../state/useIdentityStore';
 import { authorLabel, formatMessageTime, sendableText } from '../components/chatView';
 import { EmptyState } from '../components/EmptyState';
+import { FileBubble } from '../components/FileBubble';
+import { pickFile, type PickSource } from '../components/filePicker';
 import { theme } from '../theme';
+
+/** Bytes kept free in a file message for its headline and marker line (ADR-044). */
+const CAPTION_RESERVE = 512;
+
+const ATTACH_OPTIONS: {
+  source: PickSource;
+  label: string;
+  icon: 'images-outline' | 'camera-outline' | 'document-outline';
+}[] = [
+  { source: 'library', label: 'Photo from gallery', icon: 'images-outline' },
+  { source: 'camera', label: 'Take a photo', icon: 'camera-outline' },
+  { source: 'document', label: 'File (up to 10 MB)', icon: 'document-outline' },
+];
 
 /**
  * Team text chat for the selected channel (ADR-039). Messages are signed log entries that sync
@@ -45,7 +66,12 @@ export function ChatScreen() {
   const [draft, setDraft] = useState('');
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [keyboardHeight, setKeyboardHeight] = useState(0);
+  const [attachOpen, setAttachOpen] = useState(false);
+  const preparing = useFilesStore((s) => s.preparing);
+  const fileError = useFilesStore((s) => s.lastError);
+  const setPreparing = useFilesStore((s) => s.setPreparing);
   const tabBarHeight = useBottomTabBarHeight();
+  const insets = useSafeAreaInsets();
 
   const hasTeam = publicState !== null && publicState.status !== 'none';
 
@@ -119,8 +145,27 @@ export function ChatScreen() {
     }
   };
 
+  // The draft becomes the caption; keep room for the file marker in the entry.
+  const onAttach = async (source: PickSource) => {
+    setAttachOpen(false);
+    const picked = await pickFile(source);
+    if (!picked.ok) {
+      if (picked.reason === 'denied') {
+        setPreparing(false, 'Camera permission is needed to take a photo.');
+      } else if (picked.reason === 'error') {
+        setPreparing(false, 'Could not open the picker.');
+      }
+      return;
+    }
+    const caption = sendableText(draft, ENTRY_MAX_PAYLOAD - CAPTION_RESERVE) ?? '';
+    if (await sendPickedFile(picked.file, caption)) {
+      // The timeline subscription refreshes the list and the times.
+      setDraft('');
+    }
+  };
   const renderItem = ({ item }: { item: PublicTimelineMessage }) => {
     const sos = parseSosText(item.text);
+    const isFile = sos === null && parseFileText(item.text) !== null;
     return (
       <View
         style={[
@@ -130,9 +175,13 @@ export function ChatScreen() {
         ]}
       >
         {item.isSelf ? null : <Text style={styles.author}>{authorLabel(item)}</Text>}
-        <Text style={[styles.body, sos?.kind === 'sos' ? styles.bodySos : null]} selectable>
-          {sos === null ? item.text : sosDisplayText(item.text)}
-        </Text>
+        {isFile ? (
+          <FileBubble text={item.text} isSelf={item.isSelf} authorPeerId={item.authorPeerId} />
+        ) : (
+          <Text style={[styles.body, sos?.kind === 'sos' ? styles.bodySos : null]} selectable>
+            {sos === null ? item.text : sosDisplayText(item.text)}
+          </Text>
+        )}
         <Text style={styles.time}>{formatMessageTime(item.claimedAt, nowMs)}</Text>
       </View>
     );
@@ -175,8 +224,31 @@ export function ChatScreen() {
           {error.message}
         </Text>
       ) : null}
+      {fileError ? (
+        <Text style={styles.error} testID="chat-file-error">
+          {fileError}
+        </Text>
+      ) : null}
 
       <View style={styles.composer}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Attach a photo or file"
+          disabled={preparing || sending}
+          onPress={() => setAttachOpen(true)}
+          style={({ pressed }) => [
+            styles.attach,
+            (preparing || sending) && styles.sendDisabled,
+            pressed && styles.pressed,
+          ]}
+          testID="chat-attach-btn"
+        >
+          <Ionicons
+            name={preparing ? 'hourglass-outline' : 'attach'}
+            size={24}
+            color={theme.colors.accentCyan}
+          />
+        </Pressable>{' '}
         <TextInput
           style={styles.input}
           value={draft}
@@ -200,10 +272,39 @@ export function ChatScreen() {
           <Text style={styles.sendText}>{sending ? '…' : 'Send'}</Text>
         </Pressable>
       </View>
+
+      <Modal
+        visible={attachOpen}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setAttachOpen(false)}
+      >
+        <Pressable style={styles.sheetBackdrop} onPress={() => setAttachOpen(false)}>
+          <View
+            style={[styles.sheet, { paddingBottom: theme.spacing.xl + insets.bottom }]}
+            testID="chat-attach-sheet"
+          >
+            {ATTACH_OPTIONS.map((o) => (
+              <Pressable
+                key={o.source}
+                accessibilityRole="button"
+                onPress={() => void onAttach(o.source)}
+                style={({ pressed }) => [styles.sheetRow, pressed && styles.pressed]}
+                testID={`chat-attach-${o.source}`}
+              >
+                <Ionicons name={o.icon} size={22} color={theme.colors.accentCyan} />
+                <Text style={styles.sheetText}>{o.label}</Text>
+              </Pressable>
+            ))}
+            <Text style={styles.sheetNote}>
+              Photos are resized and their location data removed before sending.
+            </Text>
+          </View>
+        </Pressable>
+      </Modal>
     </View>
   );
 }
-
 const styles = StyleSheet.create({
   screen: {
     flex: 1,
@@ -319,7 +420,37 @@ const styles = StyleSheet.create({
     color: theme.colors.textInverse,
     fontWeight: '700',
   },
-  pressed: {
-    opacity: 0.8,
+  attach: {
+    paddingHorizontal: 4,
+    paddingVertical: theme.spacing.xs,
   },
+  sheetBackdrop: {
+    flex: 1,
+    justifyContent: 'flex-end',
+    backgroundColor: 'rgba(0,0,0,0.5)',
+  },
+  sheet: {
+    backgroundColor: theme.colors.surface,
+    borderTopLeftRadius: theme.radii.lg,
+    borderTopRightRadius: theme.radii.lg,
+    padding: theme.spacing.md,
+    paddingBottom: theme.spacing.xl,
+    gap: theme.spacing.xs,
+  },
+  sheetRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.spacing.sm,
+    paddingVertical: theme.spacing.sm,
+  },
+  sheetText: {
+    ...theme.typography.body,
+    color: theme.colors.textPrimary,
+  },
+  sheetNote: {
+    ...theme.typography.caption,
+    color: theme.colors.textMuted,
+    marginTop: theme.spacing.xs,
+  },
+  pressed: { opacity: 0.8 },
 });
