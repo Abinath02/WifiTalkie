@@ -1,0 +1,246 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+
+import { useEngineStore } from '../../state/useEngineStore';
+import { useIdentityStore } from '../../state/useIdentityStore';
+import { colors, radii, spacing, typography } from '../theme';
+import { deriveTalkView, FLOOR_NOTICE_MS, type TalkTone } from './talkView';
+
+const TONE_COLORS: Record<TalkTone, { fill: string; ring: string; text: string }> = {
+  offline: { fill: colors.surfaceElevated, ring: colors.border, text: colors.textMuted },
+  idle: { fill: colors.accentCyanDim, ring: colors.accentCyan, text: colors.textPrimary },
+  talking: { fill: colors.dangerSos, ring: colors.dangerSos, text: colors.textPrimary },
+  receiving: {
+    fill: colors.accentEmeraldDim,
+    ring: colors.accentEmerald,
+    text: colors.textPrimary,
+  },
+  warning: { fill: colors.warningAmberDim, ring: colors.warningAmber, text: colors.textPrimary },
+};
+
+/**
+ * User-facing push-to-talk for the team channel: press and hold to talk, release to stop.
+ * Only press/release crosses the bridge; audio stays native (ADR-028).
+ */
+export function TalkPanel() {
+  const publicState = useIdentityStore((s) => s.publicState);
+  const refreshIdentity = useIdentityStore((s) => s.refresh);
+  const engineState = useEngineStore((s) => s.state);
+  const busy = useEngineStore((s) => s.busy);
+  const recordAudioGranted = useEngineStore((s) => s.permissions.recordAudio);
+  const peerCount = useEngineStore((s) => s.netSnapshot.peers.length);
+  const notice = useEngineStore((s) => s.floorNotice);
+  const start = useEngineStore((s) => s.start);
+  const startDiscovery = useEngineStore((s) => s.startDiscovery);
+  const requestRecordAudio = useEngineStore((s) => s.requestRecordAudio);
+  const requestPostNotifications = useEngineStore((s) => s.requestPostNotifications);
+  const requestNearbyWifiDevices = useEngineStore((s) => s.requestNearbyWifiDevices);
+  const requestLocalNetwork = useEngineStore((s) => s.requestLocalNetwork);
+  const pttDown = useEngineStore((s) => s.pttDown);
+  const pttUp = useEngineStore((s) => s.pttUp);
+
+  const hasTeam = publicState?.teamId != null;
+  const roomId =
+    hasTeam && publicState && publicState.rooms.length > 0 ? publicState.rooms[0].roomId : null;
+  const floor = useEngineStore((s) =>
+    roomId === null ? null : (s.netSnapshot.floors.find((f) => f.roomId === roomId) ?? null)
+  );
+
+  const [lastPressError, setLastPressError] = useState<string | null>(null);
+  const [onlineError, setOnlineError] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const pressedRef = useRef(false);
+
+  useEffect(() => {
+    if (publicState === null) {
+      void refreshIdentity();
+    }
+  }, [publicState, refreshIdentity]);
+
+  // Re-render once when a busy / floor-lost notice expires.
+  useEffect(() => {
+    // A fresh notice shows at once (stale nowMs < atMs); this timer hides it after it expires.
+    if (notice === null) return undefined;
+    const remaining = notice.atMs + FLOOR_NOTICE_MS - Date.now();
+    if (remaining <= 0) return undefined;
+    const timer = setTimeout(() => setNowMs(Date.now()), remaining + 50);
+    return () => clearTimeout(timer);
+  }, [notice]);
+
+  const view = deriveTalkView({
+    engineState,
+    hasTeam,
+    roomId,
+    floor,
+    notice,
+    selfShortIdHex: publicState?.deviceShortId ?? null,
+    peerCount,
+    lastPressError,
+    nowMs,
+  });
+  const tone = TONE_COLORS[view.tone];
+
+  const handlePressIn = () => {
+    if (roomId === null || !view.canPress) return;
+    pressedRef.current = true;
+    setNowMs(Date.now());
+    void pttDown(roomId).then((res) => {
+      setLastPressError(res.ok ? null : res.reason);
+    });
+  };
+
+  const handlePressOut = () => {
+    if (roomId === null || !pressedRef.current) return;
+    pressedRef.current = false;
+    void pttUp(roomId);
+  };
+
+  const handleGoOnline = async () => {
+    setOnlineError(null);
+    if (!recordAudioGranted) {
+      const outcome = await requestRecordAudio();
+      if (outcome !== 'granted' && outcome !== 'unavailable') {
+        setOnlineError('Microphone permission is needed to talk');
+        return;
+      }
+    }
+    await requestPostNotifications();
+    await requestNearbyWifiDevices();
+    await requestLocalNetwork();
+    const res = await start();
+    if (!res.ok) {
+      setOnlineError(`Could not go online (${res.reason})`);
+      return;
+    }
+    const disc = await startDiscovery();
+    if (!disc.ok) {
+      setOnlineError(`Discovery failed (${disc.reason})`);
+    }
+  };
+
+  const showGoOnline = hasTeam && engineState !== 'RUNNING';
+
+  return (
+    <View style={styles.card} testID="talk-panel">
+      <View style={styles.header}>
+        <Text style={styles.channel} testID="talk-channel-name">
+          {publicState?.teamName ? `${publicState.teamName} · Channel ${roomId ?? '-'}` : 'Channel'}
+        </Text>
+        <View
+          style={[
+            styles.dot,
+            {
+              backgroundColor: engineState === 'RUNNING' ? colors.accentEmerald : colors.textMuted,
+            },
+          ]}
+        />
+      </View>
+
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={view.title}
+        accessibilityState={{ disabled: !view.canPress }}
+        disabled={!view.canPress}
+        onPressIn={handlePressIn}
+        onPressOut={handlePressOut}
+        style={[styles.ptt, { backgroundColor: tone.fill, borderColor: tone.ring }]}
+        testID="talk-ptt-btn"
+      >
+        <Text style={[styles.pttTitle, { color: tone.text }]} testID="talk-ptt-title">
+          {view.title}
+        </Text>
+        <Text style={styles.pttSubtitle} testID="talk-ptt-subtitle">
+          {view.subtitle}
+        </Text>
+      </Pressable>
+
+      {showGoOnline ? (
+        <Pressable
+          accessibilityRole="button"
+          disabled={busy || engineState === 'STARTING'}
+          onPress={() => void handleGoOnline()}
+          style={({ pressed }) => [styles.onlineBtn, pressed && styles.onlineBtnPressed]}
+          testID="talk-go-online-btn"
+        >
+          <Text style={styles.onlineBtnText}>Go online</Text>
+        </Pressable>
+      ) : null}
+      {onlineError ? (
+        <Text style={styles.error} testID="talk-online-error">
+          {onlineError}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+const PTT_SIZE = 200;
+
+const styles = StyleSheet.create({
+  card: {
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+    borderWidth: 1,
+    borderRadius: radii.lg,
+    padding: spacing.lg,
+    alignItems: 'center',
+    marginBottom: spacing.lg,
+  },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'stretch',
+    justifyContent: 'space-between',
+    marginBottom: spacing.lg,
+  },
+  channel: {
+    ...typography.heading,
+    color: colors.textPrimary,
+  },
+  dot: {
+    width: 10,
+    height: 10,
+    borderRadius: radii.pill,
+  },
+  ptt: {
+    width: PTT_SIZE,
+    height: PTT_SIZE,
+    borderRadius: PTT_SIZE / 2,
+    borderWidth: 4,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: spacing.md,
+  },
+  pttTitle: {
+    ...typography.heading,
+    textAlign: 'center',
+  },
+  pttSubtitle: {
+    ...typography.body,
+    fontSize: 13,
+    color: colors.textSecondary,
+    textAlign: 'center',
+    marginTop: spacing.xxs,
+  },
+  onlineBtn: {
+    marginTop: spacing.lg,
+    backgroundColor: colors.accentCyan,
+    borderRadius: radii.pill,
+    paddingVertical: spacing.sm,
+    paddingHorizontal: spacing.xl,
+  },
+  onlineBtnPressed: {
+    opacity: 0.8,
+  },
+  onlineBtnText: {
+    ...typography.heading,
+    color: colors.textInverse,
+  },
+  error: {
+    ...typography.body,
+    fontSize: 13,
+    color: colors.dangerSos,
+    marginTop: spacing.sm,
+    textAlign: 'center',
+  },
+});

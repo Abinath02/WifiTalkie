@@ -93,6 +93,12 @@ export interface RemoveRoomKeyParams {
   keyEpoch?: number;
 }
 
+/** User PTT press/release. `priority` is ignored by `pttUp`; omit it to use the role default. */
+export interface PttParams {
+  roomId: number;
+  priority?: number;
+}
+
 export interface DevPttDownParams {
   roomId: number;
   priority?: number;

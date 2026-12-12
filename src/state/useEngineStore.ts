@@ -10,6 +10,8 @@ import {
   devStartEngineSyntheticVoice,
   devStopEngineSyntheticVoice,
   getEngineNetSnapshot,
+  enginePttDown,
+  enginePttUp,
   getEngineStatus,
   normalizeAudioStats,
   openBatterySettings as openNativeBatterySettings,
@@ -45,6 +47,13 @@ export interface PublicDevIdentityInfo {
   teamIdHex: string;
 }
 
+/** Short-lived floor outcome for the PTT UI (press refused, or floor taken by a higher priority). */
+export interface FloorNotice {
+  roomId: number;
+  kind: 'busy' | 'floor_lost';
+  atMs: number;
+}
+
 export interface PublicDevKeyInfo {
   label: string;
   fingerprintHex: string;
@@ -61,6 +70,7 @@ interface PublicEngineStoreState {
   linkState: PublicLinkServiceState;
   resourceSnapshot: EngineResourceSnapshot | null;
   floorLostCount: number;
+  floorNotice: FloorNotice | null;
   discoveryStartedAtMs: number | null;
   firstPeerLatencyMs: number | null;
   devIdentity: PublicDevIdentityInfo | null;
@@ -99,6 +109,8 @@ interface PublicEngineStoreState {
     timed?: { delayMs: number; holdMs: number }
   ) => Promise<EngineNetActionResult>;
   devPttUp: (roomId: number) => Promise<EngineNetActionResult>;
+  pttDown: (roomId: number) => Promise<EngineNetActionResult>;
+  pttUp: (roomId: number) => Promise<EngineNetActionResult>;
   devStartSyntheticVoice: (roomId: number) => Promise<EngineNetActionResult>;
   devStopSyntheticVoice: (roomId: number) => Promise<void>;
   devResetVoiceRxStats: () => Promise<void>;
@@ -132,6 +144,7 @@ function makeInitialData() {
     linkState: linkService.getPublicState(),
     resourceSnapshot: null as EngineResourceSnapshot | null,
     floorLostCount: 0,
+    floorNotice: null,
     discoveryStartedAtMs: null as number | null,
     firstPeerLatencyMs: null as number | null,
     devIdentity: null as PublicDevIdentityInfo | null,
@@ -244,6 +257,10 @@ export const useEngineStore = create<PublicEngineStoreState>((set, get) => ({
           linkState: nextLinkState,
           floorLostCount:
             event.event === 'floor_lost' ? prev.floorLostCount + 1 : prev.floorLostCount,
+          floorNotice:
+            event.event === 'busy' || event.event === 'floor_lost'
+              ? { roomId: event.roomId, kind: event.event, atMs: Date.now() }
+              : prev.floorNotice,
           lastEvent: event,
           events: nextEvents,
           netSnapshot: {
@@ -432,6 +449,18 @@ export const useEngineStore = create<PublicEngineStoreState>((set, get) => ({
       lastNetReason: res.ok ? null : res.reason,
     });
     return res;
+  },
+
+  pttDown: async (roomId) => {
+    const res = await enginePttDown({ roomId });
+    if (!res.ok) {
+      set({ lastNetReason: res.reason });
+    }
+    return res;
+  },
+
+  pttUp: async (roomId) => {
+    return enginePttUp({ roomId });
   },
 
   devPttUp: async (roomId) => {

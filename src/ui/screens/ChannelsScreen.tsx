@@ -10,6 +10,7 @@ import {
 import { pingEngine, subscribeToEngineEvents } from '../../services/engine';
 import { linkService, roleLabel } from '../../services/link';
 import { useEngineStore } from '../../state/useEngineStore';
+import { useIdentityStore } from '../../state/useIdentityStore';
 import { EmptyState } from '../components/EmptyState';
 import {
   EngineEventsList,
@@ -18,6 +19,7 @@ import {
   VoiceRxStatsList,
 } from '../components/EngineLiveStats';
 import { LinkSyncPanel } from '../components/LinkSyncPanel';
+import { TalkPanel } from '../components/TalkPanel';
 import { theme } from '../theme';
 
 const log = createLogger('ui/ChannelsScreen');
@@ -26,6 +28,7 @@ const DEV_TIMED_PTT_DELAY_MS = 3_000;
 const DEV_TIMED_PTT_HOLD_MS = 8_000;
 
 export function ChannelsScreen() {
+  const hasTeam = useIdentityStore((s) => s.publicState?.teamId != null);
   const engineState = useEngineStore((s) => s.state);
   const sinceMs = useEngineStore((s) => s.sinceMs);
   const permissions = useEngineStore((s) => s.permissions);
@@ -341,594 +344,613 @@ export function ChannelsScreen() {
       contentContainerStyle={styles.content}
       showsVerticalScrollIndicator={false}
     >
-      <EmptyState
-        icon="radio-outline"
-        badgeLabel="Local Wi-Fi · Offline"
-        title="No Active Channels"
-        description="Push-to-talk voice channels over local Wi-Fi and hotspot will appear here once discovery and audio transport are enabled."
-        accent="cyan"
-      >
-        {__DEV__ ? (
-          <View style={styles.bridgeCard} testID="dev-engine-panel">
+      <TalkPanel />
+      {hasTeam && !__DEV__ ? null : (
+        <EmptyState
+          icon="radio-outline"
+          badgeLabel={hasTeam ? 'DEV' : 'Local Wi-Fi · Offline'}
+          title={hasTeam ? 'Developer tools' : 'No Active Channels'}
+          description={
+            hasTeam
+              ? 'Diagnostics for the native engine, links and audio.'
+              : 'Create or join a team in Settings to start talking over local Wi-Fi or a hotspot.'
+          }
+          accent="cyan"
+        >
+          {__DEV__ ? (
+            <View style={styles.bridgeCard} testID="dev-engine-panel">
+              <View style={styles.bridgeHeader}>
+                <Text style={styles.bridgeTitle}>Native Engine Control (DEV)</Text>
+                <Text style={styles.bridgeTag} testID="engine-state-value">
+                  {engineState}
+                </Text>
+              </View>
+              <Text style={styles.bridgeSubtitle}>{`SDK ${sdkInt} · sinceMs ${sinceMs}`}</Text>
+
+              <View style={styles.buttonRow}>
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={busy}
+                  onPress={handleStartEngine}
+                  style={({ pressed }) => [
+                    styles.actionButton,
+                    styles.startButton,
+                    pressed && styles.testButtonPressed,
+                  ]}
+                  testID="engine-start-btn"
+                >
+                  <Text style={styles.testButtonText}>Start</Text>
+                </Pressable>
+
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={busy}
+                  onPress={handleStopEngine}
+                  style={({ pressed }) => [
+                    styles.actionButton,
+                    styles.stopButton,
+                    pressed && styles.testButtonPressed,
+                  ]}
+                  testID="engine-stop-btn"
+                >
+                  <Text style={styles.stopButtonText}>Stop</Text>
+                </Pressable>
+
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={refreshStatus}
+                  style={({ pressed }) => [
+                    styles.actionButton,
+                    styles.secondaryButton,
+                    pressed && styles.testButtonPressed,
+                  ]}
+                  testID="engine-refresh-btn"
+                >
+                  <Text style={styles.secondaryButtonText}>Refresh</Text>
+                </Pressable>
+              </View>
+
+              {lastStartReason !== null ? (
+                <View style={[styles.resultBox, styles.errorBox]} testID="engine-start-reason">
+                  <Text style={styles.errorLabel}>START FAILURE REASON</Text>
+                  <Text style={styles.errorText}>{lastStartReason}</Text>
+                </View>
+              ) : null}
+
+              {lastNetReason !== null ? (
+                <View style={[styles.resultBox, styles.errorBox]} testID="engine-net-reason">
+                  <Text style={styles.errorLabel}>NET ACTION REASON</Text>
+                  <Text style={styles.errorText}>{lastNetReason}</Text>
+                </View>
+              ) : null}
+
+              <View style={styles.sectionBox}>
+                <Text style={styles.resultLabel}>PERMISSIONS &amp; POWER</Text>
+
+                <View style={styles.permRow}>
+                  <View style={styles.permInfo}>
+                    <Text style={styles.permName}>RECORD_AUDIO</Text>
+                    <Text
+                      style={permissions.recordAudio ? styles.permGranted : styles.permDenied}
+                      testID="perm-record-audio-status"
+                    >
+                      {permissions.recordAudio ? 'GRANTED' : 'DENIED'}
+                    </Text>
+                  </View>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={handleRequestRecordAudio}
+                    style={({ pressed }) => [
+                      styles.smallButton,
+                      pressed && styles.testButtonPressed,
+                    ]}
+                    testID="perm-record-audio-btn"
+                  >
+                    <Text style={styles.smallButtonText}>Request</Text>
+                  </Pressable>
+                </View>
+
+                <View style={styles.permRow}>
+                  <View style={styles.permInfo}>
+                    <Text style={styles.permName}>POST_NOTIFICATIONS</Text>
+                    <Text
+                      style={permissions.postNotifications ? styles.permGranted : styles.permDenied}
+                      testID="perm-post-notifications-status"
+                    >
+                      {permissions.postNotifications ? 'GRANTED' : 'DENIED'}
+                    </Text>
+                  </View>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={handleRequestPostNotifications}
+                    style={({ pressed }) => [
+                      styles.smallButton,
+                      pressed && styles.testButtonPressed,
+                    ]}
+                    testID="perm-post-notifications-btn"
+                  >
+                    <Text style={styles.smallButtonText}>Request</Text>
+                  </Pressable>
+                </View>
+
+                <View style={styles.permRow}>
+                  <View style={styles.permInfo}>
+                    <Text style={styles.permName}>NEARBY_WIFI_DEVICES</Text>
+                    <Text
+                      style={permissions.nearbyWifiDevices ? styles.permGranted : styles.permDenied}
+                      testID="perm-nearby-wifi-status"
+                    >
+                      {permissions.nearbyWifiDevices ? 'GRANTED' : 'DENIED'}
+                    </Text>
+                  </View>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={handleRequestNearbyWifi}
+                    style={({ pressed }) => [
+                      styles.smallButton,
+                      pressed && styles.testButtonPressed,
+                    ]}
+                    testID="perm-nearby-wifi-btn"
+                  >
+                    <Text style={styles.smallButtonText}>Request</Text>
+                  </Pressable>
+                </View>
+
+                <View style={styles.permRow}>
+                  <View style={styles.permInfo}>
+                    <Text style={styles.permName}>Battery Optimization</Text>
+                    <Text
+                      style={batteryOptimizationIgnored ? styles.permGranted : styles.permDenied}
+                      testID="perm-battery-status"
+                    >
+                      {batteryOptimizationIgnored ? 'IGNORED' : 'OPTIMIZED'}
+                    </Text>
+                  </View>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={handleOpenBatterySettings}
+                    style={({ pressed }) => [
+                      styles.smallButton,
+                      pressed && styles.testButtonPressed,
+                    ]}
+                    testID="open-battery-settings-btn"
+                  >
+                    <Text style={styles.smallButtonText}>Open battery settings</Text>
+                  </Pressable>
+                </View>
+              </View>
+
+              <View style={styles.sectionBox} testID="dev-net-section">
+                <Text style={styles.resultLabel}>LOCAL NETWORK &amp; DISCOVERY (DEV)</Text>
+                <Text style={styles.eventMono} testID="net-binding-summary">
+                  {`ip=${boundAddress ?? 'none'} udp=${udpPort} tcp=${tcpPort} disc=${discoveryActive ? 'ON' : 'OFF'} inst=${instanceName ?? '-'}`}
+                </Text>
+                <Text style={styles.eventMono} testID="net-id-summary">
+                  {linkState.identitySynced
+                    ? `team=${linkState.teamFingerprint ?? '-'} role=${roleLabel(linkState.role)}(p${linkState.defaultPriority}) rkFp=${linkState.roomKeyFingerprintHex ?? '-'} peer=${linkState.localShortIdHex ?? '-'}`
+                    : devIdentity
+                      ? `devId=${devIdentity.shortIdHex} team=${devIdentity.teamIdHex.slice(0, 8)}`
+                      : 'id=unset (create/join team in Settings)'}
+                </Text>
+                <Text style={styles.eventMono} testID="net-key-summary">
+                  {linkState.identitySynced
+                    ? `fullPeer=${linkState.localPeerIdHex ?? '-'} rooms=${linkState.syncedRoomCount}`
+                    : devKeyInfo
+                      ? `key=${devKeyInfo.label} fp=${devKeyInfo.fingerprintHex}`
+                      : 'key=none'}
+                </Text>
+                <Text style={styles.eventMono} testID="net-disc-timing">
+                  {`discFirstPeerMs=${firstPeerLatencyMs ?? '-'} floorLost=${floorLostCount} prioOvr=${priorityOverride === null ? 'role' : priorityOverride}`}
+                </Text>
+                <Text style={styles.eventMono} testID="net-link-metrics">
+                  {`links=${linkState.links.length} connEstMs=${linkState.lastConnectToEstablishedMs ?? '-'} hsCpuMs=${linkState.lastHandshakeCpuMs ?? '-'} txM=${linkState.totalTxMessages} rxM=${linkState.totalRxMessages} fail=${linkState.failedHandshakes}${linkState.lastFailureReason ? `(${linkState.lastFailureReason})` : ''}`}
+                </Text>
+
+                <View style={styles.buttonRow}>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={handleSyncRealIdentity}
+                    style={({ pressed }) => [
+                      styles.smallButton,
+                      styles.flexBtn,
+                      pressed && styles.testButtonPressed,
+                    ]}
+                    testID="dev-sync-id-btn"
+                  >
+                    <Text style={styles.smallButtonText}>Sync Team ID</Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={handleSetupDevIdentity}
+                    style={({ pressed }) => [
+                      styles.smallButton,
+                      styles.flexBtn,
+                      pressed && styles.testButtonPressed,
+                    ]}
+                    testID="dev-gen-id-btn"
+                  >
+                    <Text style={styles.smallButtonText}>Gen Dev ID</Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={handleLoadVectorKeys}
+                    style={({ pressed }) => [
+                      styles.smallButton,
+                      styles.flexBtn,
+                      pressed && styles.testButtonPressed,
+                    ]}
+                    testID="dev-vec-keys-btn"
+                  >
+                    <Text style={styles.smallButtonText}>Vec Keys</Text>
+                  </Pressable>
+                </View>
+
+                <View style={styles.buttonRow}>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={handleStartDiscovery}
+                    style={({ pressed }) => [
+                      styles.smallButton,
+                      styles.flexBtn,
+                      pressed && styles.testButtonPressed,
+                    ]}
+                    testID="dev-disc-start-btn"
+                  >
+                    <Text style={styles.smallButtonText}>Start Disc</Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={handleStopDiscovery}
+                    style={({ pressed }) => [
+                      styles.smallButton,
+                      styles.flexBtn,
+                      pressed && styles.testButtonPressed,
+                    ]}
+                    testID="dev-disc-stop-btn"
+                  >
+                    <Text style={styles.smallButtonText}>Stop Disc</Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={handleRun10Cycles}
+                    style={({ pressed }) => [
+                      styles.smallButton,
+                      styles.flexBtn,
+                      pressed && styles.testButtonPressed,
+                    ]}
+                    testID="dev-cycles-btn"
+                  >
+                    <Text style={styles.smallButtonText}>10x Cycles</Text>
+                  </Pressable>
+                </View>
+
+                <View style={styles.buttonRow}>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={handleSendHelloFirstLink}
+                    style={({ pressed }) => [
+                      styles.smallButton,
+                      styles.flexBtn,
+                      pressed && styles.testButtonPressed,
+                    ]}
+                    testID="dev-hello-btn"
+                  >
+                    <Text style={styles.smallButtonText}>Send Hello</Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={handleSendBatchFirstLink}
+                    style={({ pressed }) => [
+                      styles.smallButton,
+                      styles.flexBtn,
+                      pressed && styles.testButtonPressed,
+                    ]}
+                    testID="dev-batch-btn"
+                  >
+                    <Text style={styles.smallButtonText}>Send 100+4KB</Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={handleCyclePriority}
+                    style={({ pressed }) => [
+                      styles.smallButton,
+                      styles.flexBtn,
+                      pressed && styles.testButtonPressed,
+                    ]}
+                    testID="dev-prio-cycle-btn"
+                  >
+                    <Text style={styles.smallButtonText}>
+                      {`Prio: ${priorityOverride === null ? 'role' : priorityOverride}`}
+                    </Text>
+                  </Pressable>
+                </View>
+
+                {batchReport !== null ? (
+                  <Text style={styles.eventMono} testID="dev-batch-report">
+                    {batchReport}
+                  </Text>
+                ) : null}
+
+                {cycleReport !== null ? (
+                  <Text style={styles.eventMono} testID="dev-cycles-report">
+                    {cycleReport}
+                  </Text>
+                ) : null}
+
+                <LinkSyncPanel />
+
+                <View style={styles.buttonRow}>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={handlePttSynthStart}
+                    style={({ pressed }) => [
+                      styles.smallButton,
+                      styles.flexBtn,
+                      pressed && styles.testButtonPressed,
+                    ]}
+                    testID="dev-ptt-synth-start-btn"
+                  >
+                    <Text style={styles.smallButtonText}>PTT+Voice ON</Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={handlePttSynthStop}
+                    style={({ pressed }) => [
+                      styles.smallButton,
+                      styles.flexBtn,
+                      pressed && styles.testButtonPressed,
+                    ]}
+                    testID="dev-ptt-synth-stop-btn"
+                  >
+                    <Text style={styles.smallButtonText}>PTT+Voice OFF</Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={handleResetVoiceStats}
+                    style={({ pressed }) => [
+                      styles.smallButton,
+                      styles.flexBtn,
+                      pressed && styles.testButtonPressed,
+                    ]}
+                    testID="dev-reset-rx-btn"
+                  >
+                    <Text style={styles.smallButtonText}>Reset Rx</Text>
+                  </Pressable>
+                </View>
+
+                <View style={styles.buttonRow}>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={handleDevPttDown}
+                    style={({ pressed }) => [
+                      styles.smallButton,
+                      styles.flexBtn,
+                      pressed && styles.testButtonPressed,
+                    ]}
+                    testID="dev-ptt-down-btn"
+                  >
+                    <Text style={styles.smallButtonText}>PTT Down</Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={handleDevPttUp}
+                    style={({ pressed }) => [
+                      styles.smallButton,
+                      styles.flexBtn,
+                      pressed && styles.testButtonPressed,
+                    ]}
+                    testID="dev-ptt-up-btn"
+                  >
+                    <Text style={styles.smallButtonText}>PTT Up</Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={handleDevFloorTest}
+                    style={({ pressed }) => [
+                      styles.smallButton,
+                      styles.flexBtn,
+                      pressed && styles.testButtonPressed,
+                    ]}
+                    testID="dev-floor-test-btn"
+                  >
+                    <Text style={styles.smallButtonText}>Floor Burst</Text>
+                  </Pressable>
+                </View>
+
+                <View style={styles.buttonRow}>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={handleDevTimedPtt}
+                    style={({ pressed }) => [
+                      styles.smallButton,
+                      styles.flexBtn,
+                      pressed && styles.testButtonPressed,
+                    ]}
+                    testID="dev-ptt-timed-btn"
+                  >
+                    <Text style={styles.smallButtonText}>PTT 3s→8s</Text>
+                  </Pressable>
+                </View>
+
+                <NetStatsLines />
+
+                <View style={styles.buttonRow}>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={handleRefreshResources}
+                    style={({ pressed }) => [
+                      styles.smallButton,
+                      styles.flexBtn,
+                      pressed && styles.testButtonPressed,
+                    ]}
+                    testID="dev-res-snap-btn"
+                  >
+                    <Text style={styles.smallButtonText}>Resource Snap</Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={handleRun30EngineCycles}
+                    style={({ pressed }) => [
+                      styles.smallButton,
+                      styles.flexBtn,
+                      pressed && styles.testButtonPressed,
+                    ]}
+                    testID="dev-30-eng-cycles-btn"
+                  >
+                    <Text style={styles.smallButtonText}>30x Eng</Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={handleRun30LinkCycles}
+                    style={({ pressed }) => [
+                      styles.smallButton,
+                      styles.flexBtn,
+                      pressed && styles.testButtonPressed,
+                    ]}
+                    testID="dev-30-link-cycles-btn"
+                  >
+                    <Text style={styles.smallButtonText}>30x Link</Text>
+                  </Pressable>
+                </View>
+
+                {resourceSnapshot !== null ? (
+                  <>
+                    <Text style={styles.eventMono} testID="net-res-fd-line">
+                      {`FDs(${resourceSnapshot.totalFds}): ${Object.entries(
+                        resourceSnapshot.fdsByType
+                      )
+                        .map(([k, v]) => `${k}=${v}`)
+                        .join(' ')}`}
+                    </Text>
+                    <Text style={styles.eventMono} testID="net-res-thr-line">
+                      {`Threads(${resourceSnapshot.totalThreads}): ${Object.entries(
+                        resourceSnapshot.threadsByPrefix
+                      )
+                        .map(([k, v]) => `${k}=${v}`)
+                        .join(' ')}`}
+                    </Text>
+                  </>
+                ) : null}
+
+                <VoiceRxStatsList />
+
+                <Text style={styles.resultLabel}>{`LINKS (${linkState.links.length})`}</Text>
+                {linkState.links.length === 0 ? (
+                  <Text style={styles.eventTimestamp} testID="net-links-empty">
+                    No active links
+                  </Text>
+                ) : (
+                  linkState.links.map((l) => (
+                    <View key={l.linkId} style={styles.permRow}>
+                      <Text
+                        style={[styles.eventMono, styles.flexBtn]}
+                        testID={`link-row-${l.linkId}`}
+                      >
+                        {`${l.linkId} ${l.role} ${l.state} peer=${l.shortPeerIdHex ?? '-'} tx=${l.txMessages} rx=${l.rxMessages} lastB=${l.lastRxByteLen ?? '-'}`}
+                      </Text>
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() => {
+                          void disconnectLink(l.linkId);
+                        }}
+                        style={({ pressed }) => [
+                          styles.smallButton,
+                          pressed && styles.testButtonPressed,
+                        ]}
+                      >
+                        <Text style={styles.smallButtonText}>Disc</Text>
+                      </Pressable>
+                    </View>
+                  ))
+                )}
+
+                <Text style={styles.resultLabel}>{`FLOORS (${floors.length})`}</Text>
+                {floors.length === 0 ? (
+                  <Text style={styles.eventTimestamp} testID="net-floor-row-empty">
+                    All rooms IDLE
+                  </Text>
+                ) : (
+                  floors.map((f) => (
+                    <Text
+                      key={`floor-${f.roomId}`}
+                      style={styles.eventMono}
+                      testID={`floor-row-${f.roomId}`}
+                    >
+                      {`r=${f.roomId} ${f.status} holder=${f.holderShortIdHex ?? '-'} prio=${f.priority ?? '-'}`}
+                    </Text>
+                  ))
+                )}
+
+                <Text style={styles.resultLabel}>{`PEERS (${peers.length})`}</Text>
+                {peers.length === 0 ? (
+                  <Text style={styles.eventTimestamp} testID="net-peers-empty">
+                    No discovered peers
+                  </Text>
+                ) : (
+                  peers.map((p) => (
+                    <View key={p.peerIdHex} style={styles.permRow}>
+                      <Text
+                        style={[styles.eventMono, styles.flexBtn]}
+                        testID={`peer-row-${p.shortIdHex}`}
+                      >
+                        {`${p.peerIdHex} ${p.ip}:${p.udpPort}${p.authenticated ? ' AUTH' : ''}${p.nsdPresent ? ' NSD' : ''}${p.linkOpen ? ' LINK' : ''}${p.shortIdCollision ? ' COL' : ''}`}
+                      </Text>
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() => {
+                          void connectPeer(p.peerIdHex);
+                        }}
+                        style={({ pressed }) => [
+                          styles.smallButton,
+                          pressed && styles.testButtonPressed,
+                        ]}
+                      >
+                        <Text style={styles.smallButtonText}>Conn</Text>
+                      </Pressable>
+                    </View>
+                  ))
+                )}
+              </View>
+
+              <EngineEventsList />
+            </View>
+          ) : null}
+
+          <View style={[styles.bridgeCard, styles.pingCardSpacer]}>
             <View style={styles.bridgeHeader}>
-              <Text style={styles.bridgeTitle}>Native Engine Control (DEV)</Text>
-              <Text style={styles.bridgeTag} testID="engine-state-value">
-                {engineState}
-              </Text>
+              <Text style={styles.bridgeTitle}>Native Engine Bridge Check</Text>
+              <Text style={styles.bridgeTag}>TEMP</Text>
             </View>
-            <Text style={styles.bridgeSubtitle}>{`SDK ${sdkInt} · sinceMs ${sinceMs}`}</Text>
+            <Text style={styles.bridgeSubtitle}>
+              Verifies Kotlin autolinking, synchronous ping(), and onEngineEvent delivery.
+            </Text>
 
-            <View style={styles.buttonRow}>
-              <Pressable
-                accessibilityRole="button"
-                disabled={busy}
-                onPress={handleStartEngine}
-                style={({ pressed }) => [
-                  styles.actionButton,
-                  styles.startButton,
-                  pressed && styles.testButtonPressed,
-                ]}
-                testID="engine-start-btn"
-              >
-                <Text style={styles.testButtonText}>Start</Text>
-              </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={handleTestEngine}
+              style={({ pressed }) => [styles.testButton, pressed && styles.testButtonPressed]}
+            >
+              <Text style={styles.testButtonText}>Test engine</Text>
+            </Pressable>
 
-              <Pressable
-                accessibilityRole="button"
-                disabled={busy}
-                onPress={handleStopEngine}
-                style={({ pressed }) => [
-                  styles.actionButton,
-                  styles.stopButton,
-                  pressed && styles.testButtonPressed,
-                ]}
-                testID="engine-stop-btn"
-              >
-                <Text style={styles.stopButtonText}>Stop</Text>
-              </Pressable>
-
-              <Pressable
-                accessibilityRole="button"
-                onPress={refreshStatus}
-                style={({ pressed }) => [
-                  styles.actionButton,
-                  styles.secondaryButton,
-                  pressed && styles.testButtonPressed,
-                ]}
-                testID="engine-refresh-btn"
-              >
-                <Text style={styles.secondaryButtonText}>Refresh</Text>
-              </Pressable>
-            </View>
-
-            {lastStartReason !== null ? (
-              <View style={[styles.resultBox, styles.errorBox]} testID="engine-start-reason">
-                <Text style={styles.errorLabel}>START FAILURE REASON</Text>
-                <Text style={styles.errorText}>{lastStartReason}</Text>
+            {lastPingResult !== null ? (
+              <View style={styles.resultBox} testID="engine-ping-result">
+                <Text style={styles.resultLabel}>PING RESULT</Text>
+                <Text style={styles.resultValueSuccess}>{lastPingResult}</Text>
               </View>
             ) : null}
 
-            {lastNetReason !== null ? (
-              <View style={[styles.resultBox, styles.errorBox]} testID="engine-net-reason">
-                <Text style={styles.errorLabel}>NET ACTION REASON</Text>
-                <Text style={styles.errorText}>{lastNetReason}</Text>
+            <LastEventBox />
+
+            {lastError !== null ? (
+              <View style={[styles.resultBox, styles.errorBox]} testID="engine-error-result">
+                <Text style={styles.errorLabel}>ENGINE ERROR</Text>
+                <Text style={styles.errorText}>{lastError}</Text>
               </View>
             ) : null}
-
-            <View style={styles.sectionBox}>
-              <Text style={styles.resultLabel}>PERMISSIONS &amp; POWER</Text>
-
-              <View style={styles.permRow}>
-                <View style={styles.permInfo}>
-                  <Text style={styles.permName}>RECORD_AUDIO</Text>
-                  <Text
-                    style={permissions.recordAudio ? styles.permGranted : styles.permDenied}
-                    testID="perm-record-audio-status"
-                  >
-                    {permissions.recordAudio ? 'GRANTED' : 'DENIED'}
-                  </Text>
-                </View>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={handleRequestRecordAudio}
-                  style={({ pressed }) => [styles.smallButton, pressed && styles.testButtonPressed]}
-                  testID="perm-record-audio-btn"
-                >
-                  <Text style={styles.smallButtonText}>Request</Text>
-                </Pressable>
-              </View>
-
-              <View style={styles.permRow}>
-                <View style={styles.permInfo}>
-                  <Text style={styles.permName}>POST_NOTIFICATIONS</Text>
-                  <Text
-                    style={permissions.postNotifications ? styles.permGranted : styles.permDenied}
-                    testID="perm-post-notifications-status"
-                  >
-                    {permissions.postNotifications ? 'GRANTED' : 'DENIED'}
-                  </Text>
-                </View>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={handleRequestPostNotifications}
-                  style={({ pressed }) => [styles.smallButton, pressed && styles.testButtonPressed]}
-                  testID="perm-post-notifications-btn"
-                >
-                  <Text style={styles.smallButtonText}>Request</Text>
-                </Pressable>
-              </View>
-
-              <View style={styles.permRow}>
-                <View style={styles.permInfo}>
-                  <Text style={styles.permName}>NEARBY_WIFI_DEVICES</Text>
-                  <Text
-                    style={permissions.nearbyWifiDevices ? styles.permGranted : styles.permDenied}
-                    testID="perm-nearby-wifi-status"
-                  >
-                    {permissions.nearbyWifiDevices ? 'GRANTED' : 'DENIED'}
-                  </Text>
-                </View>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={handleRequestNearbyWifi}
-                  style={({ pressed }) => [styles.smallButton, pressed && styles.testButtonPressed]}
-                  testID="perm-nearby-wifi-btn"
-                >
-                  <Text style={styles.smallButtonText}>Request</Text>
-                </Pressable>
-              </View>
-
-              <View style={styles.permRow}>
-                <View style={styles.permInfo}>
-                  <Text style={styles.permName}>Battery Optimization</Text>
-                  <Text
-                    style={batteryOptimizationIgnored ? styles.permGranted : styles.permDenied}
-                    testID="perm-battery-status"
-                  >
-                    {batteryOptimizationIgnored ? 'IGNORED' : 'OPTIMIZED'}
-                  </Text>
-                </View>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={handleOpenBatterySettings}
-                  style={({ pressed }) => [styles.smallButton, pressed && styles.testButtonPressed]}
-                  testID="open-battery-settings-btn"
-                >
-                  <Text style={styles.smallButtonText}>Open battery settings</Text>
-                </Pressable>
-              </View>
-            </View>
-
-            <View style={styles.sectionBox} testID="dev-net-section">
-              <Text style={styles.resultLabel}>LOCAL NETWORK &amp; DISCOVERY (DEV)</Text>
-              <Text style={styles.eventMono} testID="net-binding-summary">
-                {`ip=${boundAddress ?? 'none'} udp=${udpPort} tcp=${tcpPort} disc=${discoveryActive ? 'ON' : 'OFF'} inst=${instanceName ?? '-'}`}
-              </Text>
-              <Text style={styles.eventMono} testID="net-id-summary">
-                {linkState.identitySynced
-                  ? `team=${linkState.teamFingerprint ?? '-'} role=${roleLabel(linkState.role)}(p${linkState.defaultPriority}) rkFp=${linkState.roomKeyFingerprintHex ?? '-'} peer=${linkState.localShortIdHex ?? '-'}`
-                  : devIdentity
-                    ? `devId=${devIdentity.shortIdHex} team=${devIdentity.teamIdHex.slice(0, 8)}`
-                    : 'id=unset (create/join team in Settings)'}
-              </Text>
-              <Text style={styles.eventMono} testID="net-key-summary">
-                {linkState.identitySynced
-                  ? `fullPeer=${linkState.localPeerIdHex ?? '-'} rooms=${linkState.syncedRoomCount}`
-                  : devKeyInfo
-                    ? `key=${devKeyInfo.label} fp=${devKeyInfo.fingerprintHex}`
-                    : 'key=none'}
-              </Text>
-              <Text style={styles.eventMono} testID="net-disc-timing">
-                {`discFirstPeerMs=${firstPeerLatencyMs ?? '-'} floorLost=${floorLostCount} prioOvr=${priorityOverride === null ? 'role' : priorityOverride}`}
-              </Text>
-              <Text style={styles.eventMono} testID="net-link-metrics">
-                {`links=${linkState.links.length} connEstMs=${linkState.lastConnectToEstablishedMs ?? '-'} hsCpuMs=${linkState.lastHandshakeCpuMs ?? '-'} txM=${linkState.totalTxMessages} rxM=${linkState.totalRxMessages} fail=${linkState.failedHandshakes}${linkState.lastFailureReason ? `(${linkState.lastFailureReason})` : ''}`}
-              </Text>
-
-              <View style={styles.buttonRow}>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={handleSyncRealIdentity}
-                  style={({ pressed }) => [
-                    styles.smallButton,
-                    styles.flexBtn,
-                    pressed && styles.testButtonPressed,
-                  ]}
-                  testID="dev-sync-id-btn"
-                >
-                  <Text style={styles.smallButtonText}>Sync Team ID</Text>
-                </Pressable>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={handleSetupDevIdentity}
-                  style={({ pressed }) => [
-                    styles.smallButton,
-                    styles.flexBtn,
-                    pressed && styles.testButtonPressed,
-                  ]}
-                  testID="dev-gen-id-btn"
-                >
-                  <Text style={styles.smallButtonText}>Gen Dev ID</Text>
-                </Pressable>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={handleLoadVectorKeys}
-                  style={({ pressed }) => [
-                    styles.smallButton,
-                    styles.flexBtn,
-                    pressed && styles.testButtonPressed,
-                  ]}
-                  testID="dev-vec-keys-btn"
-                >
-                  <Text style={styles.smallButtonText}>Vec Keys</Text>
-                </Pressable>
-              </View>
-
-              <View style={styles.buttonRow}>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={handleStartDiscovery}
-                  style={({ pressed }) => [
-                    styles.smallButton,
-                    styles.flexBtn,
-                    pressed && styles.testButtonPressed,
-                  ]}
-                  testID="dev-disc-start-btn"
-                >
-                  <Text style={styles.smallButtonText}>Start Disc</Text>
-                </Pressable>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={handleStopDiscovery}
-                  style={({ pressed }) => [
-                    styles.smallButton,
-                    styles.flexBtn,
-                    pressed && styles.testButtonPressed,
-                  ]}
-                  testID="dev-disc-stop-btn"
-                >
-                  <Text style={styles.smallButtonText}>Stop Disc</Text>
-                </Pressable>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={handleRun10Cycles}
-                  style={({ pressed }) => [
-                    styles.smallButton,
-                    styles.flexBtn,
-                    pressed && styles.testButtonPressed,
-                  ]}
-                  testID="dev-cycles-btn"
-                >
-                  <Text style={styles.smallButtonText}>10x Cycles</Text>
-                </Pressable>
-              </View>
-
-              <View style={styles.buttonRow}>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={handleSendHelloFirstLink}
-                  style={({ pressed }) => [
-                    styles.smallButton,
-                    styles.flexBtn,
-                    pressed && styles.testButtonPressed,
-                  ]}
-                  testID="dev-hello-btn"
-                >
-                  <Text style={styles.smallButtonText}>Send Hello</Text>
-                </Pressable>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={handleSendBatchFirstLink}
-                  style={({ pressed }) => [
-                    styles.smallButton,
-                    styles.flexBtn,
-                    pressed && styles.testButtonPressed,
-                  ]}
-                  testID="dev-batch-btn"
-                >
-                  <Text style={styles.smallButtonText}>Send 100+4KB</Text>
-                </Pressable>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={handleCyclePriority}
-                  style={({ pressed }) => [
-                    styles.smallButton,
-                    styles.flexBtn,
-                    pressed && styles.testButtonPressed,
-                  ]}
-                  testID="dev-prio-cycle-btn"
-                >
-                  <Text style={styles.smallButtonText}>
-                    {`Prio: ${priorityOverride === null ? 'role' : priorityOverride}`}
-                  </Text>
-                </Pressable>
-              </View>
-
-              {batchReport !== null ? (
-                <Text style={styles.eventMono} testID="dev-batch-report">
-                  {batchReport}
-                </Text>
-              ) : null}
-
-              {cycleReport !== null ? (
-                <Text style={styles.eventMono} testID="dev-cycles-report">
-                  {cycleReport}
-                </Text>
-              ) : null}
-
-              <LinkSyncPanel />
-
-              <View style={styles.buttonRow}>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={handlePttSynthStart}
-                  style={({ pressed }) => [
-                    styles.smallButton,
-                    styles.flexBtn,
-                    pressed && styles.testButtonPressed,
-                  ]}
-                  testID="dev-ptt-synth-start-btn"
-                >
-                  <Text style={styles.smallButtonText}>PTT+Voice ON</Text>
-                </Pressable>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={handlePttSynthStop}
-                  style={({ pressed }) => [
-                    styles.smallButton,
-                    styles.flexBtn,
-                    pressed && styles.testButtonPressed,
-                  ]}
-                  testID="dev-ptt-synth-stop-btn"
-                >
-                  <Text style={styles.smallButtonText}>PTT+Voice OFF</Text>
-                </Pressable>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={handleResetVoiceStats}
-                  style={({ pressed }) => [
-                    styles.smallButton,
-                    styles.flexBtn,
-                    pressed && styles.testButtonPressed,
-                  ]}
-                  testID="dev-reset-rx-btn"
-                >
-                  <Text style={styles.smallButtonText}>Reset Rx</Text>
-                </Pressable>
-              </View>
-
-              <View style={styles.buttonRow}>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={handleDevPttDown}
-                  style={({ pressed }) => [
-                    styles.smallButton,
-                    styles.flexBtn,
-                    pressed && styles.testButtonPressed,
-                  ]}
-                  testID="dev-ptt-down-btn"
-                >
-                  <Text style={styles.smallButtonText}>PTT Down</Text>
-                </Pressable>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={handleDevPttUp}
-                  style={({ pressed }) => [
-                    styles.smallButton,
-                    styles.flexBtn,
-                    pressed && styles.testButtonPressed,
-                  ]}
-                  testID="dev-ptt-up-btn"
-                >
-                  <Text style={styles.smallButtonText}>PTT Up</Text>
-                </Pressable>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={handleDevFloorTest}
-                  style={({ pressed }) => [
-                    styles.smallButton,
-                    styles.flexBtn,
-                    pressed && styles.testButtonPressed,
-                  ]}
-                  testID="dev-floor-test-btn"
-                >
-                  <Text style={styles.smallButtonText}>Floor Burst</Text>
-                </Pressable>
-              </View>
-
-              <View style={styles.buttonRow}>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={handleDevTimedPtt}
-                  style={({ pressed }) => [
-                    styles.smallButton,
-                    styles.flexBtn,
-                    pressed && styles.testButtonPressed,
-                  ]}
-                  testID="dev-ptt-timed-btn"
-                >
-                  <Text style={styles.smallButtonText}>PTT 3s→8s</Text>
-                </Pressable>
-              </View>
-
-              <NetStatsLines />
-
-              <View style={styles.buttonRow}>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={handleRefreshResources}
-                  style={({ pressed }) => [
-                    styles.smallButton,
-                    styles.flexBtn,
-                    pressed && styles.testButtonPressed,
-                  ]}
-                  testID="dev-res-snap-btn"
-                >
-                  <Text style={styles.smallButtonText}>Resource Snap</Text>
-                </Pressable>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={handleRun30EngineCycles}
-                  style={({ pressed }) => [
-                    styles.smallButton,
-                    styles.flexBtn,
-                    pressed && styles.testButtonPressed,
-                  ]}
-                  testID="dev-30-eng-cycles-btn"
-                >
-                  <Text style={styles.smallButtonText}>30x Eng</Text>
-                </Pressable>
-                <Pressable
-                  accessibilityRole="button"
-                  onPress={handleRun30LinkCycles}
-                  style={({ pressed }) => [
-                    styles.smallButton,
-                    styles.flexBtn,
-                    pressed && styles.testButtonPressed,
-                  ]}
-                  testID="dev-30-link-cycles-btn"
-                >
-                  <Text style={styles.smallButtonText}>30x Link</Text>
-                </Pressable>
-              </View>
-
-              {resourceSnapshot !== null ? (
-                <>
-                  <Text style={styles.eventMono} testID="net-res-fd-line">
-                    {`FDs(${resourceSnapshot.totalFds}): ${Object.entries(
-                      resourceSnapshot.fdsByType
-                    )
-                      .map(([k, v]) => `${k}=${v}`)
-                      .join(' ')}`}
-                  </Text>
-                  <Text style={styles.eventMono} testID="net-res-thr-line">
-                    {`Threads(${resourceSnapshot.totalThreads}): ${Object.entries(
-                      resourceSnapshot.threadsByPrefix
-                    )
-                      .map(([k, v]) => `${k}=${v}`)
-                      .join(' ')}`}
-                  </Text>
-                </>
-              ) : null}
-
-              <VoiceRxStatsList />
-
-              <Text style={styles.resultLabel}>{`LINKS (${linkState.links.length})`}</Text>
-              {linkState.links.length === 0 ? (
-                <Text style={styles.eventTimestamp} testID="net-links-empty">
-                  No active links
-                </Text>
-              ) : (
-                linkState.links.map((l) => (
-                  <View key={l.linkId} style={styles.permRow}>
-                    <Text
-                      style={[styles.eventMono, styles.flexBtn]}
-                      testID={`link-row-${l.linkId}`}
-                    >
-                      {`${l.linkId} ${l.role} ${l.state} peer=${l.shortPeerIdHex ?? '-'} tx=${l.txMessages} rx=${l.rxMessages} lastB=${l.lastRxByteLen ?? '-'}`}
-                    </Text>
-                    <Pressable
-                      accessibilityRole="button"
-                      onPress={() => {
-                        void disconnectLink(l.linkId);
-                      }}
-                      style={({ pressed }) => [
-                        styles.smallButton,
-                        pressed && styles.testButtonPressed,
-                      ]}
-                    >
-                      <Text style={styles.smallButtonText}>Disc</Text>
-                    </Pressable>
-                  </View>
-                ))
-              )}
-
-              <Text style={styles.resultLabel}>{`FLOORS (${floors.length})`}</Text>
-              {floors.length === 0 ? (
-                <Text style={styles.eventTimestamp} testID="net-floor-row-empty">
-                  All rooms IDLE
-                </Text>
-              ) : (
-                floors.map((f) => (
-                  <Text
-                    key={`floor-${f.roomId}`}
-                    style={styles.eventMono}
-                    testID={`floor-row-${f.roomId}`}
-                  >
-                    {`r=${f.roomId} ${f.status} holder=${f.holderShortIdHex ?? '-'} prio=${f.priority ?? '-'}`}
-                  </Text>
-                ))
-              )}
-
-              <Text style={styles.resultLabel}>{`PEERS (${peers.length})`}</Text>
-              {peers.length === 0 ? (
-                <Text style={styles.eventTimestamp} testID="net-peers-empty">
-                  No discovered peers
-                </Text>
-              ) : (
-                peers.map((p) => (
-                  <View key={p.peerIdHex} style={styles.permRow}>
-                    <Text
-                      style={[styles.eventMono, styles.flexBtn]}
-                      testID={`peer-row-${p.shortIdHex}`}
-                    >
-                      {`${p.peerIdHex} ${p.ip}:${p.udpPort}${p.authenticated ? ' AUTH' : ''}${p.nsdPresent ? ' NSD' : ''}${p.linkOpen ? ' LINK' : ''}${p.shortIdCollision ? ' COL' : ''}`}
-                    </Text>
-                    <Pressable
-                      accessibilityRole="button"
-                      onPress={() => {
-                        void connectPeer(p.peerIdHex);
-                      }}
-                      style={({ pressed }) => [
-                        styles.smallButton,
-                        pressed && styles.testButtonPressed,
-                      ]}
-                    >
-                      <Text style={styles.smallButtonText}>Conn</Text>
-                    </Pressable>
-                  </View>
-                ))
-              )}
-            </View>
-
-            <EngineEventsList />
           </View>
-        ) : null}
-
-        <View style={[styles.bridgeCard, styles.pingCardSpacer]}>
-          <View style={styles.bridgeHeader}>
-            <Text style={styles.bridgeTitle}>Native Engine Bridge Check</Text>
-            <Text style={styles.bridgeTag}>TEMP</Text>
-          </View>
-          <Text style={styles.bridgeSubtitle}>
-            Verifies Kotlin autolinking, synchronous ping(), and onEngineEvent delivery.
-          </Text>
-
-          <Pressable
-            accessibilityRole="button"
-            onPress={handleTestEngine}
-            style={({ pressed }) => [styles.testButton, pressed && styles.testButtonPressed]}
-          >
-            <Text style={styles.testButtonText}>Test engine</Text>
-          </Pressable>
-
-          {lastPingResult !== null ? (
-            <View style={styles.resultBox} testID="engine-ping-result">
-              <Text style={styles.resultLabel}>PING RESULT</Text>
-              <Text style={styles.resultValueSuccess}>{lastPingResult}</Text>
-            </View>
-          ) : null}
-
-          <LastEventBox />
-
-          {lastError !== null ? (
-            <View style={[styles.resultBox, styles.errorBox]} testID="engine-error-result">
-              <Text style={styles.errorLabel}>ENGINE ERROR</Text>
-              <Text style={styles.errorText}>{lastError}</Text>
-            </View>
-          ) : null}
-        </View>
-      </EmptyState>
+        </EmptyState>
+      )}
     </ScrollView>
   );
 }

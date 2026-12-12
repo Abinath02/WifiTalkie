@@ -340,6 +340,26 @@ class WtEngineModule : Module() {
       }
     }
 
+    // User PTT (not DEV-gated). Audio itself never crosses the bridge; only press/release does.
+    AsyncFunction("pttDown") { params: Map<String, Any?>, promise: Promise ->
+      val roomId = (params["roomId"] as? Number)?.toLong()
+      val priority = (params["priority"] as? Number)?.toInt()
+      if (roomId == null || roomId < 0L || roomId > 0xFFFF_FFFFL) {
+        promise.resolve(mapOf("ok" to false, "reason" to "INVALID_PARAMS"))
+        return@AsyncFunction
+      }
+      EngineRuntime.pttDown(roomId, priority) { res -> resolveNetAction(promise, res) }
+    }
+
+    AsyncFunction("pttUp") { params: Map<String, Any?>, promise: Promise ->
+      val roomId = (params["roomId"] as? Number)?.toLong()
+      if (roomId == null || roomId < 0L || roomId > 0xFFFF_FFFFL) {
+        promise.resolve(mapOf("ok" to false, "reason" to "INVALID_PARAMS"))
+        return@AsyncFunction
+      }
+      EngineRuntime.pttUp(roomId) { res -> resolveNetAction(promise, res) }
+    }
+
     AsyncFunction("devPttUp") { params: Map<String, Any?>, promise: Promise ->
       if (!isDebuggableBuild()) {
         promise.resolve(mapOf("ok" to false, "reason" to "DEV_ONLY"))

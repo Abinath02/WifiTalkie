@@ -11,6 +11,7 @@ export type {
   DevCryptoNegativeCase,
   DevCryptoRecordCase,
   DevPttDownParams,
+  PttParams,
   DevPttUpParams,
   DevSendFloorTestParams,
   DevSyntheticVoiceParams,

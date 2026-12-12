@@ -13,6 +13,7 @@ import WtEngineModule, {
   type DevCryptoRecordCase,
   type DevPttDownParams,
   type DevPttUpParams,
+  type PttParams,
   type DevSendFloorTestParams,
   type DevSyntheticVoiceParams,
   type EngineAudioStats,
@@ -668,6 +669,38 @@ export async function devEnginePttUp(params: DevPttUpParams): Promise<EngineNetA
     return normalizeNetActionResult(raw);
   } catch (err) {
     log.error('devPttUp threw', {
+      message: err instanceof Error ? err.message : String(err),
+    });
+    return { ok: false, reason: 'BRIDGE_ERROR' };
+  }
+}
+
+/** User PTT press for `roomId`. Fails with `NO_ROOM_KEY` if the engine holds no key for it. */
+export async function enginePttDown(params: PttParams): Promise<EngineNetActionResult> {
+  if (!WtEngineModule || typeof WtEngineModule.pttDown !== 'function') {
+    return { ok: false, reason: 'BRIDGE_UNAVAILABLE' };
+  }
+  try {
+    const raw = await WtEngineModule.pttDown(params);
+    return normalizeNetActionResult(raw);
+  } catch (err) {
+    log.error('pttDown threw', {
+      message: err instanceof Error ? err.message : String(err),
+    });
+    return { ok: false, reason: 'BRIDGE_ERROR' };
+  }
+}
+
+/** User PTT release for `roomId`. */
+export async function enginePttUp(params: PttParams): Promise<EngineNetActionResult> {
+  if (!WtEngineModule || typeof WtEngineModule.pttUp !== 'function') {
+    return { ok: false, reason: 'BRIDGE_UNAVAILABLE' };
+  }
+  try {
+    const raw = await WtEngineModule.pttUp({ roomId: params.roomId });
+    return normalizeNetActionResult(raw);
+  } catch (err) {
+    log.error('pttUp threw', {
       message: err instanceof Error ? err.message : String(err),
     });
     return { ok: false, reason: 'BRIDGE_ERROR' };

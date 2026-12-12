@@ -614,19 +614,45 @@ object EngineRuntime {
       }, delay)
       return onComplete(NetActionResult.Ok)
     }
-    handler.post {
-      val core = engineCore
-      if (core == null || !netActive.get()) {
-        onComplete(NetActionResult.Err("ENGINE_NOT_RUNNING"))
-        return@post
-      }
-      val now = monoClock.nowMs()
-      core.pttDown(roomId, priority, now)
-      tickScheduler?.reschedule()
-      emitFloorEventIfPresentOnEngineThread(roomId)
-      refreshAndMaybeEmitStatsOnEngineThread(now, force = true)
-      onComplete(NetActionResult.Ok)
+    handler.post { onComplete(pressOnEngineThread(roomId, priority, requireRoomKey = false)) }
+  }
+
+  /**
+   * User PTT press (not DEV-gated). Fails with `NO_ROOM_KEY` when the room has no key, so the
+   * UI never shows "talking" for a room nobody can hear.
+   */
+  fun pttDown(roomId: Long, priority: Int?, onComplete: (NetActionResult) -> Unit) {
+    val handler = synchronized(guard) { engineHandler }
+    if (handler == null || !netActive.get()) {
+      return onComplete(NetActionResult.Err("ENGINE_NOT_RUNNING"))
     }
+    if (localIdentity == null) {
+      return onComplete(NetActionResult.Err("IDENTITY_NOT_SET"))
+    }
+    handler.post { onComplete(pressOnEngineThread(roomId, priority, requireRoomKey = true)) }
+  }
+
+  /** User PTT release (not DEV-gated). */
+  fun pttUp(roomId: Long, onComplete: (NetActionResult) -> Unit) = devPttUp(roomId, onComplete)
+
+  private fun pressOnEngineThread(
+    roomId: Long,
+    priority: Int?,
+    requireRoomKey: Boolean
+  ): NetActionResult {
+    val core = engineCore
+    if (core == null || !netActive.get()) {
+      return NetActionResult.Err("ENGINE_NOT_RUNNING")
+    }
+    if (requireRoomKey && !core.hasRoomKey(roomId)) {
+      return NetActionResult.Err("NO_ROOM_KEY")
+    }
+    val now = monoClock.nowMs()
+    core.pttDown(roomId, priority, now)
+    tickScheduler?.reschedule()
+    emitFloorEventIfPresentOnEngineThread(roomId)
+    refreshAndMaybeEmitStatsOnEngineThread(now, force = true)
+    return NetActionResult.Ok
   }
 
   fun devPttUp(roomId: Long, onComplete: (NetActionResult) -> Unit) {
