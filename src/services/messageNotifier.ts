@@ -1,3 +1,5 @@
+import { parseSosText } from '../core/sos';
+
 import type { PublicTimelineMessage } from './chat';
 
 /** Alert to post for one channel; `key` keeps one notification per channel. */
@@ -105,7 +107,8 @@ export class MessageNotifier {
     const gen = this.generation;
     for (const roomId of await this.deps.roomIds()) {
       const fresh = (await this.deps.latest(roomId)).filter(
-        (m) => !m.isSelf && !this.seen.has(m.entryHashPrefix)
+        // SOS has its own alarm (ADR-042).
+        (m) => !m.isSelf && !this.seen.has(m.entryHashPrefix) && parseSosText(m.text) === null
       );
       if (gen !== this.generation || !this.background) return;
       if (fresh.length === 0) continue;

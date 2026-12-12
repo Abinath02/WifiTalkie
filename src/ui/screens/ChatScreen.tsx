@@ -13,6 +13,7 @@ import {
 } from 'react-native';
 
 import { ENTRY_MAX_PAYLOAD } from '../../core/log';
+import { parseSosText, sosDisplayText } from '../../core/sos';
 import { chatService, type PublicTimelineMessage } from '../../services/chat';
 import { useSelectedChannel } from '../../state/useChannelStore';
 import { useChatStore } from '../../state/useChatStore';
@@ -118,15 +119,24 @@ export function ChatScreen() {
     }
   };
 
-  const renderItem = ({ item }: { item: PublicTimelineMessage }) => (
-    <View style={[styles.bubble, item.isSelf ? styles.bubbleSelf : styles.bubbleOther]}>
-      {item.isSelf ? null : <Text style={styles.author}>{authorLabel(item)}</Text>}
-      <Text style={styles.body} selectable>
-        {item.text}
-      </Text>
-      <Text style={styles.time}>{formatMessageTime(item.claimedAt, nowMs)}</Text>
-    </View>
-  );
+  const renderItem = ({ item }: { item: PublicTimelineMessage }) => {
+    const sos = parseSosText(item.text);
+    return (
+      <View
+        style={[
+          styles.bubble,
+          item.isSelf ? styles.bubbleSelf : styles.bubbleOther,
+          sos?.kind === 'sos' ? styles.bubbleSos : null,
+        ]}
+      >
+        {item.isSelf ? null : <Text style={styles.author}>{authorLabel(item)}</Text>}
+        <Text style={[styles.body, sos?.kind === 'sos' ? styles.bodySos : null]} selectable>
+          {sos === null ? item.text : sosDisplayText(item.text)}
+        </Text>
+        <Text style={styles.time}>{formatMessageTime(item.claimedAt, nowMs)}</Text>
+      </View>
+    );
+  };
 
   return (
     <View
@@ -242,6 +252,15 @@ const styles = StyleSheet.create({
   bubbleSelf: {
     alignSelf: 'flex-end',
     backgroundColor: theme.colors.accentCyanDim,
+  },
+  bubbleSos: {
+    backgroundColor: theme.colors.dangerSosDim,
+    borderColor: theme.colors.dangerSos,
+    borderWidth: 1,
+  },
+  bodySos: {
+    color: theme.colors.textPrimary,
+    fontWeight: '700',
   },
   bubbleOther: {
     alignSelf: 'flex-start',

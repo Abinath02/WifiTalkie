@@ -1,5 +1,7 @@
 import { create } from 'zustand';
 
+import { FloorPriority } from '../core/protocol';
+
 import {
   createEmptyNetSnapshot,
   devEnginePttDown,
@@ -38,6 +40,8 @@ import {
   requestRecordAudioPermission,
   type PermissionRequestOutcome,
 } from '../services/permissions';
+
+import { useSosStore } from './useSosStore';
 
 const MAX_RECENT_EVENTS = 20;
 
@@ -452,7 +456,9 @@ export const useEngineStore = create<PublicEngineStoreState>((set, get) => ({
   },
 
   pttDown: async (roomId) => {
-    const res = await enginePttDown({ roomId });
+    // While this phone's SOS is active, talk preempts everyone (ADR-042).
+    const priority = useSosStore.getState().own !== null ? FloorPriority.EMERGENCY : undefined;
+    const res = await enginePttDown(priority === undefined ? { roomId } : { roomId, priority });
     if (!res.ok) {
       set({ lastNetReason: res.reason });
     }

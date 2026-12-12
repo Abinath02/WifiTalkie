@@ -125,6 +125,9 @@ export function formatEventLine(event: EngineEventPayload): string {
   if (event.type === 'networkChanged') {
     return `net · ${event.available ? 'up' : 'down'}${event.boundAddress ? ` (${event.boundAddress})` : ''}`;
   }
+  if (event.type === 'safety') {
+    return `safety · ${event.state} (${event.reason})`;
+  }
   return `error · ${event.code} · ${event.message}`;
 }
 

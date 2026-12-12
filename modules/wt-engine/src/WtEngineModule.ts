@@ -48,6 +48,15 @@ declare class WtEngineNativeModule extends NativeModule<WtEngineModuleEvents> {
   setPeerAuthenticated(params: SetPeerAuthenticatedParams): Promise<EngineNetActionResult>;
   getPttFeedbackOptions(): PttFeedbackOptions;
   setPttFeedbackOptions(params: Partial<PttFeedbackOptions>): Promise<PttFeedbackOptions>;
+  getManDownEnabled(): boolean;
+  setManDownEnabled(params: { enabled: boolean }): Promise<EngineNetActionResult>;
+  safetyImOk(): boolean;
+  postSosAlarm(params: {
+    key: number;
+    title: string;
+    text: string;
+  }): Promise<EngineNetActionResult>;
+  cancelSosAlarm(key: number): boolean;
   getPowerSaver(): boolean;
   setPowerSaver(params: {
     enabled: boolean;
