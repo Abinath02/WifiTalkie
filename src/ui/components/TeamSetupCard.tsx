@@ -1,5 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { Alert, Pressable, Share, StyleSheet, Text, TextInput, View } from 'react-native';
+import {
+  Alert,
+  Pressable,
+  Share,
+  StyleSheet,
+  Text,
+  TextInput,
+  useWindowDimensions,
+  View,
+} from 'react-native';
 
 import { MemberRole, type MemberRoleValue } from '../../core/identity';
 import { copyTextToClipboard, readTextFromClipboard } from '../../services/clipboard';
@@ -9,6 +18,9 @@ import { useIdentityStore } from '../../state/useIdentityStore';
 import { useMembersStore } from '../../state/useMembersStore';
 import { theme } from '../theme';
 import { describeChannelEpochs } from './channelsView';
+import { QrCode } from './QrCode';
+import { QrScanner } from './QrScanner';
+import type { QrCodeKind } from './qrView';
 import { deriveTeamStage, wrongCodeMessage } from './teamSetupView';
 
 const { colors, spacing, radii, typography } = theme;
@@ -41,7 +53,12 @@ export function TeamSetupCard() {
       {stage === 'none' ? <NoTeam /> : null}
       {stage === 'joining' ? <Joining /> : null}
       {stage === 'admin' ? <AdminTeam /> : null}
-      {stage === 'member' ? <TeamInfo /> : null}
+      {stage === 'member' ? (
+        <>
+          <TeamInfo />
+          <RestoreAdmin />
+        </>
+      ) : null}
       {storeError ? (
         <Pressable onPress={clearError} testID="team-error">
           <Text style={styles.error}>{storeError.message}</Text>
@@ -129,6 +146,7 @@ function PasteInvite() {
         label="Invite code from your admin"
         value={code}
         onChange={setCode}
+        scanKind="invite"
         testID="team-invite-input"
       />
       {localError ? <Text style={styles.error}>{localError}</Text> : null}
@@ -218,6 +236,7 @@ function Joining() {
         label="Welcome code"
         value={welcome}
         onChange={setWelcome}
+        scanKind="welcome"
         testID="team-welcome-input"
       />
       {localError ? <Text style={styles.error}>{localError}</Text> : null}
@@ -303,6 +322,7 @@ function AdminTeam() {
       <Text style={styles.step}>Add a member</Text>
       <PasteField
         label="Their join request"
+        scanKind="joinRequest"
         value={request}
         onChange={(v) => {
           setRequest(v);
@@ -352,6 +372,8 @@ function AdminTeam() {
         </Text>
       ) : null}
 
+      <AdminBackup />
+
       <Text style={styles.step}>Room key</Text>
       <Text style={styles.hint}>
         Rotate after removing a member or if a phone may have been lost. Removing a member rotates
@@ -368,6 +390,124 @@ function AdminTeam() {
           {rotateNote}
         </Text>
       ) : null}
+    </View>
+  );
+}
+
+/**
+ * Admin key backup (ADR-040): an encrypted copy of the team root key plus a one-time recovery
+ * code. Either alone is useless; together they let a teammate's phone take over as admin.
+ * The recovery code lives only in this component's state and is cleared on Done / unmount.
+ */
+function AdminBackup() {
+  const exportBackup = useIdentityStore((s) => s.exportRootBackupRecoveryCode);
+  const [backupText, setBackupText] = useState<string | null>(null);
+  const [recoveryCode, setRecoveryCode] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const create = async () => {
+    setError(null);
+    const res = await exportBackup();
+    if (!res.ok) {
+      setError(res.error.message);
+      return;
+    }
+    setBackupText(res.value.backupText);
+    setRecoveryCode(res.value.recoveryCode);
+  };
+
+  const done = () => {
+    setBackupText(null);
+    setRecoveryCode(null);
+  };
+
+  return (
+    <View>
+      <Text style={styles.step}>Admin key backup</Text>
+      <Text style={styles.hint}>
+        If this phone is lost, a teammate&apos;s phone can become admin with the backup and its
+        recovery code. Keep them in different places.
+      </Text>
+      {backupText === null ? (
+        <PrimaryButton
+          label="Create backup"
+          onPress={() => void create()}
+          testID="team-backup-create-btn"
+        />
+      ) : (
+        <>
+          <CodeBox label="Encrypted backup" code={backupText} testID="team-backup-code" />
+          <View style={styles.codeBox} testID="team-backup-recovery">
+            <Text style={styles.label}>Recovery code — write it down now</Text>
+            <Text style={styles.recovery} selectable testID="team-backup-recovery-code">
+              {recoveryCode}
+            </Text>
+            <Text style={styles.hint}>It is shown only once and is not stored on this phone.</Text>
+          </View>
+          <PrimaryButton label="Done" onPress={done} testID="team-backup-done-btn" />
+        </>
+      )}
+      {error ? <Text style={styles.error}>{error}</Text> : null}
+    </View>
+  );
+}
+
+/** Member side (ADR-040): take over as admin with the admin's backup and recovery code. */
+function RestoreAdmin() {
+  const importBackup = useIdentityStore((s) => s.importRootBackupText);
+  const [open, setOpen] = useState(false);
+  const [backup, setBackup] = useState('');
+  const [code, setCode] = useState('');
+  const [localError, setLocalError] = useState<string | null>(null);
+
+  if (!open) {
+    return <LinkButton label="Restore admin key from a backup" onPress={() => setOpen(true)} />;
+  }
+
+  const restore = async () => {
+    const wrong = backup.trim().startsWith('WTB1:') ? null : 'That is not an admin key backup.';
+    setLocalError(wrong);
+    if (wrong !== null) return;
+    if (await importBackup(backup.trim(), { kind: 'recoveryCode', code: code.trim() })) {
+      setCode('');
+      setBackup('');
+      setOpen(false);
+    }
+  };
+
+  return (
+    <View>
+      <Text style={styles.step}>Restore admin key</Text>
+      <Text style={styles.hint}>
+        Only for your own team: a backup from another team is refused.
+      </Text>
+      <PasteField
+        label="Admin backup"
+        value={backup}
+        onChange={setBackup}
+        scanKind="backup"
+        testID="team-restore-backup-input"
+      />
+      <View style={styles.field}>
+        <Text style={styles.label}>Recovery code</Text>
+        <TextInput
+          value={code}
+          onChangeText={setCode}
+          autoCapitalize="characters"
+          autoCorrect={false}
+          placeholder="XXXX-XXXX-…"
+          placeholderTextColor={colors.textMuted}
+          style={styles.input}
+          testID="team-restore-code-input"
+        />
+      </View>
+      {localError ? <Text style={styles.error}>{localError}</Text> : null}
+      <PrimaryButton
+        label="Restore admin key"
+        disabled={backup.trim().length === 0 || code.trim().length === 0}
+        onPress={() => void restore()}
+        testID="team-restore-btn"
+      />
     </View>
   );
 }
@@ -395,13 +535,28 @@ function TeamInfo() {
 
 function CodeBox({ label, code, testID }: { label: string; code: string; testID: string }) {
   const [copied, setCopied] = useState(false);
+  const [showQr, setShowQr] = useState(true);
+  const { width } = useWindowDimensions();
+  // Card + box padding on both sides; a bigger QR is easier for the other camera to read.
+  const qrSize = Math.min(width - spacing.md * 6, 420);
   return (
     <View style={styles.codeBox} testID={testID}>
       <Text style={styles.label}>{label}</Text>
+      {showQr ? (
+        <>
+          <Text style={styles.hint}>Let the other phone scan this, or copy / share the text.</Text>
+          <QrCode text={code} size={qrSize} testID={`${testID}-qr`} />
+        </>
+      ) : null}
       <Text style={styles.code} numberOfLines={3} selectable>
         {code}
       </Text>
       <View style={styles.row}>
+        <SmallButton
+          label={showQr ? 'Hide QR' : 'Show QR'}
+          onPress={() => setShowQr((v) => !v)}
+          testID={`${testID}-qr-toggle`}
+        />
         <SmallButton
           label={copied ? 'Copied' : 'Copy'}
           onPress={() => void copyTextToClipboard(code).then(() => setCopied(true))}
@@ -422,7 +577,10 @@ function PasteField(props: {
   value: string;
   onChange: (v: string) => void;
   testID: string;
+  /** Offers a QR scanner for this kind of code (ADR-040). */
+  scanKind?: QrCodeKind;
 }) {
+  const [scanning, setScanning] = useState(false);
   return (
     <View style={styles.field}>
       <Text style={styles.label}>{props.label}</Text>
@@ -442,7 +600,23 @@ function PasteField(props: {
           onPress={() => void readTextFromClipboard().then((t) => props.onChange(t.trim()))}
           testID={`${props.testID}-paste`}
         />
+        {props.scanKind ? (
+          <SmallButton
+            label="Scan"
+            onPress={() => setScanning(true)}
+            testID={`${props.testID}-scan`}
+          />
+        ) : null}
       </View>
+      {props.scanKind ? (
+        <QrScanner
+          visible={scanning}
+          expected={props.scanKind}
+          title={`Scan ${props.label.toLowerCase()}`}
+          onScanned={props.onChange}
+          onClose={() => setScanning(false)}
+        />
+      ) : null}
     </View>
   );
 }
@@ -561,6 +735,13 @@ const styles = StyleSheet.create({
     borderRadius: radii.md,
     padding: spacing.md,
     marginTop: spacing.sm,
+  },
+  recovery: {
+    fontFamily: 'monospace',
+    fontSize: 20,
+    letterSpacing: 1,
+    color: colors.textPrimary,
+    marginTop: spacing.xs,
   },
   codeBox: {
     backgroundColor: colors.surfaceElevated,

@@ -700,3 +700,38 @@ Running record of significant architectural, tooling, and platform decisions.
   - The release key has not been created yet; that is the user's step.
   - The APK carries every ABI; an arm64-only split would roughly halve it.
   - Chat has no unread badges, and no delivery or read marks.
+
+## ADR-040: QR Onboarding and Admin Key Backup in the App (`qr-onboarding`, roadmap step 6 + rest of step 3)
+
+- **Date**: 2026-12-12
+- **Status**: Accepted
+- **Context**: Team onboarding (ADR-034) moved three text codes by copy/paste. That is slow in the field, and a long code is easy to send to the wrong place. Admin key backup and restore were only in the DEV identity screen, so a release build had no way to recover a team if the admin phone was lost.
+- **Decision**:
+  - **QR display.**
+    - Every onboarding code box (invite, join request, welcome) shows its code as a QR by default, with Hide/Show, Copy and Share kept.
+    - The matrix comes from `qrcode-generator` (MIT, pure JS) with byte mode and error-correction level L, for the most capacity on a screen.
+    - The QR is drawn with plain RN views, one view per same-colour run in each row, so it needs no SVG dependency.
+    - A code too long for version 40 falls back to Copy/Share with a message. Even the largest welcome code (8 channels, about 2.8k chars) fits.
+  - **QR scan.**
+    - Paste fields get a **Scan** button that opens `QrScanner`, a full-screen `expo-camera` `CameraView` limited to QR.
+    - The scanner accepts only the expected prefix (`WTINV1:`, `WTREQ1:`, `WTWEL1:`, `WTB1:`) and names the wrong kind otherwise.
+    - The scanned text goes into the same field as a pasted code, so verification is unchanged: a QR is only a transport.
+    - Camera is a runtime permission, asked when the scanner opens. When it is denied, the user can still paste the code.
+    - `app.json`: adds `CAMERA` and the expo-camera plugin with microphone and record-audio turned off.
+  - **Admin key backup (admin).**
+    - Settings → Team has **Create backup**: an encrypted root-key backup (`WTB1:`, recovery-code KDF, existing backup crypto) shown as QR/text, plus the one-time recovery code.
+    - The recovery code lives only in component state. It is cleared on **Done** and is never in zustand, logs or storage.
+  - **Restore (member).**
+    - **Restore admin key from a backup** takes the backup (paste or scan) and the recovery code.
+    - A backup from another team is refused, because the identity service checks it against the pinned root.
+- **Tests**: new `qrView` tests (matrix shape and finder corners, 8-channel welcome fits, oversize refused, row runs, scan kind check). jest 235/235, tsc and lint clean.
+- **Device check** (release APK, A16 + A21s):
+  - The invite QR renders. A screenshot decoded on the PC gives the exact invite text (QR version 4, contains the team name).
+  - The backup QR decodes to the `WTB1:` text (version 6).
+  - The recovery code is shown, then gone after Done.
+  - On B, a wrong kind of code and a bad backup are both refused, and B stays a member.
+  - Scan opens the camera permission prompt.
+- **Not verified**:
+  - A real camera scan phone-to-phone (the camera permission was not granted from the PC).
+  - A full successful restore on a phone, which would have made B an admin. That path is covered by the identity service tests.
+  - `npx expo prebuild` with the new plugin entry.
