@@ -554,3 +554,36 @@ Running record of significant architectural, tooling, and platform decisions.
   - **The room key is not rotated.** A revoked device keeps its copy of the room key. While in range it could still decrypt voice and floor traffic that is encrypted with the room key. Revocation stops links, chat sync and roster presence, not eavesdropping. The next slice is key rotation: `IdentityService.rotateRoomKey` exists, but rotated keys are not yet sent to members.
   - A revoked device is not told it was removed, because its links are refused, so its own UI still shows it in the team.
   - A teammate who is offline learns of the revocation on its next sync with anyone who has it.
+
+## ADR-036: Room Key Rotation Delivery over the KEYS Link Channel (`key-rotation`, step 5d slice 9)
+
+- **Date**: 2026-12-12
+- **Status**: Accepted
+- **Context**: ADR-035 revokes a member but leaves them holding the room key. `IdentityService.rotateRoomKey` already created KeyGrants, but nothing delivered them to members. KeyGrants are root-signed and encrypted to one recipient's agreement key, so they are safe to pass through any teammate.
+- **Decision**:
+  1. **Wire.** A new link channel `KEYS` (0x05) carries `version(1) | count(1) | count × KeyGrant(214)`, with at most 250 grants per message. The chat log format is unchanged.
+  2. **Core.** `inspectKeyGrant` checks length, version, team and the root signature without decrypting, so relays can verify grants. `IdentityService` adds:
+     - `createCurrentKeyGrants(certs)` (admin): grants of the current epochs.
+     - `rotateAllRoomKeys(certs)` (admin): rotates every room key and returns grants of the new epochs. Self and invalid certs are skipped.
+     - `acceptKeyGrant(bytes)` (member): opens a grant and stores the key. The old epoch is kept as previous, so talk from teammates still on it decodes. A repeat or older grant is a no-op.
+  3. **KeyDistributionService.** Every phone keeps an in-memory mailbox holding the latest epoch per (room, recipient).
+     - **New link:** the phone sends its whole mailbox.
+     - **New grant learned:** forwarded to every other link.
+     - **Grant addressed to this device:** accepted, then `LinkService.refreshRoomKeys()` pushes the held epochs to the native engine.
+     - **Admin, on every link-up:** refills the mailbox with current-epoch grants for the whole roster, so an admin restart loses nothing.
+     - Work is serialized on one queue.
+  4. **Triggers.** Settings → Team (admin) gets a **Rotate room key** button with a confirm. **Removing a member rotates automatically.** The Team card shows the room key epoch and refreshes when a grant arrives.
+  5. **Native.** No change. Packets already carry `keyEpoch`, RX looks keys up by epoch, and TX uses the current one.
+- **Device result** (A16 admin + A21s member, 2026-12-12):
+  - **Live:** A rotated 1→2. B logged `Accepted room key grant {epoch 2}` and pushed it about 1.7 s later. Both showed key fingerprint `dc551f8d`. PTT worked both ways on epoch 2 (A→B played=116, B→A played=124). A later 2→3 rotation also reached B live.
+  - **Offline:** B's app was force-stopped, and A rotated 3→4. On relaunch B still showed epoch 3. After going online, B accepted epoch 4 from A's refilled mailbox (fingerprint `33031a96`).
+  - Voice decoded on epoch 4 whenever the floor bug below did not interfere (B→A rcv=140 after A restarted; A→B rcv=131 after B restarted).
+- **Bug found (pre-existing, not caused by this slice)**:
+  - `FloorReducer.localFloorSeq` restarts at 0 on every engine start, but peers remember each sender's last floorSeq as "ended".
+  - So after **one** phone restarts its app, the other phone ignores its FLOOR START as stale and drops its voice as `after_stop`. This lasts until the restarted phone's floorSeq passes the remembered one.
+  - Seen as `VOICE RX ACCT drops=after_stop=253` on A after B relaunched. It goes away when both phones restart. This needs an engine fix (next slice).
+- **Limits**:
+  - Relaying needs a path through teammates who are online. A member who meets nobody who holds its grant cannot hear new-epoch talk.
+  - The mailbox is in memory. Only the admin can rebuild it after a restart; relays lose theirs.
+  - A key epoch is one byte and wraps after 255 rotations (`isNewerEpoch` handles the wrap).
+  - Grants for a member go to every link, which is fine for small teams.

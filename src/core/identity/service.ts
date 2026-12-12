@@ -912,9 +912,189 @@ export class IdentityService {
     return { ok: true, value: revocation };
   }
 
+  /** Verified certs of `certs`, minus this device and anything that fails to verify. */
+  private filterRecipientCerts(
+    certs: readonly Uint8Array[],
+    rootPub: Uint8Array,
+    selfPeerId: Uint8Array | null
+  ): { peerId: Uint8Array; agreementPub: Uint8Array; bytes: Uint8Array }[] {
+    const nowSec = clampU32(this.clock.nowSec());
+    const out: { peerId: Uint8Array; agreementPub: Uint8Array; bytes: Uint8Array }[] = [];
+    const seen = new Set<string>();
+    for (const bytes of certs) {
+      const v = verifyCert(bytes, rootPub, nowSec);
+      if (!v.ok) {
+        continue;
+      }
+      const hex = bytesToHex(v.cert.peerId);
+      if (seen.has(hex) || (selfPeerId !== null && constantTimeEqual(v.cert.peerId, selfPeerId))) {
+        continue;
+      }
+      seen.add(hex);
+      out.push({ peerId: v.cert.peerId, agreementPub: v.cert.agreementPub, bytes });
+    }
+    return out;
+  }
+
   /**
-   * Returns strictly PUBLIC identity state (zero private seeds or room keys).
-   * If any persisted entry is corrupted, returns STORAGE_CORRUPTED without partially loading.
+   * Admin-only (ADR-036): KeyGrants for the CURRENT epoch of every room, one per verified
+   * recipient (self and invalid certs skipped). Used to (re)deliver keys after a rotation.
+   */
+  public async createCurrentKeyGrants(
+    recipientCerts: readonly Uint8Array[]
+  ): Promise<IdentityResult<Uint8Array[]>> {
+    const rootSeedRes = await this.readRootSeed();
+    if (!rootSeedRes.ok) {
+      return rootSeedRes;
+    }
+    if (rootSeedRes.value === null) {
+      return err('NOT_ADMIN', 'Admin root seed is not present on this device');
+    }
+    const root = teamRootFromSeed(rootSeedRes.value);
+    const keyringRes = await this.readKeyring();
+    if (!keyringRes.ok) {
+      return keyringRes;
+    }
+    if (keyringRes.value === null) {
+      return err('STORAGE_CORRUPTED', 'Admin room keyring is missing');
+    }
+    const deviceRes = await this.readDeviceIdentityIfPresent();
+    if (!deviceRes.ok) {
+      return deviceRes;
+    }
+    const recipients = this.filterRecipientCerts(
+      recipientCerts,
+      root.publicKey,
+      deviceRes.value?.peerId ?? null
+    );
+    const grants: Uint8Array[] = [];
+    for (const roomId of keyringRes.value.listRoomIds()) {
+      const current = keyringRes.value.getCurrent(roomId);
+      if (current === null) {
+        continue;
+      }
+      for (const r of recipients) {
+        try {
+          grants.push(
+            createKeyGrant(
+              {
+                teamId: root.teamId,
+                roomId,
+                keyEpoch: current.keyEpoch,
+                recipientPeerId: r.peerId,
+                recipientAgreementPub: r.agreementPub,
+                roomKey: current.key,
+              },
+              root.privateKey,
+              this.rng
+            )
+          );
+        } catch {
+          return err('KEYGRANT_FAILED', 'Failed to wrap room key for recipient');
+        }
+      }
+    }
+    return { ok: true, value: grants };
+  }
+
+  /**
+   * Admin-only (ADR-036): rotates every room key and returns grants of the new epochs for the
+   * verified recipients (self and invalid certs skipped).
+   */
+  public async rotateAllRoomKeys(
+    recipientCerts: readonly Uint8Array[]
+  ): Promise<
+    IdentityResult<{ rooms: { roomId: number; keyEpoch: number }[]; grants: Uint8Array[] }>
+  > {
+    const rootSeedRes = await this.readRootSeed();
+    if (!rootSeedRes.ok) {
+      return rootSeedRes;
+    }
+    if (rootSeedRes.value === null) {
+      return err('NOT_ADMIN', 'Admin root seed is not present on this device');
+    }
+    const root = teamRootFromSeed(rootSeedRes.value);
+    const keyringRes = await this.readKeyring();
+    if (!keyringRes.ok) {
+      return keyringRes;
+    }
+    if (keyringRes.value === null) {
+      return err('STORAGE_CORRUPTED', 'Admin room keyring is missing');
+    }
+    const deviceRes = await this.readDeviceIdentityIfPresent();
+    if (!deviceRes.ok) {
+      return deviceRes;
+    }
+    const recipients = this.filterRecipientCerts(
+      recipientCerts,
+      root.publicKey,
+      deviceRes.value?.peerId ?? null
+    ).map((r) => r.bytes);
+    const rooms: { roomId: number; keyEpoch: number }[] = [];
+    const grants: Uint8Array[] = [];
+    for (const roomId of keyringRes.value.listRoomIds()) {
+      const rotated = await this.rotateRoomKey(roomId, recipients);
+      if (!rotated.ok) {
+        return rotated;
+      }
+      rooms.push({ roomId, keyEpoch: rotated.value.keyEpoch });
+      grants.push(...rotated.value.grants);
+    }
+    return { ok: true, value: { rooms, grants } };
+  }
+
+  /**
+   * Member side (ADR-036): opens a KeyGrant addressed to this device (root-signed, team-bound)
+   * and stores its room key. `changed` is false when that epoch was already held or is older
+   * than both held epochs.
+   */
+  public async acceptKeyGrant(
+    bytes: Uint8Array
+  ): Promise<IdentityResult<{ changed: boolean; roomId: number; keyEpoch: number }>> {
+    const deviceRes = await this.readDeviceIdentityIfPresent();
+    if (!deviceRes.ok) {
+      return deviceRes;
+    }
+    if (deviceRes.value === null) {
+      return err('NO_PINNED_TEAM', 'No device identity');
+    }
+    const pinnedRes = await this.readPinnedInvite();
+    if (!pinnedRes.ok) {
+      return pinnedRes;
+    }
+    const certRes = await this.readOwnCertBytes();
+    if (!certRes.ok) {
+      return certRes;
+    }
+    if (pinnedRes.value === null || certRes.value === null) {
+      return err('NO_PINNED_TEAM', 'Not a member of a team');
+    }
+    const opened = openKeyGrant(bytes, deviceRes.value, pinnedRes.value.rootPub);
+    if (!opened.ok) {
+      return err('KEYGRANT_FAILED', 'KeyGrant failed verification or decryption', opened.reason);
+    }
+    const { roomId, keyEpoch, roomKey } = opened.grant;
+    const keyringRes = await this.readKeyring();
+    if (!keyringRes.ok) {
+      return keyringRes;
+    }
+    const keyring = keyringRes.value ?? new RoomKeyring();
+    const before = keyring.getKey(roomId, keyEpoch);
+    if (before !== null && constantTimeEqual(before, roomKey)) {
+      return { ok: true, value: { changed: false, roomId, keyEpoch } };
+    }
+    keyring.setKey(roomId, keyEpoch, roomKey);
+    const after = keyring.getKey(roomId, keyEpoch);
+    if (after === null) {
+      return { ok: true, value: { changed: false, roomId, keyEpoch } }; // older than both held
+    }
+    await this.store.set(IDENTITY_STORAGE_KEYS.TEAM_KEYRING, encodeKeyring(keyring));
+    this.logger.info('Accepted room key grant', { roomId, keyEpoch });
+    return { ok: true, value: { changed: true, roomId, keyEpoch } };
+  }
+
+  /**
+   * Returns strictly PUBLIC identity state (zero private seeds or room keys).   * If any persisted entry is corrupted, returns STORAGE_CORRUPTED without partially loading.
    */
   public async getPublicState(): Promise<IdentityResult<PublicIdentityState>> {
     const deviceRes = await this.readDeviceIdentityIfPresent();

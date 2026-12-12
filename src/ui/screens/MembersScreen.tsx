@@ -46,7 +46,7 @@ export function MembersScreen() {
     (row: MemberRow) => {
       Alert.alert(
         `Remove ${row.name}?`,
-        `They will no longer be able to connect to ${publicState?.teamName ?? 'the team'}. Every teammate learns this when they next sync. This cannot be undone; to come back they need a new invite.`,
+        `They will no longer be able to connect to ${publicState?.teamName ?? 'the team'}. Every teammate learns this when they next sync, and the room key is replaced. This cannot be undone; to come back they need a new invite.`,
         [
           { text: 'Cancel', style: 'cancel' },
           {

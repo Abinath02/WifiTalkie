@@ -641,6 +641,22 @@ export class ChatService {
     return { ok: true, value: added.status !== 'DUPLICATE' };
   }
 
+  /** Cert bytes of every verified, non-revoked member (self included; public data). */
+  public async getMemberCertBytes(): Promise<Uint8Array[]> {
+    const ctx = await this.ensureIdentityContext();
+    const dir = this.directory;
+    if (!ctx.ok || !ctx.value || dir === null) {
+      return [];
+    }
+    const out: Uint8Array[] = [];
+    for (const cert of dir.listMembers()) {
+      const raw = dir.getCertBytes(cert.peerId);
+      if (raw !== null) {
+        out.push(raw);
+      }
+    }
+    return out;
+  }
   /** Every verified revocation record held locally (public bytes). */
   public async getRevocationBytes(): Promise<Uint8Array[]> {
     const ctx = await this.ensureIdentityContext();
