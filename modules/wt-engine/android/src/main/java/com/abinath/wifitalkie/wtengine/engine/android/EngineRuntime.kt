@@ -13,8 +13,10 @@ import androidx.core.content.ContextCompat
 import com.abinath.wifitalkie.wtengine.engine.android.audio.AudioPipeline
 import com.abinath.wifitalkie.wtengine.engine.android.floor.PrefsFloorSeqStore
 import com.abinath.wifitalkie.wtengine.engine.android.audio.CuePlayer
+import com.abinath.wifitalkie.wtengine.engine.android.audio.ListenRoomPrefs
 import com.abinath.wifitalkie.wtengine.engine.core.audio.FloorCue
 import com.abinath.wifitalkie.wtengine.engine.core.audio.FloorCueTracker
+import com.abinath.wifitalkie.wtengine.engine.core.audio.ListenRoomFilter
 import com.abinath.wifitalkie.wtengine.engine.android.net.EventThrottler
 import com.abinath.wifitalkie.wtengine.engine.android.net.NsdAdapter
 import com.abinath.wifitalkie.wtengine.engine.android.net.TcpConnectResult
@@ -126,6 +128,8 @@ object EngineRuntime {
   // PTT cues (ADR-031): engine thread only.
   private val floorCues = FloorCueTracker()
   private var cuePlayer: CuePlayer? = null
+  // Channel this phone plays (ADR-038); null = every room. Written from any thread.
+  @Volatile private var listenRoomId: Long? = null
 
   @Volatile
   private var latestNetSnapshot: Map<String, Any?> = emptyNetSnapshot()
@@ -1094,6 +1098,7 @@ object EngineRuntime {
     )
     netActive.set(true)
     floorCues.reset()
+    listenRoomId = ListenRoomPrefs.get(appContext)
     cuePlayer = CuePlayer(appContext)
     // Build the capture rig now so the first PTT does not pay AudioRecord/codec setup.
     audioPipelineOnEngineThread(handler).prewarm()
@@ -1209,6 +1214,37 @@ object EngineRuntime {
     latestNetSnapshot = emptyNetSnapshot()
   }
 
+  private fun isHeardRoomOnEngineThread(roomId: Long): Boolean {
+    val listen = listenRoomId
+    return ListenRoomFilter.isHeard(listen, roomId, listen != null && engineCore?.hasRoomKey(listen) == true)
+  }
+
+  /** Current listen channel (ADR-038); null = every room. */
+  fun getListenRoom(context: Context): Long? = ListenRoomPrefs.get(context)
+
+  /**
+   * Switches the listen/talk channel (ADR-038). Stops playing a channel that is no longer heard
+   * and picks up a burst already in progress on the new one.
+   */
+  fun setListenRoom(context: Context, roomId: Long?) {
+    ListenRoomPrefs.set(context, roomId)
+    listenRoomId = roomId
+    val handler = synchronized(guard) { engineHandler } ?: return
+    handler.post {
+      val core = engineCore ?: return@post
+      if (!netActive.get()) return@post
+      for (state in core.listRoomFloorStates()) {
+        val room = state.config.roomId
+        if (state.status.name != "RECEIVING") continue
+        if (isHeardRoomOnEngineThread(room)) {
+          audioPipelineOnEngineThread(handler).onStartPlayback(room)
+        } else {
+          audioPipeline?.onStopPlayback(room)
+        }
+      }
+    }
+  }
+
   private fun audioPipelineOnEngineThread(handler: Handler): AudioPipeline {
     audioPipeline?.let { return it }
     val created = AudioPipeline(
@@ -1289,7 +1325,9 @@ object EngineRuntime {
         emitFloorEventIfPresentOnEngineThread(event.roomId, "state")
       }
       is EngineSinkEvent.StartPlayback -> {
-        if (handler != null) audioPipelineOnEngineThread(handler).onStartPlayback(event.roomId)
+        if (handler != null && isHeardRoomOnEngineThread(event.roomId)) {
+          audioPipelineOnEngineThread(handler).onStartPlayback(event.roomId)
+        }
         emitFloorEventIfPresentOnEngineThread(event.roomId, "state")
       }
       is EngineSinkEvent.StopPlayback -> {
@@ -1310,7 +1348,9 @@ object EngineRuntime {
       }
       is EngineSinkEvent.VoicePayload -> {
         // Audio never crosses the JS bridge: straight into the native jitter buffer.
-        audioPipeline?.onVoicePayload(event.roomId, event.seq, event.bytes)
+        if (isHeardRoomOnEngineThread(event.roomId)) {
+          audioPipeline?.onVoicePayload(event.roomId, event.seq, event.bytes)
+        }
       }
       is EngineSinkEvent.Stat -> {
         refreshAndMaybeEmitStatsOnEngineThread(now, force = false)
@@ -1333,7 +1373,9 @@ object EngineRuntime {
     val state = engineCore?.getRoomFloorState(roomId) ?: return
     val holderHex = state.holder?.let { ProtocolHelpers.bytesToHex(it.shortId) }
     val ts = System.currentTimeMillis()
-    if (floorCues.offer(roomId, state.status.name, eventKind, monoClock.nowMs())) {
+    if (isHeardRoomOnEngineThread(roomId) &&
+      floorCues.offer(roomId, state.status.name, eventKind, monoClock.nowMs())
+    ) {
       // Play after the rest of this floor step's events (e.g. preempt = StopCapture + FloorLost).
       val handler = synchronized(guard) { engineHandler }
       val flush = Runnable { floorCues.flush()?.let { cue -> cuePlayer?.play(cue) } }

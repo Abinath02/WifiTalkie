@@ -365,6 +365,28 @@ class WtEngineModule : Module() {
       promise.resolve(PttFeedbackPrefs.toMap(next))
     }
 
+    // Listen/talk channel (ADR-038): stored natively, applied by the engine.
+    Function("getListenRoom") {
+      val context = appContext.reactContext ?: return@Function null
+      EngineRuntime.getListenRoom(context)?.toDouble()
+    }
+
+    AsyncFunction("setListenRoom") { params: Map<String, Any?>, promise: Promise ->
+      val context = appContext.reactContext
+      if (context == null) {
+        promise.resolve(mapOf("ok" to false, "reason" to "NO_CONTEXT"))
+        return@AsyncFunction
+      }
+      val raw = params["roomId"]
+      val roomId = (raw as? Number)?.toLong()
+      if (raw != null && (roomId == null || roomId < 0L || roomId > 0xFFFF_FFFFL)) {
+        promise.resolve(mapOf("ok" to false, "reason" to "INVALID_PARAMS"))
+        return@AsyncFunction
+      }
+      EngineRuntime.setListenRoom(context, roomId)
+      promise.resolve(mapOf("ok" to true))
+    }
+
     // User PTT (not DEV-gated). Audio itself never crosses the bridge; only press/release does.
     AsyncFunction("pttDown") { params: Map<String, Any?>, promise: Promise ->
       val roomId = (params["roomId"] as? Number)?.toLong()

@@ -1,10 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { keyDistService } from '../../services/linkSyncInstance';
+import { useChannelStore } from '../../state/useChannelStore';
 import { useEngineStore } from '../../state/useEngineStore';
 import { useIdentityStore } from '../../state/useIdentityStore';
 import { startMembersAutoRefresh, useMembersStore } from '../../state/useMembersStore';
 import { colors, radii, spacing, typography } from '../theme';
+import { channelRoomIds, deriveChannelChips, resolveSelectedRoom } from './channelsView';
 import { deriveTalkView, FLOOR_NOTICE_MS, type TalkTone } from './talkView';
 
 const TONE_COLORS: Record<TalkTone, { fill: string; ring: string; text: string }> = {
@@ -20,8 +23,9 @@ const TONE_COLORS: Record<TalkTone, { fill: string; ring: string; text: string }
 };
 
 /**
- * User-facing push-to-talk for the team channel: press and hold to talk, release to stop.
- * Only press/release crosses the bridge; audio stays native (ADR-028).
+ * User-facing push-to-talk: press and hold to talk, release to stop. With more than one
+ * channel the phone listens and talks on the selected one (ADR-038). Only press/release and the
+ * channel choice cross the bridge; audio stays native (ADR-028).
  */
 export function TalkPanel() {
   const publicState = useIdentityStore((s) => s.publicState);
@@ -40,11 +44,16 @@ export function TalkPanel() {
   const pttDown = useEngineStore((s) => s.pttDown);
   const pttUp = useEngineStore((s) => s.pttUp);
   const membersByShortId = useMembersStore((s) => s.byShortId);
+  const storedRoomId = useChannelStore((s) => s.storedRoomId);
+  const channelsLoaded = useChannelStore((s) => s.loaded);
+  const loadChannel = useChannelStore((s) => s.load);
+  const selectChannel = useChannelStore((s) => s.select);
+  const floors = useEngineStore((s) => s.netSnapshot.floors);
 
   // A pinned invite (still joining) is not a team yet: there are no room keys until the welcome.
   const hasTeam = publicState !== null && publicState.status !== 'none';
-  const roomId =
-    hasTeam && publicState && publicState.rooms.length > 0 ? publicState.rooms[0].roomId : null;
+  const roomIds = hasTeam && publicState ? channelRoomIds(publicState.rooms) : [];
+  const roomId = resolveSelectedRoom(roomIds, storedRoomId);
   const floor = useEngineStore((s) =>
     roomId === null ? null : (s.netSnapshot.floors.find((f) => f.roomId === roomId) ?? null)
   );
@@ -61,6 +70,20 @@ export function TalkPanel() {
   }, [publicState, refreshIdentity]);
 
   useEffect(() => startMembersAutoRefresh(), []);
+
+  // A new channel's key can arrive at any time (ADR-038): refresh the channel list.
+  useEffect(() => keyDistService.subscribe(() => void refreshIdentity()), [refreshIdentity]);
+
+  useEffect(() => {
+    if (!channelsLoaded) loadChannel();
+  }, [channelsLoaded, loadChannel]);
+
+  // Keep the native listen channel equal to what is shown (e.g. a stale choice fell back).
+  useEffect(() => {
+    if (channelsLoaded && roomId !== null && roomId !== storedRoomId) {
+      void selectChannel(roomId);
+    }
+  }, [channelsLoaded, roomId, storedRoomId, selectChannel]);
 
   // Re-render once when a busy / floor-lost notice expires.
   useEffect(() => {
@@ -85,6 +108,14 @@ export function TalkPanel() {
     nowMs,
   });
   const tone = TONE_COLORS[view.tone];
+  const chips = deriveChannelChips({ roomIds, selected: roomId, floors });
+  const canSwitch = view.tone !== 'talking';
+
+  const handleSelectChannel = (next: number) => {
+    // Never move channels while the talk button is held.
+    if (pressedRef.current) return;
+    void selectChannel(next);
+  };
 
   const handlePressIn = () => {
     if (roomId === null || !view.canPress) return;
@@ -141,6 +172,27 @@ export function TalkPanel() {
           ]}
         />
       </View>
+
+      {chips.length > 1 ? (
+        <View style={styles.chips} testID="talk-channel-chips">
+          {chips.map((c) => (
+            <Pressable
+              key={c.roomId}
+              accessibilityRole="button"
+              accessibilityState={{ selected: c.selected, disabled: !canSwitch }}
+              disabled={!canSwitch || c.selected}
+              onPress={() => handleSelectChannel(c.roomId)}
+              style={[styles.chip, c.selected && styles.chipSelected]}
+              testID={`talk-channel-chip-${c.roomId}`}
+            >
+              <Text style={[styles.chipText, c.selected && styles.chipTextSelected]}>
+                {c.label}
+              </Text>
+              {c.busy ? <View style={styles.chipBusy} /> : null}
+            </Pressable>
+          ))}
+        </View>
+      ) : null}
 
       <Pressable
         accessibilityRole="button"
@@ -202,6 +254,41 @@ const styles = StyleSheet.create({
   channel: {
     ...typography.heading,
     color: colors.textPrimary,
+  },
+  chips: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignSelf: 'stretch',
+    justifyContent: 'center',
+    gap: spacing.xs,
+    marginBottom: spacing.lg,
+  },
+  chip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderColor: colors.border,
+    borderWidth: 1,
+    borderRadius: radii.pill,
+    paddingVertical: spacing.xxs,
+    paddingHorizontal: spacing.md,
+  },
+  chipSelected: {
+    backgroundColor: colors.accentCyan,
+    borderColor: colors.accentCyan,
+  },
+  chipText: {
+    ...typography.body,
+    color: colors.textSecondary,
+  },
+  chipTextSelected: {
+    color: colors.textInverse,
+  },
+  chipBusy: {
+    width: 8,
+    height: 8,
+    marginLeft: spacing.xxs,
+    borderRadius: radii.pill,
+    backgroundColor: colors.accentEmerald,
   },
   dot: {
     width: 10,

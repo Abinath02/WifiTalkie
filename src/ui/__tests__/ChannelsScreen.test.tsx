@@ -100,6 +100,8 @@ jest.mock('../../services/engine', () => ({
   devEnginePttUp: jest.fn(async () => ({ ok: true as const })),
   devEngineSendFloorTest: jest.fn(async () => ({ ok: true as const })),
   openBatterySettings: jest.fn(() => true),
+  getListenRoom: jest.fn(() => null),
+  setListenRoom: jest.fn(async () => ({ ok: true as const })),
   pingEngine: jest.fn(() => {
     if (mockActiveListener) {
       mockActiveListener({

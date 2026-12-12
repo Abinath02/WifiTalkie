@@ -222,7 +222,8 @@ export type IdentityErrorCode =
   | 'INVALID_RECIPIENT'
   | 'INVALID_ROLE'
   | 'INVALID_PEER'
-  | 'CANNOT_REVOKE_SELF';
+  | 'CANNOT_REVOKE_SELF'
+  | 'TOO_MANY_ROOMS';
 
 export interface IdentityError {
   code: IdentityErrorCode;

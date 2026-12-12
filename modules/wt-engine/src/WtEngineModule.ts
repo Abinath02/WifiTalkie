@@ -48,6 +48,8 @@ declare class WtEngineNativeModule extends NativeModule<WtEngineModuleEvents> {
   setPeerAuthenticated(params: SetPeerAuthenticatedParams): Promise<EngineNetActionResult>;
   getPttFeedbackOptions(): PttFeedbackOptions;
   setPttFeedbackOptions(params: Partial<PttFeedbackOptions>): Promise<PttFeedbackOptions>;
+  getListenRoom(): number | null;
+  setListenRoom(params: { roomId: number | null }): Promise<EngineNetActionResult>;
   pttDown(params: PttParams): Promise<EngineNetActionResult>;
   pttUp(params: PttParams): Promise<EngineNetActionResult>;
   devPttDown(params: DevPttDownParams): Promise<EngineNetActionResult>;

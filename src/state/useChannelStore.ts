@@ -1,0 +1,24 @@
+import { create } from 'zustand';
+
+import { getListenRoom, setListenRoom } from '../services/engine';
+
+interface ChannelStore {
+  /** Stored listen/talk channel (native prefs, ADR-038); null = not chosen yet. */
+  storedRoomId: number | null;
+  loaded: boolean;
+  load: () => void;
+  select: (roomId: number) => Promise<boolean>;
+}
+
+export const useChannelStore = create<ChannelStore>((set) => ({
+  storedRoomId: null,
+  loaded: false,
+  load: () => set({ storedRoomId: getListenRoom(), loaded: true }),
+  select: async (roomId) => {
+    const res = await setListenRoom(roomId);
+    if (res.ok) {
+      set({ storedRoomId: roomId, loaded: true });
+    }
+    return res.ok;
+  },
+}));

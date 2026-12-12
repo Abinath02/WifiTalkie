@@ -726,6 +726,37 @@ export async function setPttFeedbackOptions(
   }
 }
 
+/** Channel this phone listens to and talks on (ADR-038); null = not chosen yet. */
+export function getListenRoom(): number | null {
+  if (!WtEngineModule || typeof WtEngineModule.getListenRoom !== 'function') {
+    return null;
+  }
+  try {
+    const v: unknown = WtEngineModule.getListenRoom();
+    return typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : null;
+  } catch (err) {
+    log.error('getListenRoom threw', {
+      message: err instanceof Error ? err.message : String(err),
+    });
+    return null;
+  }
+}
+
+/** Stores the listen/talk channel natively; the engine plays only that room (ADR-038). */
+export async function setListenRoom(roomId: number | null): Promise<EngineNetActionResult> {
+  if (!WtEngineModule || typeof WtEngineModule.setListenRoom !== 'function') {
+    return { ok: false, reason: 'MODULE_UNAVAILABLE' };
+  }
+  try {
+    return await WtEngineModule.setListenRoom({ roomId });
+  } catch (err) {
+    log.error('setListenRoom threw', {
+      message: err instanceof Error ? err.message : String(err),
+    });
+    return { ok: false, reason: 'SET_LISTEN_ROOM_FAILED' };
+  }
+}
+
 /** User PTT press for `roomId`. Fails with `NO_ROOM_KEY` if the engine holds no key for it. */
 export async function enginePttDown(params: PttParams): Promise<EngineNetActionResult> {
   if (!WtEngineModule || typeof WtEngineModule.pttDown !== 'function') {

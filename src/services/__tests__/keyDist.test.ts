@@ -1,5 +1,5 @@
 import type { RandomSource } from '../../core/crypto';
-import { IdentityService, MemberRole, type SecretStore } from '../../core/identity';
+import { IdentityService, MAX_ROOMS, MemberRole, type SecretStore } from '../../core/identity';
 import { bytesToHex } from '../../core/protocol';
 import type { EngineNetActionResult } from '../engine';
 import {
@@ -300,5 +300,82 @@ describe('services/keyDist (ADR-036 room key rotation delivery)', () => {
     expect(sB.getPublicState().mailboxSize).toBe(1);
     expect(nB.sent.length).toBe(sentBefore + 1);
     expect(await roomKeyHex(c.id)).toEqual(await roomKeyHex(admin)); // C never needed it
+  });
+});
+
+describe('services/keyDist channels (ADR-038)', () => {
+  async function roomsOf(id: IdentityService): Promise<number[]> {
+    const s = await id.getPublicState();
+    if (!s.ok) throw new Error('state');
+    return s.value.rooms.map((r) => r.roomId).sort((x, y) => x - y);
+  }
+
+  it('admin adds a channel; members get its key live, through a relay and after an admin restart', async () => {
+    const { admin, adminCert, members } = await makeTeam(['B', 'C', 'D']);
+    const [b, c, d] = members;
+    const roster = [adminCert, b.certBytes, c.certBytes, d.certBytes];
+    const chat = { getMemberCertBytes: async () => roster };
+    const mesh = new FakeMesh();
+    const nA = mesh.node('A', await peerHex(admin));
+    const nB = mesh.node('B', await peerHex(b.id));
+    const nC = mesh.node('C', await peerHex(c.id));
+    const nD = mesh.node('D', await peerHex(d.id));
+    const svc = (n: FakeNode, id: IdentityService) =>
+      new KeyDistributionService({ link: n, identity: id, chat });
+    let sA = svc(nA, admin);
+    const sB = svc(nB, b.id);
+    const sC = svc(nC, c.id);
+    const sD = svc(nD, d.id);
+    for (const s of [sA, sB, sC, sD]) s.start();
+    mesh.connect(nA, nB);
+    await mesh.settle([sA, sB, sC, sD]);
+
+    const notAdmin = await sB.addChannelNow();
+    expect(!notAdmin.ok && notAdmin.error.code).toBe('NOT_ADMIN');
+    expect(await roomsOf(b.id)).toEqual([1]);
+
+    const added = await sA.addChannelNow();
+    expect(added.ok && added.value).toEqual({ roomId: 2, keyEpoch: 1 });
+    await mesh.settle([sA, sB, sC, sD]);
+    expect(nA.refreshCount).toBe(1);
+    expect(await roomsOf(admin)).toEqual([1, 2]);
+    expect(await roomsOf(b.id)).toEqual([1, 2]);
+    expect(nB.refreshCount).toBe(1);
+    const aKey = await admin.getRoomKey(2, 1);
+    const bKey = await b.id.getRoomKey(2, 1);
+    expect(aKey.ok && bKey.ok && bKey.value !== null && aKey.value !== null).toBe(true);
+    if (aKey.ok && bKey.ok && aKey.value && bKey.value) {
+      expect(bytesToHex(bKey.value.key)).toBe(bytesToHex(aKey.value.key));
+    }
+    // Channel 1 is untouched.
+    expect((await roomKeyHex(b.id)).epoch).toBe((await roomKeyHex(admin)).epoch);
+
+    // C was offline and reaches only B, which relays C's channel-2 grant.
+    mesh.connect(nB, nC);
+    await mesh.settle([sA, sB, sC, sD]);
+    expect(await roomsOf(c.id)).toEqual([1, 2]);
+
+    // Admin restarts (empty mailbox); D connects straight to it and still gets channel 2.
+    sA.stop();
+    sA = svc(nA, admin);
+    sA.start();
+    mesh.connect(nA, nD);
+    await mesh.settle([sA, sB, sC, sD]);
+    expect(await roomsOf(d.id)).toEqual([1, 2]);
+
+    // A rotation now covers both channels.
+    const rot = await sA.rotateNow();
+    expect(rot.ok && rot.value.map((r) => r.roomId)).toEqual([1, 2]);
+  });
+
+  it('caps a team at MAX_ROOMS channels', async () => {
+    const { admin } = await makeTeam([]);
+    for (let i = 2; i <= MAX_ROOMS; i += 1) {
+      const r = await admin.createRoom();
+      expect(r.ok && r.value.roomId).toBe(i);
+    }
+    const over = await admin.createRoom();
+    expect(!over.ok && over.error.code).toBe('TOO_MANY_ROOMS');
+    expect(await roomsOf(admin)).toHaveLength(MAX_ROOMS);
   });
 });

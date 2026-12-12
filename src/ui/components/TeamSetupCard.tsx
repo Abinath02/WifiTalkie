@@ -8,6 +8,7 @@ import { keyDistService } from '../../services/linkSyncInstance';
 import { useIdentityStore } from '../../state/useIdentityStore';
 import { useMembersStore } from '../../state/useMembersStore';
 import { theme } from '../theme';
+import { describeChannelEpochs } from './channelsView';
 import { deriveTeamStage, wrongCodeMessage } from './teamSetupView';
 
 const { colors, spacing, radii, typography } = theme;
@@ -242,6 +243,20 @@ function AdminTeam() {
   const [issuedFor, setIssuedFor] = useState<string | null>(null);
   const [rotating, setRotating] = useState(false);
   const [rotateNote, setRotateNote] = useState<string | null>(null);
+  const [addingChannel, setAddingChannel] = useState(false);
+  const [channelNote, setChannelNote] = useState<string | null>(null);
+
+  const addChannel = async () => {
+    setAddingChannel(true);
+    const res = await keyDistService.addChannelNow();
+    setAddingChannel(false);
+    await useIdentityStore.getState().refresh();
+    setChannelNote(
+      res.ok
+        ? `Channel ${res.value.roomId} added. Teammates get it as they connect.`
+        : `Could not add a channel: ${res.error.message}`
+    );
+  };
 
   const rotate = async () => {
     setRotating(true);
@@ -320,6 +335,23 @@ function AdminTeam() {
         <CodeBox label="Welcome code (send back)" code={welcomeText} testID="team-welcome-code" />
       ) : null}
 
+      <Text style={styles.step}>Channels</Text>
+      <Text style={styles.hint}>
+        Each channel has its own key. A phone hears and talks on the channel picked on the Talk
+        screen.
+      </Text>
+      <PrimaryButton
+        label={addingChannel ? 'Adding…' : 'Add channel'}
+        disabled={addingChannel}
+        onPress={() => void addChannel()}
+        testID="team-add-channel-btn"
+      />
+      {channelNote ? (
+        <Text style={styles.muted} testID="team-channel-note">
+          {channelNote}
+        </Text>
+      ) : null}
+
       <Text style={styles.step}>Room key</Text>
       <Text style={styles.hint}>
         Rotate after removing a member or if a phone may have been lost. Removing a member rotates
@@ -355,7 +387,7 @@ function TeamInfo() {
         {publicState?.fingerprint ?? '-'}
       </Text>
       <Text style={styles.muted} testID="team-info-epoch">
-        {`Room key epoch ${publicState?.rooms.find((r) => r.roomId === 1)?.epoch ?? '-'}`}
+        {describeChannelEpochs(publicState?.rooms ?? [])}
       </Text>
     </View>
   );

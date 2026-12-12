@@ -615,3 +615,54 @@ Running record of significant architectural, tooling, and platform decisions.
 - **Consequences**:
   - Restarting a peer that has a different, older build still has the old behaviour, until that peer runs this build.
   - Clearing app data also clears the identity, so nothing goes stale.
+
+## ADR-038: Channels — Admin Adds Rooms, Each Phone Listens and Talks on One (`channels`, step 5d slice 11)
+
+- **Date**: 2026-12-12
+- **Status**: Accepted
+- **Context**: The keyring, KeyGrants (ADR-036), native packets and floor state are already per room, but a team only ever had room 1. A radio team needs separate channels, and one phone should not play two channels over each other: `AudioPipeline` has one playback, and a START on another room replaced it.
+- **Decision**:
+  - **Creating a channel.**
+    - `IdentityService.createRoom()` is admin-only. It adds room `max + 1` with a fresh random key at epoch 1. A team has at most `MAX_ROOMS = 8` channels (error `TOO_MANY_ROOMS`).
+    - `KeyDistributionService.addChannelNow()` creates the room and puts the new room's grants in the mailbox. It then pushes keys to the engine and sends the grants to every link.
+    - Delivery reuses ADR-036 unchanged: relay, the admin refill on link-up (its signature includes the room list), and welcome bundles, which carry the whole keyring.
+    - `rotateNow` (and so a revoke) rotates every channel.
+  - **Listen channel (native).**
+    - `EngineRuntime` keeps `listenRoomId`, stored in SharedPreferences `wt_channel` (`ListenRoomPrefs`) and applied at engine start. Bridge: `getListenRoom()` and `setListenRoom({roomId})`.
+    - `ListenRoomFilter.isHeard` gates StartPlayback, VoicePayload and floor cues. Floor state for every room is still tracked.
+    - A chosen room the engine has no key for hears every room, so a stale choice never goes silent.
+    - Switching stops a burst playing on the old room and picks up a burst in progress on the new one.
+  - **UI.**
+    - The Talk panel shows channel chips ("Ch N", with a dot while someone talks there) when the phone holds more than one channel. Chips are disabled while talking.
+    - The selection is `resolveSelectedRoom`: the stored choice if the phone still holds that room, else the first. A fallback is written back to native.
+    - Settings > Team has an admin **Add channel** button. The info line lists each channel's key epoch.
+  - **Channel names** are numbers only (no name distribution needed).
+- **Tests**:
+  - keyDist channels test:
+    - `NOT_ADMIN`.
+    - A live member gets room 2 with the same key, and channel 1 is untouched.
+    - An offline member gets it through a relay.
+    - After an admin restart, a never-seen member gets it from the refill.
+    - A rotation then covers both rooms.
+    - The `MAX_ROOMS` cap.
+  - `channelsView` tests.
+  - Kotlin `ListenRoomFilterTest`.
+  - Totals: jest 224/224, Kotlin 102 tests / 18 suites, tsc, lint and prettier clean.
+- **Device result** (A16 admin + A21s, 2026-12-12):
+  - A added channel 2. B logged `Accepted room key grant {roomId 2, keyEpoch 1}` about 1.5 s later, and both showed chips Ch 1 / Ch 2.
+  - Listen filter checks:
+
+    | Talker (channel) | Listener (channel) | Result                                        |
+    | ---------------- | ------------------ | --------------------------------------------- |
+    | A (Ch 2)         | B (Ch 1)           | B tracked floor r=2 RECEIVING, played nothing |
+    | A (Ch 2)         | B (Ch 2)           | B played the burst                            |
+    | B (Ch 2)         | A (Ch 2)           | A played the burst                            |
+    | B (Ch 1)         | A (Ch 2)           | A tracked floor r=1, played nothing           |
+
+  - After restarting A, Ch 2 stayed selected (prefs), Ch 1 talk was not played, and Ch 2 talk was played.
+  - Once, right after an A restart, the first two Ch 2 bursts from B arrived nearly empty (rcv=0, then 1) although their floor START arrived. A second restart did not reproduce it (rcv=114, 117; drops only `REPLAY_DUPLICATE=6`). This is likely the jittery hotspot; it is not yet explained.
+- **Not covered / consequences**:
+  - Chat stays on channel 1 for now.
+  - There is no scan mode (hearing several channels).
+  - Channels cannot be deleted.
+  - Adding a channel while a member is offline was tested in unit tests only (relay and refill paths); on device it rides the same mailbox path that ADR-036 verified for rotation.
