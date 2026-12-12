@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { useBottomTabBarHeight } from '@react-navigation/bottom-tabs';
+import { useBottomTabBarHeight, type BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
+import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import {
@@ -17,6 +18,7 @@ import {
 
 import { ENTRY_MAX_PAYLOAD } from '../../core/log';
 import { parseFileText } from '../../core/files';
+import { formatLatLon, parsePinText, pinDisplayText } from '../../core/geo';
 import { parseSosText, sosDisplayText } from '../../core/sos';
 import { chatService, type PublicTimelineMessage } from '../../services/chat';
 import { useSelectedChannel } from '../../state/useChannelStore';
@@ -29,6 +31,7 @@ import { authorLabel, formatMessageTime, sendableText } from '../components/chat
 import { EmptyState } from '../components/EmptyState';
 import { FileBubble } from '../components/FileBubble';
 import { pickFile, type PickSource } from '../components/filePicker';
+import type { RootTabParamList } from '../navigation/AppNavigator';
 import { theme } from '../theme';
 
 /** Bytes kept free in a file message for its headline and marker line (ADR-044). */
@@ -72,6 +75,7 @@ export function ChatScreen() {
   const setPreparing = useFilesStore((s) => s.setPreparing);
   const tabBarHeight = useBottomTabBarHeight();
   const insets = useSafeAreaInsets();
+  const navigation = useNavigation<BottomTabNavigationProp<RootTabParamList>>();
 
   const hasTeam = publicState !== null && publicState.status !== 'none';
 
@@ -166,6 +170,7 @@ export function ChatScreen() {
   const renderItem = ({ item }: { item: PublicTimelineMessage }) => {
     const sos = parseSosText(item.text);
     const isFile = sos === null && parseFileText(item.text) !== null;
+    const pin = sos === null && !isFile ? parsePinText(item.text) : null;
     return (
       <View
         style={[
@@ -177,6 +182,14 @@ export function ChatScreen() {
         {item.isSelf ? null : <Text style={styles.author}>{authorLabel(item)}</Text>}
         {isFile ? (
           <FileBubble text={item.text} isSelf={item.isSelf} authorPeerId={item.authorPeerId} />
+        ) : pin !== null ? (
+          <Pressable
+            onPress={() => navigation.navigate('Map', { focusLat: pin.lat, focusLon: pin.lon })}
+            testID={`chat-pin-${item.entryHashPrefix}`}
+          >
+            <Text style={styles.body}>{pinDisplayText(item.text)}</Text>
+            <Text style={styles.pinLink}>{`${formatLatLon(pin.lat, pin.lon)} · Show on map`}</Text>
+          </Pressable>
         ) : (
           <Text style={[styles.body, sos?.kind === 'sos' ? styles.bodySos : null]} selectable>
             {sos === null ? item.text : sosDisplayText(item.text)}
@@ -375,6 +388,11 @@ const styles = StyleSheet.create({
   body: {
     ...theme.typography.body,
     color: theme.colors.textPrimary,
+  },
+  pinLink: {
+    ...theme.typography.caption,
+    color: theme.colors.accentCyan,
+    marginTop: theme.spacing.xxs,
   },
   time: {
     ...theme.typography.caption,

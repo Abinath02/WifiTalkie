@@ -60,6 +60,8 @@ export const LinkChannel = {
   KEYS: 0x05,
   /** Content-addressed file chunks (ADR-044). */
   FILES: 0x06,
+  /** Live positions of teammates who share location (ADR-046). */
+  GEO: 0x07,
 } as const;
 export type LinkChannelValue = (typeof LinkChannel)[keyof typeof LinkChannel];
 
@@ -89,7 +91,8 @@ function isLinkChannel(tag: number): tag is LinkChannelValue {
     tag === LinkChannel.LIVE ||
     tag === LinkChannel.CTRL ||
     tag === LinkChannel.KEYS ||
-    tag === LinkChannel.FILES
+    tag === LinkChannel.FILES ||
+    tag === LinkChannel.GEO
   );
 }
 

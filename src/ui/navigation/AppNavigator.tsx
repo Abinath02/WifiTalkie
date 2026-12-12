@@ -8,8 +8,10 @@ import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { Ionicons } from '@expo/vector-icons';
 
 import { startLinkServices } from '../../services/linkSyncInstance';
+import { startMapServices } from '../../services/mapService';
 import { ChannelsScreen } from '../screens/ChannelsScreen';
 import { ChatScreen } from '../screens/ChatScreen';
+import { MapScreen } from '../screens/MapScreen';
 import { MembersScreen } from '../screens/MembersScreen';
 import { SettingsScreen } from '../screens/SettingsScreen';
 import { theme } from '../theme';
@@ -17,6 +19,8 @@ import { theme } from '../theme';
 export type RootTabParamList = {
   Channels: undefined;
   Chat: undefined;
+  /** Optional point to centre on, e.g. a pin tapped in chat. */
+  Map: { focusLat: number; focusLon: number } | undefined;
   Members: undefined;
   Settings: undefined;
 };
@@ -41,6 +45,7 @@ type IoniconName = React.ComponentProps<typeof Ionicons>['name'];
 const TAB_ICONS: Record<keyof RootTabParamList, { active: IoniconName; inactive: IoniconName }> = {
   Channels: { active: 'radio', inactive: 'radio-outline' },
   Chat: { active: 'chatbubbles', inactive: 'chatbubbles-outline' },
+  Map: { active: 'map', inactive: 'map-outline' },
   Members: { active: 'people', inactive: 'people-outline' },
   Settings: { active: 'settings', inactive: 'settings-outline' },
 };
@@ -48,6 +53,7 @@ const TAB_ICONS: Record<keyof RootTabParamList, { active: IoniconName; inactive:
 export function AppNavigator() {
   // Sync and key delivery run for the whole app, not only while a DEV panel is open.
   useEffect(() => startLinkServices(), []);
+  useEffect(() => startMapServices(), []);
 
   return (
     <NavigationContainer theme={navigationTheme}>
@@ -79,6 +85,7 @@ export function AppNavigator() {
       >
         <Tab.Screen name="Channels" component={ChannelsScreen} />
         <Tab.Screen name="Chat" component={ChatScreen} />
+        <Tab.Screen name="Map" component={MapScreen} />
         <Tab.Screen name="Members" component={MembersScreen} />
         <Tab.Screen name="Settings" component={SettingsScreen} />
       </Tab.Navigator>

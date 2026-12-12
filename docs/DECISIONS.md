@@ -915,3 +915,39 @@ Running record of significant architectural, tooling, and platform decisions.
   - Retention limits on a device (unit tests only), long bursts, and a burst cut short by a crash on a device.
   - Recording a channel this phone does not listen to (only one channel was used).
   - Export or share of a recording is not built.
+
+## ADR-046: Offline Team Map (`offline-map`, roadmap step 14)
+
+- **Date**: 2026-12-13
+- **Status**: Accepted
+- **Context**: In the field a team needs to see where its members are and agree on places ("meet at Gate B") without internet. The map must work offline, positions must stay inside the team, and nothing may need an account or an API key.
+- **Decision**:
+  - **Map engine.** MapLibre Native through `@maplibre/maplibre-react-native` 11.5 (native 13.6). A new Map tab sits between Chat and Members.
+  - **Base maps (both kinds):**
+    - _Online + downloaded areas._ OpenFreeMap "liberty" style (OpenMapTiles schema, no key). "Download the area on screen" stores the visible area as a MapLibre offline pack under the same style URL, so it shows with no internet later. Each download follows OpenFreeMap's terms: at most 3,000 tiles (zoom 8 up to the deepest zoom that fits, at most 14; an area that cannot reach zoom 13 is refused as too big), paused past 50 MB, and at most 4 parallel requests. MapLibre's own User-Agent names the app package and version.
+    - _Imported files._ `.mbtiles` or `.pmtiles` (vector or raster), picked with the system file picker, copied to `filesDir/wt_maps` and checked natively (`MapFileProbe`: SQLite magic and `metadata`/`tiles` tables, or the PMTiles v3 header; up to 2 GB). Raster files get a one-layer style. Vector files get a plain OpenMapTiles style (water, land, parks, buildings, roads, boundaries) with no text labels, because labels need glyph files that may not be on the phone.
+  - **4 requests per host.** `MapHttp` gives MapLibre an OkHttp client capped at 4 requests per host. JS calls `mapInit` at start. It runs on the main thread after `MapLibre.getInstance`: touching MapLibre's HTTP classes earlier breaks their static init for good, and the first tile request then aborts the process (seen on the A21s). The JS `TransformRequestManager` must not be used: it swaps in a client that allows 20.
+  - **Team positions (opt-in).** "Share location" on the Map tab, off by default. Turning it on asks for location (precise or approximate both count). The location permissions come from the MapLibre library manifest; they are only requested here.
+    - While sharing, the latest fix goes to every directly linked teammate on a new `GEO` link channel (`0x07`): 15 bytes (lat/lon ×1e7, accuracy, fix time). It is sent once at the first fix, then every 15 s, and at once to a new link.
+    - Received positions live in memory only, per peer, and are hidden after 5 minutes. They are never written to the log or to disk, and never relayed.
+    - Sharing only runs while the app runs. There is no background location permission.
+    - The switch is stored natively (`wt_map` prefs). On start, sharing resumes only if the permission is still granted; the app never asks on start.
+    - A re-check (on return to the app and every 10 s while sharing) turns sharing off if the permission is gone. It also restarts MapLibre's location when the phone's Location setting comes back on: started with Location off, MapLibre listens passively only.
+    - While Location is off, the Map tab says so.
+  - **Pins.** Long-press the map, add a label (40 characters), "Send to team". A pin is a signed chat entry in the selected channel, like SOS (ADR-042) and files (ADR-044): a readable line ("📍 Gate B") plus a marker line (`⁣WTPIN1:lat:lon:label`). It syncs to teammates who were offline when it was sent. Chat shows it as "📍 label" with coordinates and "Show on map", which opens the map on it. Notifications show only the readable line. The map shows the channel's last 100 pins (from its last 200 messages). Pins cannot be deleted: the log is append-only.
+- **Tests**:
+  - Kotlin `MapFileProbeTest` (PMTiles header and tile types, bad zooms, MBTiles metadata, SQLite magic). Kotlin suite 117/117.
+  - jest `geo` (pin round trip and rejects, GEO message round trip and rejects, tile counts and zoom choice, distance, map styles), `mapPins` (order, limit, labels, formats) and `geoShare` (sharing off sends nothing, interval, new link, per-peer positions, staleness). jest 311/311, tsc, lint and prettier clean.
+- **Device check** (release APK, A16 + A21s):
+  - The online map renders. A pin dropped on A reaches B's chat as "📍 Gate B · Show on map"; tapping it opens B's map on the pin (this was the A21s crash, fixed above).
+  - A download asks first ("About 18 tiles … zoom 14") and finishes as "Saved · 6.7 MB" (style, fonts and sprites included).
+  - A generated raster `.mbtiles` imports from the file picker and becomes the base map.
+  - Location: precise permission by the user, Location setting on. Each phone shows the other ("Unit-3 · now" on A, "Cmdr-1" on B) with its own dot. Location off then on, on A: sharing restarts with an active provider.
+  - The two-phone smoke (PTT both ways, chat) passed after each build. One run failed a check and passed on an immediate rerun.
+  - Test data removed afterwards: area, imported file, the pushed test file. Sharing is off on both phones.
+- **Not verified**:
+  - A downloaded area shown with no internet (internet was not turned off).
+  - Vector `.mbtiles` / `.pmtiles` on a device (unit tests only), and a 50 MB download stop.
+  - Battery use while sharing: MapLibre asks for a fix every second (balanced power) and the app sends every 15 s. The interval is not configurable without patching the library.
+  - More than two phones, or positions across a relay (positions are direct links only).
+- **Known issue**: with the app offline, opening a system picker (map file or photo) can let Android kill the app to free memory, and the pick is lost. Online, the foreground service keeps it alive.
