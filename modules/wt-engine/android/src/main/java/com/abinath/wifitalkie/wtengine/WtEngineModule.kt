@@ -6,6 +6,7 @@ import android.provider.Settings
 import com.abinath.wifitalkie.wtengine.engine.android.DevCryptoRunner
 import com.abinath.wifitalkie.wtengine.engine.android.EngineRuntime
 import com.abinath.wifitalkie.wtengine.engine.android.NotificationHelper
+import com.abinath.wifitalkie.wtengine.engine.android.WifiInfoReader
 import com.abinath.wifitalkie.wtengine.engine.android.safety.SafetyNotifications
 import com.abinath.wifitalkie.wtengine.engine.android.audio.PttFeedbackOptions
 import com.abinath.wifitalkie.wtengine.engine.android.audio.PttFeedbackPrefs
@@ -365,6 +366,12 @@ class WtEngineModule : Module() {
       )
       PttFeedbackPrefs.set(context, next)
       promise.resolve(PttFeedbackPrefs.toMap(next))
+    }
+
+    // HUD Wi-Fi facts (ADR-043): RSSI, frequency, link speed. No SSID.
+    Function("getWifiInfo") {
+      val context = appContext.reactContext ?: return@Function mapOf("connected" to false)
+      WifiInfoReader.read(context)
     }
 
     // Man-down alarm (ADR-042): stored natively, runs while the engine is online.

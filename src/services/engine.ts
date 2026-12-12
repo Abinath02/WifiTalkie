@@ -35,6 +35,7 @@ import WtEngineModule, {
   type EngineNetStats,
   type EngineNetworkChangedEvent,
   type EngineSafetyEvent,
+  type EngineWifiInfo,
   type EnginePeerSnapshot,
   type EnginePeersEvent,
   type EnginePermissionsStatus,
@@ -96,6 +97,7 @@ export type {
   EngineNetStats,
   EngineNetworkChangedEvent,
   EngineSafetyEvent,
+  EngineWifiInfo,
   EnginePeerSnapshot,
   PttFeedbackOptions,
   EnginePeersEvent,
@@ -725,6 +727,19 @@ export async function setPttFeedbackOptions(
       message: err instanceof Error ? err.message : String(err),
     });
     return null;
+  }
+}
+
+/** This phone's Wi-Fi link for the HUD (ADR-043). Never throws. */
+export function getWifiInfo(): EngineWifiInfo {
+  if (!WtEngineModule || typeof WtEngineModule.getWifiInfo !== 'function') {
+    return { connected: false };
+  }
+  try {
+    return WtEngineModule.getWifiInfo();
+  } catch {
+    log.error('getWifiInfo threw');
+    return { connected: false };
   }
 }
 

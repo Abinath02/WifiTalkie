@@ -34,6 +34,7 @@ export type {
   EngineNetStats,
   EngineNetworkChangedEvent,
   EngineSafetyEvent,
+  EngineWifiInfo,
   EnginePeerSnapshot,
   EnginePeersEvent,
   EnginePermissionsStatus,
