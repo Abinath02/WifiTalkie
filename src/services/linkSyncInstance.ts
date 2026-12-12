@@ -1,6 +1,9 @@
 import { AppState } from 'react-native';
 
+import { encodeFileText, type FileRef, type FileKind } from '../core/files';
 import type { SosReason } from '../core/sos';
+import { useChatStore } from '../state/useChatStore';
+import { useFilesStore } from '../state/useFilesStore';
 import { useSosStore } from '../state/useSosStore';
 
 import { chatService } from './chat';
@@ -9,11 +12,14 @@ import {
   cancelSosAlarm,
   devEnginePttDown,
   devEnginePttUp,
+  nativeBlobs,
   postMessageNotification,
   postSosAlarm,
   safetyImOk,
   subscribeToEngineEvents,
 } from './engine';
+import { blobStoreFromNative, FileWatcher } from './files';
+import { FileTransferService } from './fileTransfer';
 import { identityService } from './identity';
 import { KeyDistributionService } from './keyDist';
 import { linkService } from './link';
@@ -63,6 +69,7 @@ export function startLinkServices(): void {
     keyDistService.subscribe(() => chatService.invalidateIdentityContext());
     startMessageNotifier();
     startSos();
+    startFiles();
   }
 }
 
@@ -156,4 +163,94 @@ function startSos(): void {
       void triggerSos(event.reason);
     }
   });
+}
+
+/** File and photo transfer over the FILES link channel (ADR-044). */
+export const fileTransferService = new FileTransferService({
+  link: linkService,
+  store: blobStoreFromNative(nativeBlobs),
+});
+
+const fileWatcher = new FileWatcher({
+  roomIds: heldRoomIds,
+  latest: async (roomId) => {
+    const res = await chatService.timeline(roomId, undefined, 30);
+    return res.ok ? res.value.messages : [];
+  },
+  ensure: (ref, author) => fileTransferService.ensure(ref, author),
+});
+
+/** Reads a stored file's URI into the store (for display). */
+export async function loadFileUri(hash: string): Promise<void> {
+  const st = await nativeBlobs.stat(hash);
+  if (st.state === 'complete' && st.uri) {
+    useFilesStore.getState().setUri(hash, st.uri);
+  }
+}
+
+/** Starts (or retries) a download; used for big files and after a failure. */
+export async function downloadFile(ref: FileRef, authorPeerHex: string | null): Promise<void> {
+  await fileTransferService.ensure(ref, authorPeerHex);
+}
+
+export async function shareFile(ref: FileRef): Promise<boolean> {
+  return (await nativeBlobs.share(ref.hash, ref.mime, ref.name)).ok;
+}
+
+export interface PickedFile {
+  kind: FileKind;
+  uri: string;
+  name: string | null;
+}
+
+/**
+ * Imports a picked photo (resized, EXIF and location dropped) or file into the store and sends
+ * it to the selected channel as a file message.
+ */
+export async function sendPickedFile(picked: PickedFile, caption: string): Promise<boolean> {
+  const files = useFilesStore.getState();
+  files.setPreparing(true);
+  const res =
+    picked.kind === 'photo'
+      ? await nativeBlobs.importImage(picked.uri)
+      : await nativeBlobs.importFile(picked.uri);
+  if (!res.ok) {
+    const msg =
+      res.reason === 'TOO_LARGE' || res.reason === 'TOO_LARGE_OR_EMPTY'
+        ? 'File is empty or larger than 10 MB.'
+        : 'Could not read that file.';
+    files.setPreparing(false, msg);
+    return false;
+  }
+  const ref: FileRef = {
+    kind: picked.kind,
+    hash: res.hash,
+    size: res.size,
+    mime: res.mime,
+    name: picked.name ?? res.name ?? (picked.kind === 'photo' ? 'photo.jpg' : 'file'),
+    width: res.width ?? 0,
+    height: res.height ?? 0,
+  };
+  fileTransferService.markComplete(ref.hash, ref.size);
+  await loadFileUri(ref.hash);
+  let text: string;
+  try {
+    text = encodeFileText(ref, caption);
+  } catch {
+    files.setPreparing(false, 'Could not send that file.');
+    return false;
+  }
+  const ok = await useChatStore.getState().sendText(text);
+  files.setPreparing(false, ok ? null : 'Could not send. Try again.');
+  return ok;
+}
+
+function startFiles(): void {
+  fileTransferService.start();
+  fileTransferService.subscribe((hash, status) => {
+    useFilesStore.getState().setStatus(hash, status);
+    if (status.state === 'complete') void loadFileUri(hash);
+  });
+  chatService.subscribeTimeline(() => void fileWatcher.refresh());
+  void fileWatcher.refresh();
 }

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Only the share copies are exposed to other apps, never the blob store itself (ADR-044). -->
+<paths>
+  <cache-path name="wt_share" path="wt_share/" />
+</paths>

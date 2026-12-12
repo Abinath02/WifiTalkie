@@ -850,3 +850,40 @@ Running record of significant architectural, tooling, and platform decisions.
   - The hotspot-owner view.
   - 5/6 GHz labels on real hardware (both phones were on 2.4 GHz).
   - Radar with more than two members.
+
+## ADR-044: Photo and File Transfer in Chat (`file-transfer`, roadmap step 15)
+
+- **Date**: 2026-12-12
+- **Status**: Accepted
+- **Context**: Teams want to send a photo of a gate, a map or a document to the channel. Chat entries are small signed log entries, so the bytes cannot travel inside them.
+- **Decision**:
+  - **Content-addressed blobs.** A file is named by the SHA-256 of its bytes.
+    - The chat entry is a normal CHAT_TEXT with an invisible marker line `U+2063 WTFILE1:kind:hash:size:mime:w:h:name` (name base64url, max 80 chars) and an optional caption. It is signed by its author like any message, so the hash cannot be swapped.
+    - Old app versions show the caption and the marker text, nothing breaks.
+  - **FILES link channel (0x06).** Body `version | op | hash(32) | ...`, ops GET(offset, length), DATA(offset, total, bytes) and MISSING.
+    - 48 KiB chunks, a window of 4 requests, at most 2 downloads at once.
+    - Any linked teammate holding the complete file can serve it, the author first. MISSING, a closed link or 3 lost chunks in a row move to another link. A lost chunk is asked again on the same link, since a busy link drops one now and then.
+    - With no source left the download waits. A new link, or a retry every 5 s while linked, starts it again.
+    - Only complete files are served, at chunk-aligned offsets.
+  - **Integrity.** The native store (`BlobStore`) writes `<hash>.part` and accepts it only when the whole file hashes to its name. A mismatch deletes it and the download restarts from another source (3 tries).
+  - **Limits.** 10 MB per file. Photos and files up to 3 MB download on their own; bigger ones wait for a tap.
+  - **Photos.** Picked from the system photo picker or the camera, then decoded with EXIF orientation applied, scaled to 1600 px on the long edge and re-encoded as JPEG 80. The re-encode carries no EXIF, so GPS and camera data are not sent.
+  - **Files.** Picked with the system document picker and copied byte for byte.
+  - **Storage.** Blobs live in app-private storage (`filesDir/wt_blobs`), not encrypted at rest; the link layer encrypts them in transit. Share copies the file to `cacheDir/wt_share` and hands it out through a `FileProvider` (`<package>.wtblobs`).
+  - **UI.** An attach button in the chat composer opens a sheet (gallery, camera, file); the draft becomes the caption. Photos show inline with a full-screen viewer and Share; files show as a card (tap to download or share). Progress and "Waiting for a teammate who has it" show in the bubble.
+  - **New dependencies:** `expo-image-picker`, `expo-document-picker`. No new Android permissions (no storage permission; CAMERA was already declared).
+- **Tests**:
+  - `fileRef` (marker round-trip, bad input), `fileTransfer` (codec, multi-chunk download, failover, corrupt source, lost chunk on one link, retry after waiting, link drop, MISSING), `files` (watcher), `fileView`.
+  - Kotlin `BlobStoreTest` (put/read/stat, a download accepted only with the matching hash, bad names and sizes).
+  - jest 294/294, tsc and lint clean.
+- **Device check** (release APK, A16 + A21s):
+  - Smoke passes.
+  - Photo A to B with a caption: a 2000x1200 JPEG with EXIF orientation 6 arrives upright (portrait) on both phones within about 10 s. The full-screen viewer and Share (system chooser) work.
+  - A 60 B text file B to A downloads on its own; its hash matches the SHA-256 computed on the PC.
+  - A 4.2 MB file B to A shows "Tap to download" and finishes in about 13 s after the tap. Share opens the system chooser.
+  - Two bugs found and fixed on the device: every photo import failed because the bounds-only decode returns null by design and was treated as an error; and one lost chunk left a download stuck at 98% (now asked again on the same link).
+- **Not verified**:
+  - That GPS data is gone from the sent photo (blobs are in app-private storage of a release build); it follows from the re-encode, not from a device check.
+  - The lost-chunk retry on a device: after the fix no chunk was lost (unit tests only).
+  - Taking a photo with the camera, the 10 MB limit, and getting a file from a third teammate after the author goes offline (two phones only).
+  - Old blobs are never deleted yet; storage grows with every file seen.

@@ -35,6 +35,8 @@ import WtEngineModule, {
   type EngineNetStats,
   type EngineNetworkChangedEvent,
   type EngineSafetyEvent,
+  type EngineBlobImportResult,
+  type EngineBlobStat,
   type EngineWifiInfo,
   type EnginePeerSnapshot,
   type EnginePeersEvent,
@@ -97,6 +99,8 @@ export type {
   EngineNetStats,
   EngineNetworkChangedEvent,
   EngineSafetyEvent,
+  EngineBlobImportResult,
+  EngineBlobStat,
   EngineWifiInfo,
   EnginePeerSnapshot,
   PttFeedbackOptions,
@@ -730,8 +734,79 @@ export async function setPttFeedbackOptions(
   }
 }
 
-/** This phone's Wi-Fi link for the HUD (ADR-043). Never throws. */
-export function getWifiInfo(): EngineWifiInfo {
+/** Native blob store (ADR-044). Every wrapper resolves; failures read as missing / false. */
+export const nativeBlobs = {
+  available(): boolean {
+    return !!WtEngineModule && typeof WtEngineModule.blobStat === 'function';
+  },
+  async stat(hash: string): Promise<EngineBlobStat> {
+    if (!nativeBlobs.available()) return { state: 'missing', size: 0, uri: null };
+    try {
+      return await WtEngineModule!.blobStat(hash);
+    } catch {
+      return { state: 'missing', size: 0, uri: null };
+    }
+  },
+  async read(hash: string, offset: number, length: number): Promise<string | null> {
+    if (!nativeBlobs.available()) return null;
+    try {
+      const res = await WtEngineModule!.blobRead({ hash, offset, length });
+      return res.ok && typeof res.hex === 'string' ? res.hex : null;
+    } catch {
+      return null;
+    }
+  },
+  async begin(hash: string, size: number): Promise<boolean> {
+    if (!nativeBlobs.available()) return false;
+    try {
+      return (await WtEngineModule!.blobBegin({ hash, size })) === true;
+    } catch {
+      return false;
+    }
+  },
+  async write(hash: string, offset: number, hex: string): Promise<boolean> {
+    if (!nativeBlobs.available()) return false;
+    try {
+      return (await WtEngineModule!.blobWrite({ hash, offset, hex })) === true;
+    } catch {
+      return false;
+    }
+  },
+  async finish(hash: string): Promise<boolean> {
+    if (!nativeBlobs.available()) return false;
+    try {
+      return (await WtEngineModule!.blobFinish(hash)) === true;
+    } catch {
+      return false;
+    }
+  },
+  async importImage(uri: string, maxEdge = 1600, quality = 80): Promise<EngineBlobImportResult> {
+    if (!nativeBlobs.available()) return { ok: false, reason: 'UNAVAILABLE' };
+    try {
+      return await WtEngineModule!.blobImportImage({ uri, maxEdge, quality });
+    } catch {
+      return { ok: false, reason: 'IMPORT_FAILED' };
+    }
+  },
+  async importFile(uri: string): Promise<EngineBlobImportResult> {
+    if (!nativeBlobs.available()) return { ok: false, reason: 'UNAVAILABLE' };
+    try {
+      return await WtEngineModule!.blobImportFile({ uri });
+    } catch {
+      return { ok: false, reason: 'IMPORT_FAILED' };
+    }
+  },
+  async share(hash: string, mime: string, name: string): Promise<EngineNetActionResult> {
+    if (!nativeBlobs.available()) return { ok: false, reason: 'UNAVAILABLE' };
+    try {
+      return await WtEngineModule!.blobShare({ hash, mime, name });
+    } catch {
+      return { ok: false, reason: 'SHARE_FAILED' };
+    }
+  },
+};
+
+/** This phone's Wi-Fi link for the HUD (ADR-043). Never throws. */ export function getWifiInfo(): EngineWifiInfo {
   if (!WtEngineModule || typeof WtEngineModule.getWifiInfo !== 'function') {
     return { connected: false };
   }

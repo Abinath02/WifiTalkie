@@ -1,3 +1,4 @@
+import { fileDisplayText } from '../core/files';
 import { parseSosText } from '../core/sos';
 
 import type { PublicTimelineMessage } from './chat';
@@ -34,7 +35,8 @@ export function buildMessageAlert(
   count: number,
   last: PublicTimelineMessage
 ): MessageAlert {
-  const raw = last.text.replace(/\s+/g, ' ').trim();
+  // A file message shows its headline and caption, never the marker line (ADR-044).
+  const raw = fileDisplayText(last.text).replace(/\s+/g, ' ').trim();
   const snippet = raw.length > SNIPPET_MAX ? `${raw.slice(0, SNIPPET_MAX - 1)}…` : raw;
   return {
     key: roomId,

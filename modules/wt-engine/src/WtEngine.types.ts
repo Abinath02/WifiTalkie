@@ -321,8 +321,27 @@ export interface EngineSafetyEvent {
   tsMs: number;
 }
 
-/** This phone's Wi-Fi link for the HUD (ADR-043). */
-export interface EngineWifiInfo {
+/** Native blob store (ADR-044). */
+export interface EngineBlobStat {
+  state: 'complete' | 'partial' | 'missing';
+  size: number;
+  /** file:// URI of a complete file. */
+  uri: string | null;
+}
+
+export type EngineBlobImportResult =
+  | {
+      ok: true;
+      hash: string;
+      size: number;
+      mime: string;
+      width?: number;
+      height?: number;
+      name?: string;
+    }
+  | { ok: false; reason: string };
+
+/** This phone's Wi-Fi link for the HUD (ADR-043). */export interface EngineWifiInfo {
   connected: boolean;
   wifiEnabled?: boolean;
   rssi?: number;

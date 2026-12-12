@@ -58,6 +58,8 @@ export const LinkChannel = {
   CTRL: 0x04,
   /** Root-signed KeyGrants relayed between teammates (ADR-036). */
   KEYS: 0x05,
+  /** Content-addressed file chunks (ADR-044). */
+  FILES: 0x06,
 } as const;
 export type LinkChannelValue = (typeof LinkChannel)[keyof typeof LinkChannel];
 
@@ -86,7 +88,8 @@ function isLinkChannel(tag: number): tag is LinkChannelValue {
     tag === LinkChannel.SYNC ||
     tag === LinkChannel.LIVE ||
     tag === LinkChannel.CTRL ||
-    tag === LinkChannel.KEYS
+    tag === LinkChannel.KEYS ||
+    tag === LinkChannel.FILES
   );
 }
 
