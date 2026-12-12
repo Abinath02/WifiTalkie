@@ -6,6 +6,7 @@ import type {
   DevCryptoCasesRequest,
   DevCryptoCasesResponse,
   DevPttDownParams,
+  PttParams,
   DevPttUpParams,
   DevSendFloorTestParams,
   DevSyntheticVoiceParams,
@@ -44,6 +45,8 @@ declare class WtEngineNativeModule extends NativeModule<WtEngineModuleEvents> {
   sendMessage(params: SendMessageParams): Promise<EngineNetActionResult>;
   closeLink(params: CloseLinkParams): Promise<{ ok: true }>;
   setPeerAuthenticated(params: SetPeerAuthenticatedParams): Promise<EngineNetActionResult>;
+  pttDown(params: PttParams): Promise<EngineNetActionResult>;
+  pttUp(params: PttParams): Promise<EngineNetActionResult>;
   devPttDown(params: DevPttDownParams): Promise<EngineNetActionResult>;
   devPttUp(params: DevPttUpParams): Promise<EngineNetActionResult>;
   devSendFloorTest(params: DevSendFloorTestParams): Promise<EngineNetActionResult>;

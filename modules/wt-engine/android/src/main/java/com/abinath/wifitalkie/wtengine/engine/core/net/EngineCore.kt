@@ -325,6 +325,13 @@ class EngineCore(
     }
   }
 
+  /** True if a current room key is installed for [roomId] (the key copy is wiped at once). */
+  fun hasRoomKey(roomId: Long): Boolean {
+    val current = keyring.getCurrent(roomId) ?: return false
+    current.key.fill(0)
+    return true
+  }
+
   fun pttDown(roomId: Long, priority: Int? = null, nowMs: Long = clock.nowMs()) {
     if (localShortId == null) {
       return

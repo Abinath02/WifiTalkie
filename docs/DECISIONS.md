@@ -407,3 +407,24 @@ Running record of significant architectural, tooling, and platform decisions.
   - Warm rig: every burst was `warm=true`, the rig was ready in 1–12 ms, and the first frame came 94–485 ms after StartCapture, down from 189–1381 ms. The remaining time is `startRecording()`.
   - AudioRecord `rec start`/`rec stop` events appear only around bursts.
 - **Consequences**: One idle AudioRecord and one idle encoder stay allocated while the engine runs; they are released on network teardown. The mic-silencing event seen once in slice 1 (after about 54 s) did not happen again in these runs. The `zeroFrames`/`silencedAtEnd` fields will show it if it does.
+
+## ADR-030: User-Facing Push-to-Talk (`ptt-ui`, step 5d slice 3)
+
+- **Date**: 2026-12-12
+- **Status**: Accepted
+- **Context**: Real audio worked (ADR-028/029), but only from the DEV panel: `devPttDown` is debug-build only, and tests used vector room keys. The engine already gets the team's real room keys on start (`syncIdentityToEngine`).
+- **Decision**:
+  1. New non-DEV bridge calls `pttDown({roomId, priority?})` and `pttUp({roomId})`. `pttDown` checks on the engine thread that a current key exists for the room and fails with `NO_ROOM_KEY` otherwise. `EngineCore.hasRoomKey` wipes its key copy at once. Priority defaults to the role's.
+  2. `TalkPanel` at the top of Channels shows the team's first room:
+     - a "Go online" button that requests permissions, starts the engine, then starts discovery;
+     - a press-and-hold button whose text comes from the pure `deriveTalkView`: Offline / Hold to talk (with the nearby member count) / Talking… / `<shortId>` talking / Channel busy / Interrupted / No key for this channel.
+     - Busy and floor-lost notices come from floor events (`floorNotice` in the engine store) and show for 2.5 s.
+  3. The talker is named by the first 8 hex characters of its short id until the Members directory gives names.
+  4. With a team, the old "No Active Channels" card becomes "Developer tools" in DEV builds and is hidden in release builds.
+- **Device result** (A16 admin, A21s member, real team key, 2026-12-12):
+  - Both phones go online from the panel and show "1 member nearby".
+  - Hold-to-talk sends audio: the warm rig gives the first frame in 145–191 ms, and there were no decode errors.
+  - The listener shows "5d795f28 talking".
+  - A member pressing while the admin talks does not transmit.
+  - An admin pressing while the member talks preempts them: the member's burst stops after about 2.8 s and the admin's audio plays on the member's phone.
+- **Consequences**: Room selection, member names, haptics/sounds and hardware/headset PTT are still to come.
