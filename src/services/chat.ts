@@ -1,6 +1,6 @@
 import { utf8ToBytes } from '../core/crypto';
 import { MemberDirectory } from '../core/directory';
-import type { Clock, IdentityService } from '../core/identity';
+import type { Clock, IdentityService, MemberRoleValue } from '../core/identity';
 import {
   ENTRY_MAX_PAYLOAD,
   ENTRY_MIN_PAYLOAD,
@@ -64,6 +64,16 @@ export interface PublicTimelineMessage {
   claimedAt: number;
   text: string;
   entryHashPrefix: string;
+}
+
+/** A verified team member, public cert fields only. */
+export interface PublicMember {
+  peerIdHex: string;
+  /** 16 hex chars; matches the engine's floor `holderShortIdHex`. */
+  shortIdHex: string;
+  name: string;
+  role: MemberRoleValue;
+  isSelf: boolean;
 }
 
 export interface PublicTimelinePage {
@@ -567,6 +577,25 @@ export class ChatService {
         sqlitePragmas,
       },
     };
+  }
+
+  /**
+   * Verified, non-revoked team members (public cert fields only), sorted by peerId. Used to
+   * name a floor holder: its engine short id is the cert's `senderShortId`.
+   */
+  public async getMembers(): Promise<ChatResult<PublicMember[]>> {
+    const ctx = await this.syncIdentityContext();
+    if (!ctx.ok) {
+      return ctx;
+    }
+    const members = (this.directory?.listMembers() ?? []).map((cert) => ({
+      peerIdHex: bytesToHex(cert.peerId),
+      shortIdHex: bytesToHex(cert.senderShortId),
+      name: cert.name,
+      role: cert.role,
+      isSelf: this.selfPeerIdHex !== null && bytesToHex(cert.peerId) === this.selfPeerIdHex,
+    }));
+    return { ok: true, value: members };
   }
 
   /**

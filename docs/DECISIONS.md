@@ -428,3 +428,32 @@ Running record of significant architectural, tooling, and platform decisions.
   - A member pressing while the admin talks does not transmit.
   - An admin pressing while the member talks preempts them: the member's burst stops after about 2.8 s and the admin's audio plays on the member's phone.
 - **Consequences**: Room selection, member names, haptics/sounds and hardware/headset PTT are still to come.
+
+## ADR-031: Talker Names and PTT Cues (`ptt-feedback`, step 5d slice 4)
+
+- **Date**: 2026-12-12
+- **Status**: Accepted
+- **Context**: After ADR-030 the listener saw a short-id prefix ("5d795f28 talking"). The talker had no sign that the mic was live, that a press was refused, or that a higher-priority member had cut in. Background PTT (ADR-029) has no visible UI at all.
+- **Decision**:
+  1. **Names.** The floor holder's engine short id is the member cert's `senderShortId`.
+     - `ChatService.getMembers()` returns verified, non-revoked members, public cert fields only.
+     - `useMembersStore` indexes them by lowercase short id and refreshes on timeline notifications, which link sync fires as certs arrive.
+     - `deriveTalkView` shows the name and falls back to the short-id prefix. A roster failure is logged and ignored, since names are cosmetic.
+  2. **Cues are native** (`CuePlayer`: `ToneGenerator` on the media stream plus a haptic), so they work with the screen off. `FloorCueTracker` (pure, unit-tested) turns floor events into cues:
+     - **TALK_PERMIT** (beep plus a short buzz) on a transition to TALKING.
+     - **TALK_END** (prompt tone) on leaving TALKING.
+     - **BUSY** (nack tone plus a double buzz), at most once per 800 ms per room.
+     - **FLOOR_LOST** (nack tone plus a double buzz).
+     - Floor events repeat, so cues fire only on transitions.
+     - One floor step emits several events (a preempt is StopCapture and then FloorLost). Cues are therefore offered per event and flushed once per batch with a post to the engine handler, and the strongest cue wins: FLOOR_LOST > BUSY > PERMIT/END.
+  3. The module manifest adds `VIBRATE` (a normal permission with no prompt). Receiving has no cue: the voice itself announces it.
+- **Device result** (A16 admin "Cmdr-1", A21s member, 2026-12-12):
+  - The listener shows "Cmdr-1 talking".
+  - The talker logs `cue TALK_PERMIT` and `cue TALK_END`.
+  - A member pressing during the admin's talk logs one `cue BUSY`.
+  - An admin preempt gives the member exactly one `cue FLOOR_LOST`, with no TALK_END.
+  - Screen-off timed PTT (Dozing) logs PERMIT and END.
+  - Audibility and vibration were not judged by ear in this run; they are to be confirmed by hand.
+- **Consequences**:
+  - An "over" beep for the listener at the end of a burst would need the playback drain, not the floor event (the floor goes IDLE before the jitter tail plays). This is deferred.
+  - There is no setting to mute cues yet.

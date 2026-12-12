@@ -1,4 +1,4 @@
-import { deriveTalkView, FLOOR_NOTICE_MS, type TalkViewInput } from '../talkView';
+import { deriveTalkView, FLOOR_NOTICE_MS, holderLabel, type TalkViewInput } from '../talkView';
 
 const base: TalkViewInput = {
   engineState: 'RUNNING',
@@ -53,6 +53,30 @@ describe('deriveTalkView', () => {
       floor: { roomId: 1, status: 'RECEIVING', holderShortIdHex: '5d795f2811223344', priority: 2 },
     });
     expect(v).toMatchObject({ tone: 'receiving', title: '5d795f28 talking' });
+  });
+
+  it('names the talker from the member directory when known', () => {
+    const floor = {
+      roomId: 1,
+      status: 'RECEIVING' as const,
+      holderShortIdHex: '5D795F2811223344',
+      priority: 2,
+    };
+    const names: Record<string, string> = { '5d795f2811223344': 'Ravi' };
+    const nameForShortId = (hex: string) => names[hex.toLowerCase()] ?? null;
+    expect(deriveTalkView({ ...base, floor, nameForShortId }).title).toBe('Ravi talking');
+    expect(
+      deriveTalkView({
+        ...base,
+        floor: { ...floor, holderShortIdHex: 'aaaaaaaa11223344' },
+        nameForShortId,
+      }).title
+    ).toBe('aaaaaaaa talking');
+  });
+
+  it('falls back to the short id for a blank name', () => {
+    expect(holderLabel('5d795f2811223344', () => '  ')).toBe('5d795f28');
+    expect(holderLabel(null)).toBe('someone');
   });
 
   it('shows a busy / interrupted notice only for its room and only for a short time', () => {
