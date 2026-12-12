@@ -36,6 +36,28 @@ const ravi = member({ peerIdHex: 'BB', shortIdHex: '5d795f2800000000', name: 'Ra
 const mala = member({ peerIdHex: 'CC', shortIdHex: 'cccccccc00000000', name: 'Mala', role: 1 });
 
 describe('deriveMembersView', () => {
+  it('offers Remove only to the admin viewer, never on its own row', () => {
+    const asAdmin = deriveMembersView({
+      members: [ravi, self, mala],
+      peers: [],
+      floors: [],
+      engineRunning: true,
+      viewerIsAdmin: true,
+    });
+    expect(asAdmin.rows.map((r) => [r.name, r.canRemove])).toEqual([
+      ['Cmdr-1', false],
+      ['Mala', true],
+      ['Ravi', true],
+    ]);
+    expect(asAdmin.rows[2].peerIdHex).toBe('BB');
+    const asMember = deriveMembersView({
+      members: [ravi, self],
+      peers: [],
+      floors: [],
+      engineRunning: true,
+    });
+    expect(asMember.rows.some((r) => r.canRemove)).toBe(false);
+  });
   it('marks everyone offline while the engine is stopped', () => {
     const v = deriveMembersView({
       members: [ravi, self],

@@ -220,7 +220,9 @@ export type IdentityErrorCode =
   | 'BACKUP_FAILED'
   | 'BACKUP_ROOT_MISMATCH'
   | 'INVALID_RECIPIENT'
-  | 'INVALID_ROLE';
+  | 'INVALID_ROLE'
+  | 'INVALID_PEER'
+  | 'CANNOT_REVOKE_SELF';
 
 export interface IdentityError {
   code: IdentityErrorCode;

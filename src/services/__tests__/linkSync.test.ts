@@ -331,6 +331,46 @@ describe('services/linkSync LinkSyncService (chat sync over the link)', () => {
     }
   });
 
+  it('admin revoke (ADR-035): roster drops the member, link layer gets it, sync spreads it', async () => {
+    const p = await makePair('wt-linksync-revoke-');
+    try {
+      const applied: number[] = [];
+      Object.assign(p.epA, {
+        applyRevocations: jest.fn(async (revs: readonly Uint8Array[]) => {
+          applied.push(revs.length);
+          return 0;
+        }),
+      });
+      // Re-start so the sync service sees the new optional transport method.
+      p.syncA.stop();
+      p.syncA.start();
+      connect(p);
+      await p.vt.runFor(1_000);
+
+      const members = await p.memberChat.getMembers();
+      const self = members.ok ? members.value.find((m) => m.isSelf) : undefined;
+      if (!self) {
+        throw new Error('member self row missing');
+      }
+      expect((await p.memberChat.revokeMember(self.peerIdHex)).ok).toBe(false); // not admin
+
+      const res = await p.adminChat.revokeMember(self.peerIdHex);
+      expect(res.ok && res.value).toBe(true);
+      await p.vt.runFor(1_000);
+
+      const after = await p.adminChat.getMembers();
+      expect(after.ok && after.value.map((m) => m.name)).toEqual(['Admin']);
+      expect(applied).toContain(1);
+      // The re-sync carried the revocation to the other side of the link.
+      expect(await p.memberChat.getRevocationBytes()).toHaveLength(1);
+      // Idempotent: a second revoke changes nothing.
+      const again = await p.adminChat.revokeMember(self.peerIdHex);
+      expect(again.ok && again.value).toBe(false);
+    } finally {
+      await p.cleanup();
+    }
+  });
+
   it('offline catch-up on connect, then live push with ACK latency', async () => {
     const p = await makePair('wt-linksync-basic-');
     try {

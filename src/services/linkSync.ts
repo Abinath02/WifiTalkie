@@ -49,6 +49,8 @@ export interface LinkSyncTransport {
   getEstablishedLinks(): { linkId: string; peerIdHex: string; role: 'initiator' | 'responder' }[];
   /** Verified cert bytes of an authenticated peer (from the link handshake), if known. */
   getPeerCertBytes?(peerIdHex: string): Uint8Array | null;
+  /** Applies team revocations: revoked peers fail the handshake and lose open links. */
+  applyRevocations?(revocations: readonly Uint8Array[]): Promise<number>;
 }
 
 /** Narrow view of ChatService that LinkSyncService needs. */
@@ -59,6 +61,10 @@ export interface LinkSyncChat {
   subscribeLocalAppends(listener: LocalAppendListener): () => void;
   /** Stores a peer's member cert so the roster can name it even before it sends chat. */
   addMemberCert?(certBytes: Uint8Array): Promise<ChatResult<boolean>>;
+  /** Every verified revocation record held locally. */
+  getRevocationBytes?(): Promise<Uint8Array[]>;
+  /** Fires when a new revocation is learned (issued here or received by sync). */
+  subscribeRevocations?(listener: () => void): () => void;
 }
 
 /** DEV push-to-talk hooks used by fire-at-T. */
@@ -262,6 +268,11 @@ export class LinkSyncService {
       this.link.subscribeChannel(LinkChannel.CTRL, (id, body) => this.onCtrlMessage(id, body))
     );
     this.unsubs.push(this.chat.subscribeLocalAppends((frame) => this.onLocalAppend(frame)));
+    if (this.chat.subscribeRevocations) {
+      this.unsubs.push(this.chat.subscribeRevocations(() => void this.onRevocationsChanged()));
+    }
+    // Persisted revocations from earlier runs must reach the link layer too.
+    void this.onRevocationsChanged(false);
     // Links that were already up before start().
     for (const l of this.link.getEstablishedLinks()) {
       this.onLifecycle({
@@ -426,6 +437,35 @@ export class LinkSyncService {
   }
 
   // ---------------------------------------------------------------------------------------------
+
+  /**
+   * ADR-035: hands every known revocation to the link layer (closing links to revoked peers),
+   * then, for a newly learned one, re-syncs every remaining link so it spreads at once.
+   */
+  private async onRevocationsChanged(spread = true): Promise<void> {
+    if (!this.chat.getRevocationBytes || !this.link.applyRevocations) {
+      return;
+    }
+    try {
+      const revocations = await this.chat.getRevocationBytes();
+      if (revocations.length === 0) {
+        return;
+      }
+      await this.link.applyRevocations(revocations);
+      if (!spread) {
+        return;
+      }
+      for (const e of Array.from(this.entries.values())) {
+        if (!e.closed) {
+          await this.requestSync(e.linkId);
+        }
+      }
+    } catch (err) {
+      this.logger.warn('Applying revocations failed', {
+        error: err instanceof Error ? err.name : 'unknown',
+      });
+    }
+  }
 
   /**
    * ADR-034: a member who never sent chat was unknown to the roster (its cert only lived in the

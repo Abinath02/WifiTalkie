@@ -859,6 +859,87 @@ describe('LinkService', () => {
     }
   });
 
+  it('admin revoke (ADR-035): closes the open link, survives identity re-sync, blocks auto-connect and handshakes', async () => {
+    const nowMs = 1_700_000_000_000;
+    const clock: Clock = { nowSec: () => Math.floor(nowMs / 1000) };
+    const { idA, idB } = await setupProvisionedPair(clock, 0x5101, 0x5102);
+    const net = new FakeNativeNetwork();
+    const lA = new LinkService({
+      identityService: idA,
+      bridge: net.registerNode('A'),
+      rng: createDeterministicRng(0x5111),
+      clock,
+      nowMs: () => nowMs,
+      scheduleRetry: () => () => undefined,
+    });
+    const lB = new LinkService({
+      identityService: idB,
+      bridge: net.registerNode('B'),
+      rng: createDeterministicRng(0x5112),
+      clock,
+      nowMs: () => nowMs,
+      scheduleRetry: () => () => undefined,
+    });
+    net.bindService('A', lA);
+    net.bindService('B', lB);
+    await lA.syncIdentityToEngine(true);
+    await lB.syncIdentityToEngine(true);
+    const peerA = lA.getPublicState().localPeerIdHex!;
+    const peerB = lB.getPublicState().localPeerIdHex!;
+
+    net.emitTo('A', { type: 'peers', peers: [makePeerSnapshot(peerB, '10.0.0.2')], tsMs: nowMs });
+    net.emitTo('B', { type: 'peers', peers: [makePeerSnapshot(peerA, '10.0.0.1')], tsMs: nowMs });
+    await net.flush();
+    expect(lA.getPublicState().links[0]?.state).toBe('ESTABLISHED');
+
+    // Only the admin may revoke, and never itself.
+    const notAdmin = await idB.revokeMember(hexToBytes(peerA));
+    expect(!notAdmin.ok && notAdmin.error.code).toBe('NOT_ADMIN');
+    const self = await idA.revokeMember(hexToBytes(peerA));
+    expect(!self.ok && self.error.code).toBe('CANNOT_REVOKE_SELF');
+
+    const rev = await idA.revokeMember(hexToBytes(peerB));
+    if (!rev.ok) {
+      throw new Error('revokeMember failed');
+    }
+    expect(await lA.applyRevocations([rev.value])).toBe(1);
+    await net.flush();
+    expect(lA.getPublicState().links).toHaveLength(0);
+    expect(lB.getPublicState().links).toHaveLength(0);
+    expect(lA.getDirectory()!.isRevoked(hexToBytes(peerB))).toBe(true);
+
+    // A new directory (engine restart) keeps the revocation; B is not auto-connected again.
+    await lA.syncIdentityToEngine(true);
+    expect(lA.getDirectory()!.isRevoked(hexToBytes(peerB))).toBe(true);
+    net.emitTo('A', { type: 'peers', peers: [makePeerSnapshot(peerB, '10.0.0.3')], tsMs: nowMs });
+    await net.flush();
+    expect(lA.getPublicState().links).toHaveLength(0);
+
+    // B dialing A is refused by A's handshake.
+    await lB.connectPeer(peerA);
+    await net.flush();
+    expect(lA.getPublicState().links).toHaveLength(0);
+    expect(lA.getPublicState().lastFailureReason).toBe('REVOKED');
+
+    // Bytes that do not verify against the team root are ignored.
+    const forged = rev.value.slice();
+    forged[forged.length - 1] ^= 0xff;
+    const { idA: otherAdmin } = await setupProvisionedPair(clock, 0x5201, 0x5202);
+    const foreign = await otherAdmin.revokeMember(hexToBytes(peerA));
+    expect(foreign.ok).toBe(true);
+    const lA2 = new LinkService({
+      identityService: idA,
+      bridge: new FakeNativeNetwork().registerNode('X'),
+      rng: createDeterministicRng(0x5121),
+      clock,
+      nowMs: () => nowMs,
+    });
+    await lA2.syncIdentityToEngine(true);
+    await lA2.applyRevocations([forged, foreign.ok ? foreign.value : new Uint8Array(0)]);
+    expect(lA2.getDirectory()!.isRevoked(hexToBytes(peerB))).toBe(false);
+    expect(lA2.getDirectory()!.isRevoked(hexToBytes(peerA))).toBe(false);
+  });
+
   it('reconnect backoff rules with fake clock: PEER_NOT_FOUND, peer appear/addr change, networkChanged, remote close 1s then exponential 5s->300s', async () => {
     const clock: Clock = { nowSec: () => 1_700_000_000 };
     let nowMs = 100_000;

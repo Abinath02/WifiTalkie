@@ -527,3 +527,30 @@ Running record of significant architectural, tooling, and platform decisions.
 - **Consequences**:
   - The old Unit-2 cert stays in the roster as an offline member. There is no revoke or remove flow yet.
   - Codes are moved by hand (copy, share or paste). There is no QR yet.
+
+## ADR-035: Admin Removes a Member (Revocation) (`admin-revoke`, step 5d slice 8)
+
+- **Date**: 2026-12-12
+- **Status**: Accepted
+- **Context**: The core already had signed revocation records, a directory where a revocation always wins, and directory sync that carries revocations. The app had no way to issue one. A lost phone or a stale identity (the old Unit-2) stayed on the roster for good. The link layer built its handshake directory from the device's own cert only, so it never knew about revocations.
+- **Decision**:
+  1. **Issue.** `IdentityService.revokeMember(peerId)` is admin-only (root seed required) and signs a `RevocationRecord` with revSeq 1. It refuses the admin's own peerId (`CANNOT_REVOKE_SELF`).
+  2. **Store.** `ChatService.revokeMember(peerIdHex)` adds the record to the directory (which drops the member's cert), persists it and refreshes the roster. A second revoke is a no-op.
+     - `ChatService` also exposes `getRevocationBytes()` and `subscribeRevocations()`. The latter fires once per newly learned revocation, whether issued on this device or received by sync.
+  3. **Enforce on links.** `LinkService.applyRevocations(bytes[])` does four things:
+     - verifies each record against the team root and adds it to the handshake directory, so a revoked peer's handshake fails with `REVOKED`;
+     - remembers the records and re-applies them whenever the directory is rebuilt, for example on an engine restart;
+     - closes any open link to the revoked peer (`PEER_REVOKED`);
+     - skips auto-connect to that peer.
+  4. **Spread.** LinkSyncService pushes all known revocations to the link layer at start and on every change. For a new revocation it also re-syncs every remaining link, so connected teammates learn it at once instead of on their next reconnect.
+  5. **UI.** On the admin device, Members shows a red **Remove** action on every row except the admin's own. It asks for confirmation ("cannot be undone; to come back they need a new invite"). Errors show under the summary.
+- **Device result** (A16 admin + A21s member, 2026-12-12):
+  - A removed the stale Unit-2 (offline). A logged issue, then chat ingest, then link ingest. B logged chat and link ingest **about 0.8 s later**, through the re-sync.
+  - Both rosters went from 3 to 2 members.
+  - After restarting both apps, both still show 2 members, and PTT A→B still works (TALK_PERMIT, then rx drained, then RX_OVER).
+  - B (member) sees no Remove action.
+- **Not verified on device**: revoking a member who is **online** (link close and handshake refusal). This is covered by the LinkService unit test only, because doing it on device would lock B out of the test team.
+- **Consequences / limits**:
+  - **The room key is not rotated.** A revoked device keeps its copy of the room key. While in range it could still decrypt voice and floor traffic that is encrypted with the room key. Revocation stops links, chat sync and roster presence, not eavesdropping. The next slice is key rotation: `IdentityService.rotateRoomKey` exists, but rotated keys are not yet sent to members.
+  - A revoked device is not told it was removed, because its links are refused, so its own UI still shows it in the team.
+  - A teammate who is offline learns of the revocation on its next sync with anyone who has it.

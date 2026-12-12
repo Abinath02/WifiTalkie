@@ -2,6 +2,7 @@ import { hashSha256, utf8ToBytes, type RandomSource } from '../core/crypto';
 import { MemberDirectory } from '../core/directory';
 import {
   MemberRole,
+  decodeRevocation,
   type Clock,
   type HandshakeCredentials,
   type IdentityService,
@@ -270,6 +271,8 @@ export class LinkService {
   // Private secret material (NEVER exposed to UI/Zustand/logs; scrubbed on clearCredentials).
   private credentials: HandshakeCredentials | null = null;
   private directory: MemberDirectory | null = null;
+  /** Revocation records pushed by LinkSync (public bytes), re-applied to every new directory. */
+  private readonly knownRevocations = new Map<string, Uint8Array>();
 
   private publicState: PublicLinkServiceState = createEmptyPublicState();
   private readonly stateListeners = new Set<(state: PublicLinkServiceState) => void>();
@@ -309,6 +312,48 @@ export class LinkService {
 
   public getDirectory(): MemberDirectory | null {
     return this.directory;
+  }
+
+  /**
+   * ADR-035: applies team revocations (verified against the team root by the directory) so
+   * revoked peers fail the handshake, are not auto-connected, and lose any open link now.
+   * Resolves the number of links closed.
+   */
+  public async applyRevocations(revocations: readonly Uint8Array[]): Promise<number> {
+    const revokedHex = new Set<string>();
+    for (const bytes of revocations) {
+      const decoded = decodeRevocation(bytes);
+      if (!decoded.ok) {
+        continue;
+      }
+      const hex = bytesToHex(decoded.record.revokedPeerId);
+      if (this.directory !== null) {
+        const res = this.directory.addRevocation(bytes);
+        if (!res.ok) {
+          continue;
+        }
+      }
+      this.knownRevocations.set(hex, bytes.slice());
+      revokedHex.add(hex);
+    }
+    let closed = 0;
+    for (const [linkId, link] of this.links) {
+      if (link.peerIdHex !== null && revokedHex.has(link.peerIdHex)) {
+        closed += 1;
+        this.logger.info('Closing link to revoked peer', {
+          shortPeerIdHex: link.peerIdHex.slice(0, 16),
+        });
+        await this.bridge.closeLink({ linkId, reason: 'PEER_REVOKED' });
+      }
+    }
+    for (const hex of revokedHex) {
+      this.cancelRetryTimer(hex);
+    }
+    return closed;
+  }
+
+  private isPeerRevoked(peerIdHex: string): boolean {
+    return this.knownRevocations.has(peerIdHex);
   }
 
   /** Cert bytes the handshake verified for `peerIdHex` (public data), or null if unknown. */
@@ -464,6 +509,11 @@ export class LinkService {
     // Build or preserve MemberDirectory for this team root
     const dir = new MemberDirectory(creds.rootPub, { logger: this.logger });
     dir.loadTrusted([creds.ownCertBytes], []);
+    for (const [hex, rev] of Array.from(this.knownRevocations)) {
+      if (!dir.addRevocation(rev).ok) {
+        this.knownRevocations.delete(hex); // stored before a directory existed; failed to verify
+      }
+    }
     this.directory = dir;
 
     const idRes = await this.bridge.setLocalIdentity({
@@ -774,7 +824,7 @@ export class LinkService {
   }
 
   private async maybeAutoConnectPeer(peerIdHex: string): Promise<void> {
-    if (!this.credentials || !this.knownPeers.has(peerIdHex)) {
+    if (!this.credentials || !this.knownPeers.has(peerIdHex) || this.isPeerRevoked(peerIdHex)) {
       return;
     }
     if (this.hasActiveLinkToPeer(peerIdHex) || this.outboundConnectingPeers.has(peerIdHex)) {
