@@ -14,6 +14,9 @@ import com.abinath.wifitalkie.wtengine.engine.android.audio.BlackboxPlayer
 import com.abinath.wifitalkie.wtengine.engine.android.audio.PttFeedbackOptions
 import com.abinath.wifitalkie.wtengine.engine.android.audio.PttFeedbackPrefs
 import com.abinath.wifitalkie.wtengine.engine.core.EngineErrorReason
+import com.abinath.wifitalkie.wtengine.engine.android.map.MapFiles
+import com.abinath.wifitalkie.wtengine.engine.android.map.MapHttp
+import com.abinath.wifitalkie.wtengine.engine.android.map.MapPrefs
 import com.abinath.wifitalkie.wtengine.engine.core.blackbox.BlackboxStore
 import com.abinath.wifitalkie.wtengine.engine.core.blackbox.BurstDirection
 import com.abinath.wifitalkie.wtengine.engine.core.EngineEvent
@@ -513,6 +516,51 @@ class WtEngineModule : Module() {
       if (BlackboxPlayer.playingId == id) BlackboxPlayer.stop()
       val deleted = store.delete(id)
       mapOf("ok" to deleted, "deleted" to (if (deleted) 1 else 0))
+    }
+
+    // Offline map (ADR-046): imported .mbtiles/.pmtiles files and map choices.
+    // mapInit caps MapLibre's HTTP client; JS calls it at start, before any map is shown.
+    Function("mapInit") {
+      val context = appContext.reactContext ?: return@Function false
+      MapHttp.install(context)
+      true
+    }
+
+    // Whether the phone's Location setting is on (no permission needed to ask).
+    Function("isLocationEnabled") {
+      val context = appContext.reactContext ?: return@Function false
+      val lm = context.getSystemService(android.content.Context.LOCATION_SERVICE) as? android.location.LocationManager
+        ?: return@Function false
+      androidx.core.location.LocationManagerCompat.isLocationEnabled(lm)
+    }
+
+    Function("getMapPrefs") {
+      val context = appContext.reactContext ?: return@Function mapOf("shareLocation" to false, "baseMap" to "online")
+      MapPrefs.toMap(context)
+    }
+
+    Function("setMapPrefs") { params: Map<String, Any?> ->
+      val context = appContext.reactContext ?: return@Function false
+      MapPrefs.set(context, params["shareLocation"] as? Boolean, (params["baseMap"] as? String)?.take(32))
+      true
+    }
+
+    AsyncFunction("mapImportFile") { params: Map<String, Any?> ->
+      val context = appContext.reactContext ?: return@AsyncFunction mapOf("ok" to false, "reason" to "NO_CONTEXT")
+      val uri = params["uri"] as? String ?: return@AsyncFunction mapOf("ok" to false, "reason" to "INVALID_PARAMS")
+      MapFiles.import(context, Uri.parse(uri))
+    }
+
+    AsyncFunction("mapListFiles") {
+      val context = appContext.reactContext ?: return@AsyncFunction mapOf("ok" to false, "reason" to "NO_CONTEXT")
+      runCatching { mapOf("ok" to true, "files" to MapFiles.list(context)) }
+        .getOrElse { e -> mapOf("ok" to false, "reason" to "LIST_FAILED:${e.javaClass.simpleName}") }
+    }
+
+    AsyncFunction("mapDeleteFile") { params: Map<String, Any?> ->
+      val context = appContext.reactContext ?: return@AsyncFunction mapOf("ok" to false, "reason" to "NO_CONTEXT")
+      val id = params["id"] as? String ?: return@AsyncFunction mapOf("ok" to false, "reason" to "INVALID_PARAMS")
+      mapOf("ok" to MapFiles.delete(context, id))
     }
 
     // HUD Wi-Fi facts (ADR-043): RSSI, frequency, link speed. No SSID.

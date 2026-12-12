@@ -28,6 +28,9 @@ import type {
   SetSessionKeysParams,
   EngineBlackboxList,
   EngineBlackboxPlaybackState,
+  EngineMapFile,
+  EngineMapImportResult,
+  EngineMapPrefs,
   EngineBlobImportResult,
   EngineBlobStat,
   EngineWifiInfo,
@@ -79,6 +82,13 @@ declare class WtEngineNativeModule extends NativeModule<WtEngineModuleEvents> {
   blackboxDelete(params: {
     id?: string;
   }): Promise<{ ok: boolean; deleted?: number; reason?: string }>;
+  mapInit(): boolean;
+  isLocationEnabled(): boolean;
+  getMapPrefs(): EngineMapPrefs;
+  setMapPrefs(params: Partial<EngineMapPrefs>): boolean;
+  mapImportFile(params: { uri: string }): Promise<EngineMapImportResult>;
+  mapListFiles(): Promise<{ ok: true; files: EngineMapFile[] } | { ok: false; reason: string }>;
+  mapDeleteFile(params: { id: string }): Promise<{ ok: boolean; reason?: string }>;
   getManDownEnabled(): boolean;
   setManDownEnabled(params: { enabled: boolean }): Promise<EngineNetActionResult>;
   safetyImOk(): boolean;

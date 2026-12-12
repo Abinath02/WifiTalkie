@@ -38,6 +38,9 @@ import WtEngineModule, {
   type EngineBlackboxBurst,
   type EngineBlackboxList,
   type EngineBlackboxPlaybackState,
+  type EngineMapFile,
+  type EngineMapImportResult,
+  type EngineMapPrefs,
   type EngineBlobImportResult,
   type EngineBlobStat,
   type EngineWifiInfo,
@@ -105,6 +108,9 @@ export type {
   EngineBlackboxBurst,
   EngineBlackboxList,
   EngineBlackboxPlaybackState,
+  EngineMapFile,
+  EngineMapImportResult,
+  EngineMapPrefs,
   EngineBlobImportResult,
   EngineBlobStat,
   EngineWifiInfo,
@@ -1218,6 +1224,76 @@ export const nativeBlackbox = {
     } catch {
       log.error('blackboxDelete threw');
       return 0;
+    }
+  },
+};
+
+/** Offline map files and choices (ADR-046). Never throws. */
+export const nativeMap = {
+  /** Caps MapLibre's HTTP client (4 requests per host). Call before showing a map. */
+  init(): boolean {
+    try {
+      return WtEngineModule?.mapInit?.() === true;
+    } catch {
+      log.error('mapInit threw');
+      return false;
+    }
+  },
+  /** The phone's Location setting; true when it cannot be read (do not block on unknowns). */
+  isLocationEnabled(): boolean {
+    try {
+      const v = WtEngineModule?.isLocationEnabled?.();
+      return v === undefined ? true : v === true;
+    } catch {
+      log.error('isLocationEnabled threw');
+      return true;
+    }
+  },
+  getPrefs(): EngineMapPrefs {
+    try {
+      const p = WtEngineModule?.getMapPrefs?.();
+      if (p) return p;
+    } catch {
+      log.error('getMapPrefs threw');
+    }
+    return { shareLocation: false, baseMap: 'online' };
+  },
+  setPrefs(prefs: Partial<EngineMapPrefs>): boolean {
+    try {
+      return WtEngineModule?.setMapPrefs?.(prefs) === true;
+    } catch {
+      log.error('setMapPrefs threw');
+      return false;
+    }
+  },
+  async importFile(uri: string): Promise<EngineMapImportResult> {
+    if (typeof WtEngineModule?.mapImportFile !== 'function') {
+      return { ok: false, reason: 'MODULE_UNAVAILABLE' };
+    }
+    try {
+      return await WtEngineModule.mapImportFile({ uri });
+    } catch {
+      log.error('mapImportFile threw');
+      return { ok: false, reason: 'IMPORT_FAILED' };
+    }
+  },
+  async listFiles(): Promise<EngineMapFile[]> {
+    if (typeof WtEngineModule?.mapListFiles !== 'function') return [];
+    try {
+      const res = await WtEngineModule.mapListFiles();
+      return res.ok ? res.files : [];
+    } catch {
+      log.error('mapListFiles threw');
+      return [];
+    }
+  },
+  async deleteFile(id: string): Promise<boolean> {
+    if (typeof WtEngineModule?.mapDeleteFile !== 'function') return false;
+    try {
+      return (await WtEngineModule.mapDeleteFile({ id })).ok;
+    } catch {
+      log.error('mapDeleteFile threw');
+      return false;
     }
   },
 };

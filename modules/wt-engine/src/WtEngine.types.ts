@@ -351,6 +351,29 @@ export interface EngineBlackboxPlaybackState {
   durationMs: number;
 }
 
+/** An imported offline map file (ADR-046). */
+export interface EngineMapFile {
+  id: string;
+  name: string;
+  kind: 'mbtiles' | 'pmtiles';
+  format: 'pbf' | 'png' | 'jpg' | 'webp';
+  path: string;
+  minZoom: number;
+  maxZoom: number;
+  /** [west, south, east, north] or null. */
+  bounds: [number, number, number, number] | null;
+  bytes: number;
+}
+
+export interface EngineMapPrefs {
+  shareLocation: boolean;
+  /** 'online' or an imported file id. */
+  baseMap: string;
+}
+
+export type EngineMapImportResult =
+  { ok: true; file: EngineMapFile } | { ok: false; reason: string };
+
 export type EngineBlobImportResult =
   | {
       ok: true;
