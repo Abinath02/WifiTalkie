@@ -951,3 +951,36 @@ Running record of significant architectural, tooling, and platform decisions.
   - Battery use while sharing: MapLibre asks for a fix every second (balanced power) and the app sends every 15 s. The interval is not configurable without patching the library.
   - More than two phones, or positions across a relay (positions are direct links only).
 - **Known issue**: with the app offline, opening a system picker (map file or photo) can let Android kill the app to free memory, and the pick is lost. Online, the foreground service keeps it alive.
+
+## ADR-047: Neural Noise Suppression, Silence Trim and Hands-Free Talk (`ml-audio`, roadmap step 15)
+
+- **Date**: 2026-12-14
+- **Status**: Accepted
+- **Context**: Radios are used outdoors (wind, traffic, crowds). Before this, the only noise suppression was whatever the phone's VOICE_COMMUNICATION source applies. Every frame of a held PTT went on the air, silence included. Talking needed a hand on the button.
+- **Decision**:
+  - **RNNoise v0.2** (xiph, BSD-3, `modules/wt-engine/android/src/main/cpp/rnnoise`, licence in `COPYING`) is built with the NDK as `libwt_rnnoise.so` for all four ABIs (42–72 KB each), behind a small JNI bridge.
+    - _Model._ The trained model `0b50c45` ships as a 1.4 MB asset blob instead of RNNoise's 29 MB generated C file. `scripts/dev/rnnoise_blob.py` rebuilds the blob from `rnnoise_data.c`: it writes RNNoise's own `write_weights` record format and leaves out the debug float copies of int8 weights. The build defines `USE_WEIGHTS_FILE` and loads the blob once with `rnnoise_model_from_buffer`.
+    - _Vendored changes._ `rnnoise_data.c` keeps only the layer setup. `os_support.h` is a two-line shim: the release's NEON code includes it, but the file is missing from the release.
+  - **Capture path.** The mic runs at 48 kHz when the phone allows it, which both test phones do. RNNoise processes 2 × 10 ms per 20 ms frame and returns a voice probability. A 95-tap low-pass (`Decimator3`) takes the audio to 16 kHz for the Opus encoder. Without the model, or on a 16 kHz-only phone, audio passes through unchanged and every frame counts as speech.
+  - **Voice detection.** `VadHysteresis`: speech on after 2 frames at ≥ 0.6, off below 0.3.
+  - **Skip silence** (on by default, `TxGate`). While PTT is held, after 0.4 s without speech, frames are not sent. When speech returns, the last 3 frames (60 ms) go out first, so word starts are not cut. Sequence numbers are given per sent packet, so trimmed silence does not count as loss. The listener's jitter buffer rebuffers over the gap. The floor is held by heartbeats, so silence does not end the talk.
+  - **Hands-free talk (VOX)** (off by default).
+    - The mic stays open while online. `VoxController` presses the selected channel after 60 ms of speech, if the channel is idle and nothing was played for 0.7 s, so a teammate on the speaker does not key the mic.
+    - About 300 ms said before the floor was granted is sent first.
+    - Release comes after 1.5 s without speech. VOX only releases what it pressed. A manual PTT works as before while VOX is on.
+  - Switches live in native prefs (`wt_voice`, like ADR-033) and apply at once while online: Settings > Voice. The Talk panel shows "Hands-free on" while VOX is on.
+  - Logs: one line per capture (`rate`, `ml`, `nsUsPer20ms`, speech/noise frames, noise floor before/after) and one per burst (`tx gate end … trimmedFrames`). `zeroFrames` (mic silenced by the platform) is now counted on the raw mic input, because suppression can output true silence.
+- **Tests**:
+  - Kotlin `Decimator3Test` (flat 200 Hz–5 kHz within 0.5 dB, ≥ 40 dB down at 9/12/20 kHz, DC, PCM16 clamp) and `VoiceGateTest` (hysteresis, trim with hangover and pre-roll, VOX pre-roll, trimmed count, VOX press/release, busy channel and receive guard). Kotlin suite 128/128.
+  - jest voice options (normalize, no module, patch, bridge error). jest 315/315; tsc, lint and prettier clean.
+  - Smoke threshold lowered to 15 played frames: with skip silence, a hold in a quiet room plays about 20.
+- **Device check** (release APK, A16 + A21s):
+  - A standalone NDK bench on both phones loaded the blob. Per 10 ms frame: A16 0.45 ms, A21s 1.66 ms. Voice probability 0.03 on noise and 1.00 on a synthetic voiced signal.
+  - In the app, the A21s capture runs at 48 kHz with the model: about 3.5 ms per 20 ms frame. The non-speech noise floor went from −72 to −89 dBFS. A quiet 2.3 s hold trimmed 57 of 115 frames, and A played 54.
+  - VOX on A: mic open at 48 kHz, not silenced. No trigger in 20 s and 25 s of quiet, and none from its own talk tones after a manual PTT. The user spoke hands-free and B heard it. The user's PTT with a 3 s pause was heard in full on B. During about 8 minutes of VOX on A16: 1.6 ms per 20 ms frame, about 22 VOX bursts. The bursts were not all attributed: VOX keys on any nearby voice by design.
+  - Smoke passed on each build. VOX was turned off again on A after the test.
+- **Not verified**:
+  - Listening quality with and without suppression (only measured noise floors; on A16 in a room with voices the non-speech floor moved only −55 → −57 dBFS, as RNNoise keeps speech-like sound).
+  - Battery over hours with VOX on (RNNoise runs all the time: about 8 % of one core on A16, 17 % on A21s).
+  - Phones without 48 kHz capture (the 16 kHz fallback path).
+  - Fall detection: step 15 also names it. It stays the sensor rules from ADR-042; there is no labelled data to train a model.

@@ -8,6 +8,7 @@ import type {
   DevPttDownParams,
   PttParams,
   PttFeedbackOptions,
+  VoiceOptions,
   DevPttUpParams,
   DevSendFloorTestParams,
   DevSyntheticVoiceParams,
@@ -56,6 +57,8 @@ declare class WtEngineNativeModule extends NativeModule<WtEngineModuleEvents> {
   setPeerAuthenticated(params: SetPeerAuthenticatedParams): Promise<EngineNetActionResult>;
   getPttFeedbackOptions(): PttFeedbackOptions;
   setPttFeedbackOptions(params: Partial<PttFeedbackOptions>): Promise<PttFeedbackOptions>;
+  getVoiceOptions(): VoiceOptions;
+  setVoiceOptions(params: Partial<Omit<VoiceOptions, 'mlAvailable'>>): Promise<VoiceOptions>;
   getWifiInfo(): EngineWifiInfo;
   blobStat(hash: string): Promise<EngineBlobStat>;
   blobRead(params: {

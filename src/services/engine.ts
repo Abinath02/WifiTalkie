@@ -15,6 +15,7 @@ import WtEngineModule, {
   type DevPttUpParams,
   type PttParams,
   type PttFeedbackOptions,
+  type VoiceOptions,
   type DevSendFloorTestParams,
   type DevSyntheticVoiceParams,
   type EngineAudioStats,
@@ -116,6 +117,7 @@ export type {
   EngineWifiInfo,
   EnginePeerSnapshot,
   PttFeedbackOptions,
+  VoiceOptions,
   EnginePeersEvent,
   EnginePermissionsStatus,
   EnginePingAckEvent,
@@ -740,6 +742,61 @@ export async function setPttFeedbackOptions(
     return normalizePttFeedbackOptions(await WtEngineModule.setPttFeedbackOptions(patch));
   } catch (err) {
     log.error('setPttFeedbackOptions threw', {
+      message: err instanceof Error ? err.message : String(err),
+    });
+    return null;
+  }
+}
+
+export const DEFAULT_VOICE_OPTIONS: VoiceOptions = {
+  noiseSuppression: true,
+  silenceTrim: true,
+  vox: false,
+  mlAvailable: false,
+};
+
+/** Coerces a bridge value to voice options; missing or malformed fields use `fallback`. */
+export function normalizeVoiceOptions(
+  raw: unknown,
+  fallback: VoiceOptions = DEFAULT_VOICE_OPTIONS
+): VoiceOptions {
+  const r = (raw !== null && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const pick = (k: keyof VoiceOptions) =>
+    typeof r[k] === 'boolean' ? (r[k] as boolean) : fallback[k];
+  return {
+    noiseSuppression: pick('noiseSuppression'),
+    silenceTrim: pick('silenceTrim'),
+    vox: pick('vox'),
+    mlAvailable: pick('mlAvailable'),
+  };
+}
+
+/** Current voice processing switches (ADR-047); defaults when the native module is missing. */
+export function getVoiceOptions(): VoiceOptions {
+  if (!WtEngineModule || typeof WtEngineModule.getVoiceOptions !== 'function') {
+    return { ...DEFAULT_VOICE_OPTIONS };
+  }
+  try {
+    return normalizeVoiceOptions(WtEngineModule.getVoiceOptions());
+  } catch (err) {
+    log.error('getVoiceOptions threw', {
+      message: err instanceof Error ? err.message : String(err),
+    });
+    return { ...DEFAULT_VOICE_OPTIONS };
+  }
+}
+
+/** Saves changed voice switches (applied at once when online); null on failure. */
+export async function setVoiceOptions(
+  patch: Partial<Omit<VoiceOptions, 'mlAvailable'>>
+): Promise<VoiceOptions | null> {
+  if (!WtEngineModule || typeof WtEngineModule.setVoiceOptions !== 'function') {
+    return null;
+  }
+  try {
+    return normalizeVoiceOptions(await WtEngineModule.setVoiceOptions(patch));
+  } catch (err) {
+    log.error('setVoiceOptions threw', {
       message: err instanceof Error ? err.message : String(err),
     });
     return null;

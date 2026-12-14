@@ -103,6 +103,18 @@ export interface PttFeedbackOptions {
   overBeep: boolean;
 }
 
+/** Voice processing switches (ADR-047), stored natively. */
+export interface VoiceOptions {
+  /** RNNoise (neural network) noise suppression on the microphone. */
+  noiseSuppression: boolean;
+  /** Do not send silence while the talk button is held. */
+  silenceTrim: boolean;
+  /** Hands-free talk: speaking takes the channel, silence releases it. */
+  vox: boolean;
+  /** The RNNoise model is loaded (false until the engine has started once). */
+  mlAvailable: boolean;
+}
+
 /** User PTT press/release. `priority` is ignored by `pttUp`; omit it to use the role default. */
 export interface PttParams {
   roomId: number;

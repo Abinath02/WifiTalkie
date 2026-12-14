@@ -12,40 +12,54 @@ import java.util.concurrent.atomic.AtomicReference
  * A constructed (not recording) AudioRecord plus a started Opus encoder. Building both takes
  * 0.1–1.3 s on the test phones, so one rig is built ahead of time and reused across bursts;
  * the microphone only opens on `startRecording()`.
+ *
+ * The mic runs at 48 kHz when the phone allows it (RNNoise works at 48 kHz, ADR-047) and falls
+ * back to 16 kHz (no noise suppression). The encoder always takes 16 kHz.
  */
 class CaptureRig private constructor(
   val record: AudioRecord,
-  val encoder: OpusEncoderMc
+  val encoder: OpusEncoderMc,
+  val sampleRate: Int
 ) : Closeable {
   companion object {
-    /** Throws if the platform cannot build a 16 kHz mono VOICE_COMMUNICATION recorder. */
-    @SuppressLint("MissingPermission") // RECORD_AUDIO is required before the engine starts.
+    const val RATE_48K: Int = 48_000
+
+    /** Throws if the platform cannot build a mono VOICE_COMMUNICATION recorder. */
     fun create(): CaptureRig {
-      val frameBytes = OpusConfig.PCM_BYTES_PER_FRAME_16K
-      val minBuf = AudioRecord.getMinBufferSize(
-        OpusConfig.INPUT_SAMPLE_RATE_HZ,
-        AudioFormat.CHANNEL_IN_MONO,
-        AudioFormat.ENCODING_PCM_16BIT
-      )
-      if (minBuf <= 0) throw IllegalStateException("AUDIO_RECORD_UNSUPPORTED")
-      val record = AudioRecord(
-        MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-        OpusConfig.INPUT_SAMPLE_RATE_HZ,
-        AudioFormat.CHANNEL_IN_MONO,
-        AudioFormat.ENCODING_PCM_16BIT,
-        maxOf(minBuf, frameBytes * 4)
-      )
-      if (record.state != AudioRecord.STATE_INITIALIZED) {
-        runCatching { record.release() }
-        throw IllegalStateException("AUDIO_RECORD_INIT_FAILED")
-      }
+      val record = buildRecord(RATE_48K) ?: buildRecord(OpusConfig.INPUT_SAMPLE_RATE_HZ)
+        ?: throw IllegalStateException("AUDIO_RECORD_INIT_FAILED")
       val encoder = try {
         OpusEncoderMc()
       } catch (t: Throwable) {
         runCatching { record.release() }
         throw t
       }
-      return CaptureRig(record, encoder)
+      return CaptureRig(record, encoder, record.sampleRate)
+    }
+
+    @SuppressLint("MissingPermission") // RECORD_AUDIO is required before the engine starts.
+    private fun buildRecord(rate: Int): AudioRecord? {
+      val frameBytes = rate * OpusConfig.FRAME_MS / 1000 * 2
+      val minBuf = AudioRecord.getMinBufferSize(
+        rate,
+        AudioFormat.CHANNEL_IN_MONO,
+        AudioFormat.ENCODING_PCM_16BIT
+      )
+      if (minBuf <= 0) return null
+      val record = runCatching {
+        AudioRecord(
+          MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+          rate,
+          AudioFormat.CHANNEL_IN_MONO,
+          AudioFormat.ENCODING_PCM_16BIT,
+          maxOf(minBuf, frameBytes * 4)
+        )
+      }.getOrNull() ?: return null
+      if (record.state != AudioRecord.STATE_INITIALIZED) {
+        runCatching { record.release() }
+        return null
+      }
+      return record
     }
   }
 

@@ -16,6 +16,10 @@ import com.abinath.wifitalkie.wtengine.engine.android.audio.CuePlayer
 import com.abinath.wifitalkie.wtengine.engine.android.audio.BlackboxPlayer
 import com.abinath.wifitalkie.wtengine.engine.android.audio.BlackboxPrefs
 import com.abinath.wifitalkie.wtengine.engine.android.audio.ListenRoomPrefs
+import com.abinath.wifitalkie.wtengine.engine.android.audio.RnNoise
+import com.abinath.wifitalkie.wtengine.engine.android.audio.VoiceOptions
+import com.abinath.wifitalkie.wtengine.engine.android.audio.VoicePrefs
+import com.abinath.wifitalkie.wtengine.engine.android.audio.VoxHooks
 import com.abinath.wifitalkie.wtengine.engine.core.blackbox.BlackboxStore
 import com.abinath.wifitalkie.wtengine.engine.core.blackbox.BurstDirection
 import com.abinath.wifitalkie.wtengine.engine.android.safety.ManDownMonitor
@@ -689,19 +693,24 @@ object EngineRuntime {
       return onComplete(NetActionResult.Err("ENGINE_NOT_RUNNING"))
     }
     handler.post {
-      val core = engineCore
-      if (core == null || !netActive.get()) {
+      if (engineCore == null || !netActive.get()) {
         onComplete(NetActionResult.Err("ENGINE_NOT_RUNNING"))
         return@post
       }
       stopSyntheticVoiceOnEngineThread(roomId, handler)
-      val now = monoClock.nowMs()
-      core.pttUp(roomId, now)
-      tickScheduler?.reschedule()
-      emitFloorEventIfPresentOnEngineThread(roomId)
-      refreshAndMaybeEmitStatsOnEngineThread(now, force = true)
+      releaseOnEngineThread(roomId)
       onComplete(NetActionResult.Ok)
     }
+  }
+
+  private fun releaseOnEngineThread(roomId: Long) {
+    val core = engineCore ?: return
+    if (!netActive.get()) return
+    val now = monoClock.nowMs()
+    core.pttUp(roomId, now)
+    tickScheduler?.reschedule()
+    emitFloorEventIfPresentOnEngineThread(roomId)
+    refreshAndMaybeEmitStatsOnEngineThread(now, force = true)
   }
 
   fun devSendFloorTest(
@@ -1121,6 +1130,16 @@ object EngineRuntime {
     blackboxStore(appContext)
     // Build the capture rig now so the first PTT does not pay AudioRecord/codec setup.
     audioPipelineOnEngineThread(handler).prewarm()
+    // RNNoise model (ADR-047) loads off the engine thread; VOX starts once it is ready.
+    VoicePrefs.get(appContext)
+    Thread({
+      RnNoise.load(appContext)
+      handler.post {
+        if (netActive.get() && VoicePrefs.current().vox) {
+          audioPipelineOnEngineThread(handler).setVox(true)
+        }
+      }
+    }, "wt-rnnoise-load").start()
     refreshNetSnapshotOnEngineThread()
     return true
   }
@@ -1321,10 +1340,44 @@ object EngineRuntime {
     val created = AudioPipeline(
       postToEngine = { r -> handler.post(r) },
       sendFrame = { roomId, packet -> sendCapturedVoiceOnEngineThread(roomId, packet) },
-      onRxPlayedOut = { roomId -> onRxPlayedOutOnEngineThread(roomId) }
+      onRxPlayedOut = { roomId -> onRxPlayedOutOnEngineThread(roomId) },
+      vox = voxHooks
     )
     audioPipeline = created
     return created
+  }
+
+  /** Hands-free talk (ADR-047): engine-thread hooks for the audio pipeline. */
+  private val voxHooks = object : VoxHooks {
+    override fun voxRoom(): Long? {
+      val core = engineCore ?: return null
+      val room = listenRoomId ?: return null
+      return if (core.hasRoomKey(room)) room else null
+    }
+
+    override fun channelFree(roomId: Long): Boolean =
+      engineCore?.getRoomFloorState(roomId)?.status == FloorStatus.IDLE
+
+    override fun press(roomId: Long) {
+      val res = pressOnEngineThread(roomId, null, requireRoomKey = true)
+      if (res is NetActionResult.Err) Log.w("WtAudio", "vox press failed: ${res.reason}")
+    }
+
+    override fun release(roomId: Long) {
+      releaseOnEngineThread(roomId)
+    }
+  }
+
+  /** Saves the voice switches and applies them to a running engine (ADR-047). */
+  fun setVoiceOptions(context: Context, options: VoiceOptions) {
+    VoicePrefs.set(context, options)
+    val handler = synchronized(guard) { engineHandler } ?: return
+    handler.post {
+      if (!netActive.get()) return@post
+      val pipeline = audioPipelineOnEngineThread(handler)
+      pipeline.setNoiseSuppression(options.noiseSuppression)
+      pipeline.setVox(options.vox)
+    }
   }
 
   /** A received burst played out: "over" beep, unless a new talk already started meanwhile. */

@@ -25,6 +25,9 @@ import {
   getEngineNetSnapshot,
   getEngineStatus,
   getPttFeedbackOptions,
+  getVoiceOptions,
+  normalizeVoiceOptions,
+  setVoiceOptions,
   isEngineAvailable,
   normalizePttFeedbackOptions,
   setPttFeedbackOptions,
@@ -521,5 +524,67 @@ describe('PTT feedback options', () => {
       overBeep: false,
     });
     expect(setFn).toHaveBeenCalledWith({ overBeep: false });
+  });
+});
+
+describe('voice options', () => {
+  afterEach(() => {
+    mockNativeModule = null;
+  });
+
+  it('normalizes bridge values with safe defaults', () => {
+    expect(
+      normalizeVoiceOptions({ noiseSuppression: false, vox: 'yes', mlAvailable: true })
+    ).toEqual({
+      noiseSuppression: false,
+      silenceTrim: true,
+      vox: false,
+      mlAvailable: true,
+    });
+    expect(normalizeVoiceOptions(undefined)).toEqual({
+      noiseSuppression: true,
+      silenceTrim: true,
+      vox: false,
+      mlAvailable: false,
+    });
+  });
+
+  it('uses defaults and reports failure without the native module', async () => {
+    mockNativeModule = null;
+    expect(getVoiceOptions().vox).toBe(false);
+    await expect(setVoiceOptions({ vox: true })).resolves.toBeNull();
+  });
+
+  it('passes a partial patch to the bridge and returns the stored options', async () => {
+    const setFn = jest.fn(async (patch: Record<string, boolean>) => ({
+      noiseSuppression: true,
+      silenceTrim: true,
+      vox: false,
+      mlAvailable: true,
+      ...patch,
+    }));
+    mockNativeModule = {
+      ...createMockNativeModule(),
+      getVoiceOptions: jest.fn(() => ({
+        noiseSuppression: true,
+        silenceTrim: false,
+        vox: false,
+        mlAvailable: true,
+      })),
+      setVoiceOptions: setFn,
+    } as unknown as MockNativeModule;
+    expect(getVoiceOptions().silenceTrim).toBe(false);
+    await expect(setVoiceOptions({ vox: true })).resolves.toMatchObject({ vox: true });
+    expect(setFn).toHaveBeenCalledWith({ vox: true });
+  });
+
+  it('returns null when the bridge throws', async () => {
+    mockNativeModule = {
+      ...createMockNativeModule(),
+      setVoiceOptions: jest.fn(async () => {
+        throw new Error('boom');
+      }),
+    } as unknown as MockNativeModule;
+    await expect(setVoiceOptions({ silenceTrim: false })).resolves.toBeNull();
   });
 });

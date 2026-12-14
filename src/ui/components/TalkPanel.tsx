@@ -6,6 +6,7 @@ import { useChannelStore, useSelectedChannel } from '../../state/useChannelStore
 import { useEngineStore } from '../../state/useEngineStore';
 import { useIdentityStore } from '../../state/useIdentityStore';
 import { startMembersAutoRefresh, useMembersStore } from '../../state/useMembersStore';
+import { useVoiceStore } from '../../state/useVoiceStore';
 import { colors, radii, spacing, typography } from '../theme';
 import { deriveChannelChips } from './channelsView';
 import { deriveTalkView, FLOOR_NOTICE_MS, type TalkTone } from './talkView';
@@ -50,6 +51,7 @@ export function TalkPanel() {
   const loadChannel = useChannelStore((s) => s.load);
   const selectChannel = useChannelStore((s) => s.select);
   const floors = useEngineStore((s) => s.netSnapshot.floors);
+  const voxOn = useVoiceStore((s) => s.options.vox);
 
   // A pinned invite (still joining) is not a team yet: there are no room keys until the welcome.
   const hasTeam = publicState !== null && publicState.status !== 'none';
@@ -213,6 +215,12 @@ export function TalkPanel() {
         </Text>
       </Pressable>
 
+      {voxOn && engineState === 'RUNNING' ? (
+        <Text style={styles.vox} testID="talk-vox-note">
+          Hands-free on: just speak
+        </Text>
+      ) : null}
+
       {showGoOnline ? (
         <Pressable
           accessibilityRole="button"
@@ -354,6 +362,13 @@ const styles = StyleSheet.create({
     ...typography.body,
     fontSize: 13,
     color: colors.dangerSos,
+    marginTop: spacing.sm,
+    textAlign: 'center',
+  },
+  vox: {
+    ...typography.body,
+    fontSize: 13,
+    color: colors.accentCyan,
     marginTop: spacing.sm,
     textAlign: 'center',
   },

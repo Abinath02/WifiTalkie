@@ -102,6 +102,13 @@ jest.mock('../../services/engine', () => ({
   openBatterySettings: jest.fn(() => true),
   getListenRoom: jest.fn(() => null),
   setListenRoom: jest.fn(async () => ({ ok: true as const })),
+  getVoiceOptions: jest.fn(() => ({
+    noiseSuppression: true,
+    silenceTrim: true,
+    vox: false,
+    mlAvailable: false,
+  })),
+  setVoiceOptions: jest.fn(async () => null),
   pingEngine: jest.fn(() => {
     if (mockActiveListener) {
       mockActiveListener({
