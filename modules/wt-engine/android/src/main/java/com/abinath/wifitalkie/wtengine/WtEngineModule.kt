@@ -13,6 +13,9 @@ import com.abinath.wifitalkie.wtengine.engine.android.safety.SafetyNotifications
 import com.abinath.wifitalkie.wtengine.engine.android.audio.BlackboxPlayer
 import com.abinath.wifitalkie.wtengine.engine.android.audio.PttFeedbackOptions
 import com.abinath.wifitalkie.wtengine.engine.android.audio.PttFeedbackPrefs
+import com.abinath.wifitalkie.wtengine.engine.android.audio.RnNoise
+import com.abinath.wifitalkie.wtengine.engine.android.audio.VoiceOptions
+import com.abinath.wifitalkie.wtengine.engine.android.audio.VoicePrefs
 import com.abinath.wifitalkie.wtengine.engine.core.EngineErrorReason
 import com.abinath.wifitalkie.wtengine.engine.android.map.MapFiles
 import com.abinath.wifitalkie.wtengine.engine.android.map.MapHttp
@@ -375,6 +378,29 @@ class WtEngineModule : Module() {
       )
       PttFeedbackPrefs.set(context, next)
       promise.resolve(PttFeedbackPrefs.toMap(next))
+    }
+
+    // Voice processing (ADR-047): RNNoise noise suppression, silence trim, hands-free VOX.
+    Function("getVoiceOptions") {
+      val context = appContext.reactContext
+        ?: return@Function VoicePrefs.toMap(VoiceOptions(), RnNoise.ready)
+      VoicePrefs.toMap(VoicePrefs.get(context), RnNoise.ready)
+    }
+
+    AsyncFunction("setVoiceOptions") { params: Map<String, Any?>, promise: Promise ->
+      val context = appContext.reactContext
+      if (context == null) {
+        promise.resolve(VoicePrefs.toMap(VoiceOptions(), RnNoise.ready))
+        return@AsyncFunction
+      }
+      val current = VoicePrefs.get(context)
+      val next = VoiceOptions(
+        noiseSuppression = (params["noiseSuppression"] as? Boolean) ?: current.noiseSuppression,
+        silenceTrim = (params["silenceTrim"] as? Boolean) ?: current.silenceTrim,
+        vox = (params["vox"] as? Boolean) ?: current.vox
+      )
+      EngineRuntime.setVoiceOptions(context, next)
+      promise.resolve(VoicePrefs.toMap(next, RnNoise.ready))
     }
 
     // File transfer (ADR-044): content-addressed blob store, import, share.

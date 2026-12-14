@@ -1,14 +1,35 @@
 package com.abinath.wifitalkie.wtengine.engine.android.audio
 
 import android.os.Build
+import android.os.SystemClock
+import android.util.Log
+import com.abinath.wifitalkie.wtengine.engine.core.audio.TxGate
 import com.abinath.wifitalkie.wtengine.engine.core.audio.VoiceJitterBuffer
+import com.abinath.wifitalkie.wtengine.engine.core.audio.VoxAction
+import com.abinath.wifitalkie.wtengine.engine.core.audio.VoxController
+
+/** What hands-free talk (VOX, ADR-047) needs from the engine. Engine thread only. */
+interface VoxHooks {
+  /** Channel VOX talks on (the listen/talk channel), or null when none is usable. */
+  fun voxRoom(): Long?
+
+  /** The channel's floor is idle (nobody talking, nothing being received). */
+  fun channelFree(roomId: Long): Boolean
+
+  fun press(roomId: Long)
+
+  fun release(roomId: Long)
+}
 
 /**
  * Glue between the floor state machine and real audio (step 5d). All methods are called on the
  * engine thread. Capture/playback run on their own audio threads; encoded packets are posted
  * back to the engine thread with [postToEngine] and handed to [sendFrame].
  *
- * - StartCapture -> mic + Opus encode; StopCapture -> stop.
+ * - StartCapture -> mic + RNNoise + Opus encode; StopCapture -> stop.
+ * - Packets pass a [TxGate]: with silence trim on, silence is not sent (ADR-047).
+ * - VOX mode keeps one capture running while online; speech presses the floor (with a pre-roll
+ *   of what was said while the floor was taken) and silence releases it.
  * - StartPlayback -> new jitter buffer + decoder + AudioTrack for this talker; StopPlayback ->
  *   play out the buffered tail, then stop. A new talker replaces the current playback at once.
  * - Audio needs the platform Opus encoder (API 29+); older devices report AUDIO_CODEC_UNAVAILABLE.
@@ -17,8 +38,13 @@ class AudioPipeline(
   private val postToEngine: (Runnable) -> Unit,
   private val sendFrame: (roomId: Long, packet: ByteArray) -> Unit,
   /** Engine thread: a received burst for this room has fully played out (not replaced). */
-  private val onRxPlayedOut: (roomId: Long) -> Unit = {}
+  private val onRxPlayedOut: (roomId: Long) -> Unit = {},
+  private val vox: VoxHooks? = null
 ) {
+  private companion object {
+    const val LOG_TAG = "WtAudio"
+  }
+
   val supported: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
 
   @Volatile var lastError: String? = null
@@ -32,9 +58,18 @@ class AudioPipeline(
   }
 
   private var capture: VoiceCapture? = null
+  /** Room whose talk burst is on the air (packets are sent only for it). */
   private var captureRoom: Long? = null
   private var captureBursts = 0L
   private var txBase = LongArray(4) // frames, packets, bytes, readErrors
+  private val gate = TxGate()
+  private var trimmedBase = 0L
+  private var burstTrimStart = 0L
+  private var lastMlActive = false
+
+  private var voxMode = false
+  private val voxCtl = VoxController()
+  private var voxPressedRoom: Long? = null
 
   private var playback: VoicePlayback? = null
   private var playbackRoom: Long? = null
@@ -49,12 +84,23 @@ class AudioPipeline(
       lastError = "AUDIO_CODEC_UNAVAILABLE"
       return
     }
+    val options = VoicePrefs.current()
+    gate.trim = options.silenceTrim
+    val running = capture
+    if (voxMode && running != null && running.isRunning) {
+      // The VOX mic is already open: go on the air, starting with the pre-roll if VOX pressed.
+      captureRoom = roomId
+      captureBursts += 1L
+      burstTrimStart = gate.trimmedFrames
+      val preRoll = gate.startBurst(sendPreRoll = voxCtl.holding)
+      for (p in preRoll) sendFrame(roomId, p)
+      return
+    }
     stopCaptureInternal()
-    val c = VoiceCapture(
-      pool = rigPool,
-      onPacket = { packet -> postToEngine(Runnable { sendFrame(roomId, packet) }) },
-      onError = { reason -> lastError = reason }
-    )
+    gate.setVoxPreRoll(voxMode)
+    burstTrimStart = gate.trimmedFrames
+    gate.startBurst(sendPreRoll = false)
+    val c = newCapture(options.noiseSuppression, "tx burst")
     capture = c
     captureRoom = roomId
     captureBursts += 1L
@@ -62,8 +108,84 @@ class AudioPipeline(
   }
 
   fun onStopCapture(roomId: Long) {
-    if (captureRoom == roomId) {
-      stopCaptureInternal()
+    if (captureRoom != roomId) return
+    if (voxMode && capture?.isRunning == true) {
+      endBurstKeepMic()
+      // The floor ended (released, lost or timed out): VOX starts over from the next word.
+      voxCtl.reset()
+      voxPressedRoom = null
+      return
+    }
+    stopCaptureInternal()
+  }
+
+  /** Turns hands-free talk on or off (engine running). */
+  fun setVox(enabled: Boolean) {
+    if (!supported) return
+    if (enabled == voxMode) {
+      if (enabled && capture?.isRunning != true) startVoxCapture()
+      return
+    }
+    voxMode = enabled
+    gate.setVoxPreRoll(enabled)
+    if (enabled) {
+      // A held PTT burst keeps its capture; it simply stays open after the burst.
+      if (capture?.isRunning != true) startVoxCapture()
+      Log.i(LOG_TAG, "vox on")
+    } else {
+      val pressed = voxPressedRoom
+      if (voxCtl.holding && pressed != null) vox?.release(pressed)
+      voxCtl.reset()
+      voxPressedRoom = null
+      if (captureRoom == null) stopCaptureInternal()
+      Log.i(LOG_TAG, "vox off")
+    }
+  }
+
+  fun setNoiseSuppression(enabled: Boolean) {
+    capture?.noiseSuppression = enabled
+  }
+
+  private fun startVoxCapture() {
+    stopCaptureInternal()
+    val c = newCapture(VoicePrefs.current().noiseSuppression, "vox mic")
+    capture = c
+    c.start()
+  }
+
+  private fun newCapture(noiseSuppression: Boolean, label: String) = VoiceCapture(
+    pool = rigPool,
+    onPacket = { packet, speech -> postToEngine(Runnable { onCapturedPacket(packet, speech) }) },
+    onError = { reason -> lastError = reason },
+    noiseSuppression = noiseSuppression,
+    label = label
+  )
+
+  /** Engine thread: one encoded mic frame. */
+  private fun onCapturedPacket(packet: ByteArray, speech: Boolean) {
+    if (voxMode) onVoxFrame(speech)
+    val out = gate.offer(packet, speech)
+    val room = captureRoom ?: return
+    for (p in out) sendFrame(room, p)
+  }
+
+  private fun onVoxFrame(speech: Boolean) {
+    val hooks = vox ?: return
+    val now = SystemClock.uptimeMillis()
+    if (playback != null || draining.any { !it.finished }) voxCtl.noteRx(now)
+    val room = voxPressedRoom ?: hooks.voxRoom() ?: return
+    when (voxCtl.onFrame(speech, now, hooks.channelFree(room))) {
+      VoxAction.PRESS -> {
+        voxPressedRoom = room
+        Log.i(LOG_TAG, "vox press")
+        hooks.press(room)
+      }
+      VoxAction.RELEASE -> {
+        voxPressedRoom = null
+        Log.i(LOG_TAG, "vox release")
+        hooks.release(room)
+      }
+      VoxAction.NONE -> Unit
     }
   }
 
@@ -95,6 +217,7 @@ class AudioPipeline(
     draining.add(p)
     playback = null
     playbackRoom = null
+    voxCtl.noteRx(SystemClock.uptimeMillis())
   }
 
   fun onVoicePayload(roomId: Long, seq: Long, payload: ByteArray) {
@@ -107,6 +230,10 @@ class AudioPipeline(
   fun isCapturing(roomId: Long): Boolean = captureRoom == roomId && capture?.isRunning == true
 
   fun stopAll() {
+    voxMode = false
+    voxCtl.reset()
+    voxPressedRoom = null
+    endGateBurst()
     capture?.stop(join = true)
     foldCapture()
     capture = null
@@ -124,9 +251,17 @@ class AudioPipeline(
     rxBase = LongArray(11)
     captureBursts = 0L
     playbackBursts = 0L
+    trimmedBase = gate.trimmedFrames
     lastError = null
     foldFinishedPlaybacks(force = true)
     rxBase = LongArray(11)
+    // A long-running VOX capture keeps counting: re-base on it too.
+    capture?.let {
+      txBase[0] -= it.framesCaptured.get()
+      txBase[1] -= it.packetsEncoded.get()
+      txBase[2] -= it.encodedBytes.get()
+      txBase[3] -= it.readErrors.get()
+    }
   }
 
   fun statsMap(): Map<String, Any?> {
@@ -139,6 +274,7 @@ class AudioPipeline(
       tx[2] += c.encodedBytes.get()
       tx[3] += c.readErrors.get()
       lastTxPeak = c.lastPeakDbfs
+      lastMlActive = c.mlActive
     }
     val rx = rxBase.copyOf()
     val live = ArrayList<VoicePlayback>(draining)
@@ -149,13 +285,16 @@ class AudioPipeline(
       "supported" to supported,
       "lastError" to lastError,
       "tx" to mapOf(
-        "active" to (c?.isRunning == true),
+        "active" to (c?.isRunning == true && captureRoom != null),
         "bursts" to captureBursts,
         "frames" to tx[0],
         "packets" to tx[1],
         "avgPacketBytes" to (if (tx[1] > 0) tx[2].toDouble() / tx[1].toDouble() else 0.0),
         "readErrors" to tx[3],
-        "peakDbfs" to lastTxPeak
+        "peakDbfs" to lastTxPeak,
+        "mlNoiseSuppression" to lastMlActive,
+        "trimmedFrames" to (gate.trimmedFrames - trimmedBase),
+        "vox" to voxMode
       ),
       "rx" to mapOf(
         "active" to (playback != null),
@@ -178,8 +317,23 @@ class AudioPipeline(
     )
   }
 
+  /** End the burst on the air but keep the VOX mic open. */
+  private fun endBurstKeepMic() {
+    endGateBurst()
+    captureRoom = null
+  }
+
+  private fun endGateBurst() {
+    if (!gate.inBurst) return
+    gate.countHeldAsTrimmed()
+    gate.stopBurst()
+    // One line per burst: how many 20 ms frames of silence were not sent.
+    Log.i(LOG_TAG, "tx gate end: trim=${gate.trim} trimmedFrames=${gate.trimmedFrames - burstTrimStart} vox=$voxMode")
+  }
+
   private fun stopCaptureInternal() {
     val c = capture ?: return
+    endGateBurst()
     c.stop(join = false)
     foldCapture()
     capture = null
@@ -193,6 +347,7 @@ class AudioPipeline(
     txBase[2] += c.encodedBytes.get()
     txBase[3] += c.readErrors.get()
     lastTxPeak = c.lastPeakDbfs
+    lastMlActive = c.mlActive
   }
 
   private fun foldFinishedPlaybacks(force: Boolean) {

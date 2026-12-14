@@ -6,6 +6,7 @@ import { BlackboxSettings } from '../components/BlackboxSettings';
 import { EtiquetteGuide } from '../components/EtiquetteGuide';
 import { PowerSaverSettings } from '../components/PowerSaverSettings';
 import { PttSoundSettings } from '../components/PttSoundSettings';
+import { VoiceSettings } from '../components/VoiceSettings';
 import { SafetySettings } from '../components/SafetySettings';
 import { TeamSetupCard } from '../components/TeamSetupCard';
 import { theme } from '../theme';
@@ -22,6 +23,7 @@ export function SettingsScreen() {
     <View style={styles.screen}>
       <ScrollView contentContainerStyle={styles.scrollContent}>
         <TeamSetupCard />
+        <VoiceSettings />
         <PttSoundSettings />
         <SafetySettings />
         <BlackboxSettings />

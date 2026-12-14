@@ -68,7 +68,9 @@ function Talk([string]$talker, [string]$listener) {
   Start-Sleep 4
   $line = adb -s $listener logcat -d -s WtAudio:I | Select-String 'rx burst end' | Select-Object -Last 1
   $played = if ($line) { [int]([regex]::Match($line.Line, 'played=(\d+)').Groups[1].Value) } else { 0 }
-  Check "PTT $talker -> $listener" ($played -ge 50) "played=$played"
+  # "Skip silence" (ADR-047, on by default) stops sending after 0.4 s without speech, so a hold
+  # in a quiet room plays ~20 frames; 15 still proves audio crossed both ways.
+  Check "PTT $talker -> $listener" ($played -ge 15) "played=$played"
 }
 
 foreach ($d in @($A, $B)) {

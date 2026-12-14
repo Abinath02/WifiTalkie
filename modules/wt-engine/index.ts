@@ -13,6 +13,7 @@ export type {
   DevPttDownParams,
   PttParams,
   PttFeedbackOptions,
+  VoiceOptions,
   DevPttUpParams,
   DevSendFloorTestParams,
   DevSyntheticVoiceParams,

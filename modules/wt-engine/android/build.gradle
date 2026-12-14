@@ -14,6 +14,16 @@ android {
     versionCode 1
     versionName "0.1.0"
   }
+  // RNNoise noise suppression + voice detection (ADR-047). Built for every ABI the app builds.
+  if (rootProject.ext.has("ndkVersion")) {
+    ndkVersion rootProject.ext.ndkVersion
+  }
+  externalNativeBuild {
+    cmake {
+      path "src/main/cpp/CMakeLists.txt"
+      version "3.22.1"
+    }
+  }
   sourceSets {
     test.resources.srcDirs += "$projectDir/../../../spec/vectors"
   }
