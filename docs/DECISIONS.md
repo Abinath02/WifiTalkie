@@ -984,3 +984,48 @@ Running record of significant architectural, tooling, and platform decisions.
   - Battery over hours with VOX on (RNNoise runs all the time: about 8 % of one core on A16, 17 % on A21s).
   - Phones without 48 kHz capture (the 16 kHz fallback path).
   - Fall detection: step 15 also names it. It stays the sensor rules from ADR-042; there is no labelled data to train a model.
+
+## ADR-048: Laptop Hub With Web Console (`hub-console`, roadmap step 16, first slice)
+
+- **Date**: 2026-12-14
+- **Status**: Accepted
+- **Context**: A team lead or base station wants to see the whole team on a bigger screen: who is on, who is talking, channel chat, SOS and positions. Step 16 is split into two slices. This first slice is the console. Voice listening, browser PTT and the internet bridge come later. The setup answers asked for both "phone hub mode" and a laptop Node.js hub; the detailed answer chose the laptop hub, so phone hub mode is a later slice.
+- **Decision**:
+  - **The hub is a team member, not a server.** `hub/` is a Node.js 24 process that joins a team like a phone does: invite → join request → welcome, with fingerprint check. It holds its own device key and certificate, links over the same TCP session protocol, and syncs the same signed chat log. Phones need no change: they find it over mDNS and link to it like any teammate. A hub joined as a member can't issue welcomes or rotate keys.
+  - **Reuse, not a port.** Node runs the repo's TypeScript directly with type stripping. `hub/register.mjs` resolves extensionless imports and maps `expo-*`, `react-native` and `wt-engine` to small shims in `hub/src/shims`. The hub reuses, unchanged:
+    - the `src/core` codecs and crypto;
+    - `IdentityService` (secrets in `secrets.json` in the data folder: file mode 0600, atomic writes, values never logged);
+    - `LinkService`, `ChatService` (`node:sqlite`), `LinkSyncService`, `KeyDistributionService`, `GeoShareService`, `SosWatcher` and the members view.
+  - **What `NodeEngine` replaces (the Kotlin engine's role, `LinkNativeBridge`):**
+    - `hub/src/net/linkManager.ts`: TCP links with the same framing, handshake relay, SecureChannel records, keepalive and "newest link wins" rules (ADR-027). Limits: 16 links, 4 in handshake.
+    - `hub/src/net/mdns.ts` + `dnsPacket.ts`: a small RFC 6762/6763 responder and browser for `_wifitalkie._tcp`, with the same strict TXT rules as Android. It must both advertise and browse, because only the lower peerId dials.
+    - `hub/src/net/floorWatch.ts`: listens on the floor UDP port. It opens FLOOR packets with the room keys (replay window and subkey cache from core) to show who is talking. Voice packets are ignored in this slice.
+  - **Web console** (`hub/src/http/server.ts`, `hub/web/`), plain HTML/JS with no framework or build step:
+    - Listens on `0.0.0.0:7300`, so a laptop or phone browser on the LAN can open it.
+    - Access needs a random 6-digit PIN shown in the hub terminal, with a QR of the URL. Session: HttpOnly SameSite=Strict cookie, 12 h. Login: 5 tries per minute. POSTs need a same-origin check and a JSON body of at most 16 KB.
+    - CSP `default-src 'self'`; images may also come from `tile.openstreetmap.org`.
+    - Live updates come over Server-Sent Events. The API returns only public fields (names, roles, short ids, presence).
+    - Tabs: **Team** (online / talking / offline, unknown nearby), **Chat** (channel chips, read and send; SOS, pin and file messages shown as their display text; those formats can't be sent from the console), **Map** (OSM tiles, teammates' last GEO positions and the pins shared in chat). Plus a red **SOS banner** while an alert is active, and the join steps while the hub has no team.
+  - Run: `npm run hub -- [--ip …] [--web 7300] [--tcp 50015] [--udp 50005] [--data DIR] [--verbose]`. Data lives in `%LOCALAPPDATA%\WifiTalkieHub` (or `~/.wifitalkie-hub`). The mDNS instance name is kept in the data folder, so a restart replaces the old record.
+  - Shared code fix: `ChatService` now shares one open between concurrent first callers. Two connections to the same SQLite file made "database is locked" errors in the hub. The app was not seen hitting this, but the same race exists there.
+- **Tests**: hub jest suites:
+  - DNS codec (compression, pointer loops) and discovery TXT rules;
+  - mDNS advertise/browse/goodbye over an in-memory bus;
+  - TCP links on 127.0.0.1 (handshake relay, 40 KB fragmented message, keepalive, newest-link-wins, garbage frame);
+  - floor watch (START/HEARTBEAT/STOP, wrong key, replay, expiry);
+  - an end-to-end stack: two hubs, team join, real handshake, chat sync both ways, console API PIN / origin / path checks.
+  - jest 327/327; `tsc` for app and hub, lint and prettier clean.
+- **Device check** (laptop on the phones' hotspot, A16 admin + A21s member):
+  - Joined Alpha Team from the console: invite pasted, fingerprint matched the admin phone, join request typed into the admin phone, welcome pasted back.
+  - The hub linked to both phones (hub dialled, as the lower peerId). Roster showed Cmdr-1 (admin) and Unit-3 online. During a 5 s PTT on A it showed "Cmdr-1 is talking on Ch 1", which cleared after release.
+  - Chat history synced. A console message reached B; a B message reached the console, also after a hub restart (links came back by themselves).
+  - SOS from B showed the banner; cancelling cleared it.
+  - Map showed Unit-3's shared position and the existing "Gate B" pin on OSM tiles.
+  - From B over Wi-Fi, `/api/session` answered and `/api/state` returned 401 without the PIN.
+  - Two-phone smoke passed after the hub test.
+- **Not verified**:
+  - Logging into the console from a phone browser (reachability was checked from B; the PIN was only entered in the laptop browser).
+  - A's own position: Location is off in A's phone settings.
+  - Hosts other than this Windows laptop (Linux / macOS / Raspberry Pi), and more than two phones.
+  - Running for hours (memory, SSE reconnects, Wi-Fi changes). The hub does not follow a change of IP; restart it.
+  - Members removed or keys rotated while the hub is offline (it uses the same key-distribution path as phones, but this was not tried with the hub).

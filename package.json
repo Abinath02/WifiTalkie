@@ -47,8 +47,9 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "typecheck": "tsc --noEmit",
-    "test": "jest"
+    "typecheck": "tsc --noEmit && tsc --noEmit -p hub",
+    "test": "jest",
+    "hub": "node --disable-warning=ExperimentalWarning --import ./hub/register.mjs hub/src/main.ts"
   },
   "private": true
 }
