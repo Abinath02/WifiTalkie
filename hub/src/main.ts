@@ -1,0 +1,142 @@
+/**
+ * WifiTalkie hub (roadmap step 16, ADR-048): a laptop / Raspberry Pi team member with a web console.
+ *
+ *   npm run hub -- [--ip 192.168.1.20] [--web 7300] [--tcp 50015] [--udp 50005] [--data DIR] [--verbose]
+ */
+import { randomBytes } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir, networkInterfaces } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+
+import qrcode from 'qrcode-generator';
+
+import { setLogLevel } from '../../src/core/logger';
+
+import { ConsoleServer } from './http/server';
+import { Hub } from './hubApp';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const repoRoot = resolve(here, '..', '..');
+
+function pickInterfaceIp(): string | null {
+  const candidates: { name: string; ip: string }[] = [];
+  for (const [name, addrs] of Object.entries(networkInterfaces())) {
+    for (const a of addrs ?? []) {
+      if (a.family === 'IPv4' && !a.internal && !a.address.startsWith('169.254.')) {
+        candidates.push({ name, ip: a.address });
+      }
+    }
+  }
+  const wifi = candidates.find((c) => /wi-?fi|wlan|wireless/i.test(c.name));
+  return (wifi ?? candidates[0])?.ip ?? null;
+}
+
+function terminalQr(text: string): string {
+  const qr = qrcode(0, 'M');
+  qr.addData(text);
+  qr.make();
+  const n = qr.getModuleCount();
+  const dark = (r: number, c: number) => r >= 0 && c >= 0 && r < n && c < n && qr.isDark(r, c);
+  const lines: string[] = [];
+  for (let r = -2; r < n + 2; r += 2) {
+    let line = '  ';
+    for (let c = -2; c < n + 2; c += 1) {
+      const top = dark(r, c);
+      const bottom = dark(r + 1, c);
+      line += top && bottom ? ' ' : top ? '▄' : bottom ? '▀' : '█';
+    }
+    lines.push(line);
+  }
+  return lines.join('\n');
+}
+
+/**
+ * The mDNS instance name stays the same across restarts, so phones replace the old record
+ * instead of briefly seeing two hubs. Random, not derived from the peerId (nothing to leak).
+ */
+function stableInstanceSuffix(dataDir: string): string {
+  const file = join(dataDir, 'instance.txt');
+  try {
+    const saved = readFileSync(file, 'utf8').trim();
+    if (/^[0-9a-f]{6}$/.test(saved)) return saved;
+  } catch {
+    // first run
+  }
+  const suffix = randomBytes(3).toString('hex');
+  writeFileSync(file, suffix);
+  return suffix;
+}
+
+async function main(): Promise<void> {
+  const { values } = parseArgs({
+    options: {
+      ip: { type: 'string' },
+      web: { type: 'string', default: '7300' },
+      tcp: { type: 'string', default: '50015' },
+      udp: { type: 'string', default: '50005' },
+      data: { type: 'string' },
+      verbose: { type: 'boolean', default: false },
+    },
+  });
+  setLogLevel(values.verbose ? 'debug' : 'warn');
+  const log = (msg: string) => console.log(`[${new Date().toISOString().slice(11, 19)}] ${msg}`);
+
+  const ip = values.ip ?? pickInterfaceIp();
+  if (!ip) {
+    console.error('No LAN IPv4 address found. Connect to the team Wi-Fi or pass --ip.');
+    process.exit(1);
+  }
+  const base = process.env.LOCALAPPDATA ?? homedir();
+  const dataDir = resolve(
+    values.data ?? join(base, process.env.LOCALAPPDATA ? 'WifiTalkieHub' : '.wifitalkie-hub')
+  );
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+
+  const hub = new Hub({
+    dataDir,
+    interfaceIp: ip,
+    tcpPort: Number(values.tcp),
+    udpPort: Number(values.udp),
+    instanceSuffix: stableInstanceSuffix(dataDir),
+    log,
+  });
+  await hub.start();
+
+  const server = new ConsoleServer({
+    hub,
+    webDir: join(here, '..', 'web'),
+    vendor: { 'vendor/qrcode.js': join(repoRoot, 'node_modules', 'qrcode-generator', 'qrcode.js') },
+    log,
+  });
+  const webPort = await server.listen(Number(values.web));
+  const url = `http://${ip}:${webPort}/`;
+
+  console.log('');
+  console.log(
+    `  WifiTalkie hub on ${ip}  (team link tcp ${hub.engine.tcpPort}, floor udp ${hub.engine.udpPort})`
+  );
+  console.log(`  Data folder: ${dataDir}`);
+  console.log('');
+  console.log(`  Web console:  ${url}`);
+  console.log(`  Console PIN:  ${server.pin}`);
+  console.log('');
+  console.log(terminalQr(url));
+  console.log('');
+  console.log('  Scan with a phone on the same Wi-Fi, then enter the PIN. Ctrl+C stops the hub.');
+  console.log('');
+
+  const shutdown = () => {
+    log('hub: stopping');
+    server.close();
+    void hub.stop().finally(() => setTimeout(() => process.exit(0), 300));
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+}
+
+main().catch((err) => {
+  console.error(`hub failed to start: ${err instanceof Error ? err.message : String(err)}`);
+  process.exit(1);
+});

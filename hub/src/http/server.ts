@@ -1,0 +1,289 @@
+/**
+ * Web console server: static files + JSON API + Server-Sent Events, on 0.0.0.0 so phones and
+ * laptops on the LAN can open it. Every API call except login needs a session cookie, which is
+ * issued for the 6-digit pairing PIN printed in the hub terminal (new PIN each start).
+ */
+import { randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
+import { readFileSync, existsSync } from 'node:fs';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { extname, join, normalize, sep } from 'node:path';
+
+import type { Hub, HubTopic } from '../hubApp';
+
+const MAX_BODY_BYTES = 16 * 1024;
+const COOKIE = 'wt_hub';
+const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+const LOGIN_WINDOW_MS = 60_000;
+const LOGIN_MAX_FAILS = 5;
+const NOTIFY_COALESCE_MS = 250;
+
+const MIME: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+};
+
+export interface ConsoleServerOptions {
+  hub: Hub;
+  webDir: string;
+  /** Extra static files, e.g. vendor/qrcode.js -> node_modules path. */
+  vendor: Record<string, string>;
+  pin?: string;
+  log: (msg: string) => void;
+}
+
+export class ConsoleServer {
+  public readonly pin: string;
+  private readonly opts: ConsoleServerOptions;
+  private readonly sessions = new Map<string, number>();
+  private readonly sse = new Set<ServerResponse>();
+  private failTimes: number[] = [];
+  private server: Server | null = null;
+  private readonly pending = new Set<HubTopic>();
+  private flushTimer: ReturnType<typeof setTimeout> | null = null;
+
+  public constructor(opts: ConsoleServerOptions) {
+    this.opts = opts;
+    this.pin = opts.pin ?? String(randomInt(0, 1_000_000)).padStart(6, '0');
+    opts.hub.subscribe((topic) => this.queueNotify(topic));
+  }
+
+  public async listen(port: number, host = '0.0.0.0'): Promise<number> {
+    const server = createServer((req, res) => {
+      this.handle(req, res).catch((err) => {
+        this.opts.log(`http: ${err instanceof Error ? err.message : String(err)}`);
+        if (!res.headersSent) this.json(res, 500, { error: 'Internal error' });
+        else res.end();
+      });
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(port, host, () => {
+        server.off('error', reject);
+        resolve();
+      });
+    });
+    this.server = server;
+    setInterval(() => {
+      for (const res of this.sse) res.write(': ping\n\n');
+    }, 25_000).unref();
+    const addr = server.address();
+    return typeof addr === 'object' && addr ? addr.port : port;
+  }
+
+  public close(): void {
+    for (const res of this.sse) res.end();
+    this.sse.clear();
+    this.server?.close();
+  }
+
+  private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const url = new URL(req.url ?? '/', 'http://hub.local');
+    const path = url.pathname;
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    if (!path.startsWith('/api/')) {
+      this.serveStatic(path, res);
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    if (req.method === 'POST' && !this.sameOrigin(req)) {
+      this.json(res, 403, { error: 'Cross-site request refused' });
+      return;
+    }
+    if (path === '/api/login' && req.method === 'POST') return this.login(req, res);
+    if (path === '/api/session') {
+      this.json(res, 200, { authed: this.authed(req) });
+      return;
+    }
+    if (!this.authed(req)) {
+      this.json(res, 401, { error: 'Enter the hub PIN' });
+      return;
+    }
+    const hub = this.opts.hub;
+    if (path === '/api/logout' && req.method === 'POST') {
+      const sid = this.sessionId(req);
+      if (sid) this.sessions.delete(sid);
+      res.setHeader('Set-Cookie', `${COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict`);
+      this.json(res, 200, { ok: true });
+      return;
+    }
+    if (path === '/api/events' && req.method === 'GET') {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream',
+        'Cache-Control': 'no-store',
+        Connection: 'keep-alive',
+      });
+      res.write('retry: 3000\n\n');
+      this.sse.add(res);
+      req.on('close', () => this.sse.delete(res));
+      return;
+    }
+    if (path === '/api/state' && req.method === 'GET') {
+      this.json(res, 200, await hub.consoleState());
+      return;
+    }
+    if (path === '/api/map' && req.method === 'GET') {
+      this.json(res, 200, await hub.mapState());
+      return;
+    }
+    if (path === '/api/chat' && req.method === 'GET') {
+      const room = Number(url.searchParams.get('room'));
+      if (!Number.isInteger(room) || room < 1 || room > 255)
+        return this.json(res, 400, { error: 'Bad channel' });
+      const messages = await hub.timeline(room, 100);
+      if (messages === null) return this.json(res, 409, { error: 'Chat is not ready' });
+      this.json(res, 200, { roomId: room, messages });
+      return;
+    }
+    if (req.method !== 'POST') {
+      this.json(res, 404, { error: 'Not found' });
+      return;
+    }
+    const body = await this.readJson(req);
+    if (body === null) return this.json(res, 400, { error: 'Bad request body' });
+    const str = (k: string) => (typeof body[k] === 'string' ? (body[k] as string) : '');
+    switch (path) {
+      case '/api/chat': {
+        const room = Number(body.roomId);
+        if (!Number.isInteger(room) || room < 1 || room > 255)
+          return this.json(res, 400, { error: 'Bad channel' });
+        const r = await hub.sendText(room, str('text'));
+        return this.json(res, r.ok ? 200 : 400, r);
+      }
+      case '/api/join/preview': {
+        const r = await hub.previewInvite(str('invite'));
+        return this.json(res, r.ok ? 200 : 400, r);
+      }
+      case '/api/join/request': {
+        const r = await hub.confirmAndRequest(str('name'));
+        return this.json(res, r.ok ? 200 : 400, r);
+      }
+      case '/api/join/again': {
+        const r = await hub.joinRequest(str('name'));
+        return this.json(res, r.ok ? 200 : 400, r);
+      }
+      case '/api/join/welcome': {
+        const r = await hub.acceptWelcome(str('welcome'));
+        return this.json(res, r.ok ? 200 : 400, r);
+      }
+      default:
+        return this.json(res, 404, { error: 'Not found' });
+    }
+  }
+
+  private async login(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const now = Date.now();
+    this.failTimes = this.failTimes.filter((t) => now - t < LOGIN_WINDOW_MS);
+    if (this.failTimes.length >= LOGIN_MAX_FAILS) {
+      this.json(res, 429, { error: 'Too many tries. Wait a minute.' });
+      return;
+    }
+    const body = await this.readJson(req);
+    const pin = body && typeof body.pin === 'string' ? body.pin.trim() : '';
+    const a = Buffer.from(pin.padEnd(6, ' ').slice(0, 16));
+    const b = Buffer.from(this.pin.padEnd(6, ' '));
+    const ok = a.length === b.length && timingSafeEqual(a, b);
+    if (!ok) {
+      this.failTimes.push(now);
+      this.json(res, 401, { error: 'Wrong PIN' });
+      return;
+    }
+    const sid = randomBytes(32).toString('hex');
+    this.sessions.set(sid, now + SESSION_TTL_MS);
+    res.setHeader(
+      'Set-Cookie',
+      `${COOKIE}=${sid}; Path=/; Max-Age=${SESSION_TTL_MS / 1000}; HttpOnly; SameSite=Strict`
+    );
+    this.json(res, 200, { ok: true });
+  }
+
+  private sessionId(req: IncomingMessage): string | null {
+    for (const part of (req.headers.cookie ?? '').split(';')) {
+      const [k, v] = part.trim().split('=');
+      if (k === COOKIE && v && /^[0-9a-f]{64}$/.test(v)) return v;
+    }
+    return null;
+  }
+
+  private authed(req: IncomingMessage): boolean {
+    const sid = this.sessionId(req);
+    if (!sid) return false;
+    const exp = this.sessions.get(sid);
+    if (exp === undefined) return false;
+    if (exp < Date.now()) {
+      this.sessions.delete(sid);
+      return false;
+    }
+    return true;
+  }
+
+  private sameOrigin(req: IncomingMessage): boolean {
+    const origin = req.headers.origin;
+    if (!origin) return true; // non-browser clients; the cookie is SameSite=Strict anyway
+    try {
+      return new URL(origin).host === req.headers.host;
+    } catch {
+      return false;
+    }
+  }
+
+  private async readJson(req: IncomingMessage): Promise<Record<string, unknown> | null> {
+    if (!(req.headers['content-type'] ?? '').includes('application/json')) return null;
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const chunk of req) {
+      size += (chunk as Buffer).length;
+      if (size > MAX_BODY_BYTES) return null;
+      chunks.push(chunk as Buffer);
+    }
+    try {
+      const v: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      return v !== null && typeof v === 'object' && !Array.isArray(v)
+        ? (v as Record<string, unknown>)
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private serveStatic(path: string, res: ServerResponse): void {
+    const rel = path === '/' ? 'index.html' : path.slice(1);
+    let file: string | null = null;
+    if (Object.hasOwn(this.opts.vendor, rel)) file = this.opts.vendor[rel];
+    else {
+      const full = normalize(join(this.opts.webDir, rel));
+      if (full.startsWith(normalize(this.opts.webDir) + sep) && existsSync(full)) file = full;
+    }
+    const type = file ? MIME[extname(file)] : undefined;
+    if (!file || !type) {
+      res.writeHead(404, { 'Content-Type': 'text/plain' });
+      res.end('Not found');
+      return;
+    }
+    res.writeHead(200, {
+      'Content-Type': type,
+      'Cache-Control': 'no-cache',
+      'Content-Security-Policy':
+        "default-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'",
+    });
+    res.end(readFileSync(file));
+  }
+
+  private json(res: ServerResponse, status: number, body: unknown): void {
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify(body));
+  }
+
+  private queueNotify(topic: HubTopic): void {
+    this.pending.add(topic);
+    if (this.flushTimer) return;
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = null;
+      const topics = [...this.pending];
+      this.pending.clear();
+      for (const res of this.sse) for (const t of topics) res.write(`event: ${t}\ndata: {}\n\n`);
+    }, NOTIFY_COALESCE_MS);
+  }
+}

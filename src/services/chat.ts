@@ -138,6 +138,7 @@ export class ChatService {
   private readonly logger: Logger;
 
   private db: SqlDatabase | null = null;
+  private opening: Promise<ChatResult<SqlDatabase>> | null = null;
   private logStore: SqliteLogStore | null = null;
   private dirStorage: SqliteDirectoryStorage | null = null;
   private metaStorage: SqliteMetaStorage | null = null;
@@ -169,7 +170,17 @@ export class ChatService {
     if (this.db !== null) {
       return { ok: true, value: this.db };
     }
+    // Concurrent first callers share one open: a second connection would fight the first for
+    // the write lock ("database is locked") on every BEGIN IMMEDIATE.
+    if (this.opening === null) {
+      this.opening = this.openAndMigrate().finally(() => {
+        this.opening = null;
+      });
+    }
+    return this.opening;
+  }
 
+  private async openAndMigrate(): Promise<ChatResult<SqlDatabase>> {
     const db = await this.openDatabase(this.dbName);
     const mig = await migrateDatabase(db);
     if (!mig.ok) {
