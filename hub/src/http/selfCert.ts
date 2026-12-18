@@ -5,8 +5,8 @@
  * certificate's SHA-256 fingerprint to compare).
  *
  * Node can sign but not build X.509, so the DER is put together here: v3, ECDSA P-256 /
- * SHA-256, subjectAltName = the hub IP + localhost. Kept in the data folder and remade when the
- * IP changes or it is within 30 days of expiry.
+ * SHA-256, subjectAltName = the hub IP + localhost (+ the `--public-host` name, ADR-051). Kept in
+ * the data folder and remade when a name is missing or it is within 30 days of expiry.
  */
 import { createHash, generateKeyPairSync, randomBytes, sign, X509Certificate } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -62,7 +62,25 @@ export interface SelfCert {
   fingerprint: string;
 }
 
-export function makeSelfSignedCert(ips: string[], now = new Date()): SelfCert {
+export function isIpv4(host: string): boolean {
+  return ipBytes(host) !== null;
+}
+
+/** A DNS name the certificate can carry (letters, digits, hyphens, dots; no wildcards). */
+export function isDnsName(name: string): boolean {
+  return (
+    name.length <= 253 &&
+    /^(?=.*[a-z])[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i.test(
+      name
+    )
+  );
+}
+
+/**
+ * `hosts` are the names the browser may use: IPv4 addresses go in as IP entries, DNS names
+ * (a public name or a VPN name such as a Tailscale MagicDNS host) as DNS entries.
+ */
+export function makeSelfSignedCert(hosts: string[], now = new Date()): SelfCert {
   const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const spki = publicKey.export({ type: 'spki', format: 'der' });
   const serial = randomBytes(16);
@@ -73,9 +91,14 @@ export function makeSelfSignedCert(ips: string[], now = new Date()): SelfCert {
   const notBefore = new Date(now.getTime() - 24 * 3600 * 1000);
   const notAfter = new Date(now.getTime() + VALID_DAYS * 24 * 3600 * 1000);
   const altNames: Buffer[] = [tlv(0x82, Buffer.from('localhost', 'ascii'))];
-  for (const ip of ['127.0.0.1', ...ips]) {
-    const b = ipBytes(ip);
+  const seen = new Set<string>(['localhost']);
+  for (const host of ['127.0.0.1', ...hosts]) {
+    const key = host.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const b = ipBytes(host);
     if (b) altNames.push(tlv(0x87, b));
+    else if (isDnsName(host)) altNames.push(tlv(0x82, Buffer.from(key, 'ascii')));
   }
   const extensions = tlv(
     0xa3,
@@ -112,8 +135,16 @@ function fingerprintOf(der: Buffer): string {
   return createHash('sha256').update(der).digest('hex').toUpperCase().match(/../g)?.join(':') ?? '';
 }
 
-/** Loads the saved certificate, or makes (and saves) a new one when missing, stale or for another IP. */
-export function loadOrMakeCert(dataDir: string, ip: string): SelfCert {
+function covers(x: X509Certificate, host: string): boolean {
+  return ipBytes(host) ? x.checkIP(host) !== undefined : x.checkHost(host) !== undefined;
+}
+
+/**
+ * Loads the saved certificate, or makes (and saves) a new one when missing, stale, or not
+ * covering the hub IP and every extra host (e.g. the `--public-host` name).
+ */
+export function loadOrMakeCert(dataDir: string, ip: string, extraHosts: string[] = []): SelfCert {
+  const hosts = [ip, ...extraHosts];
   const keyFile = join(dataDir, 'tls-key.pem');
   const certFile = join(dataDir, 'tls-cert.pem');
   if (existsSync(keyFile) && existsSync(certFile)) {
@@ -121,7 +152,7 @@ export function loadOrMakeCert(dataDir: string, ip: string): SelfCert {
       const certPem = readFileSync(certFile, 'utf8');
       const x = new X509Certificate(certPem);
       const fresh = new Date(x.validTo).getTime() - Date.now() > RENEW_BEFORE_MS;
-      if (fresh && x.checkIP(ip)) {
+      if (fresh && hosts.every((h) => covers(x, h))) {
         return {
           keyPem: readFileSync(keyFile, 'utf8'),
           certPem,
@@ -132,7 +163,7 @@ export function loadOrMakeCert(dataDir: string, ip: string): SelfCert {
       // unreadable: make a new one
     }
   }
-  const cert = makeSelfSignedCert([ip]);
+  const cert = makeSelfSignedCert(hosts);
   writeFileSync(keyFile, cert.keyPem, { mode: 0o600 });
   writeFileSync(certFile, cert.certPem);
   return cert;

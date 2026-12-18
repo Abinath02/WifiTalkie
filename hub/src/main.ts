@@ -15,7 +15,7 @@ import qrcode from 'qrcode-generator';
 
 import { setLogLevel } from '../../src/core/logger';
 
-import { loadOrMakeCert } from './http/selfCert';
+import { isDnsName, isIpv4, loadOrMakeCert } from './http/selfCert';
 import { ConsoleServer } from './http/server';
 import { VoiceSocket } from './http/voiceSocket';
 import { Hub } from './hubApp';
@@ -100,6 +100,14 @@ async function main(): Promise<void> {
   );
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
 
+  const publicHost = values['public-host']?.trim().toLowerCase();
+  if (publicHost !== undefined && !isIpv4(publicHost) && !isDnsName(publicHost)) {
+    console.error(
+      `--public-host must be an IPv4 address or a DNS name (e.g. hub.example.org): ${publicHost}`
+    );
+    process.exit(1);
+  }
+
   const bridges: BridgeTarget[] = [];
   for (const code of values.bridge ?? []) {
     const t = parseBridgeCode(code);
@@ -130,11 +138,13 @@ async function main(): Promise<void> {
     webDir: join(here, '..', 'web'),
     vendor: { 'vendor/qrcode.js': join(repoRoot, 'node_modules', 'qrcode-generator', 'qrcode.js') },
     voice,
+    // Reachable from the internet: a longer PIN on top of the login lock (ADR-051).
+    pinDigits: publicHost ? 8 : 6,
     log,
   });
   const webPort = await server.listen(Number(values.web));
   // Voice needs a secure page (microphone, WebCodecs): HTTPS on the next port for LAN browsers.
-  const tls = loadOrMakeCert(dataDir, ip);
+  const tls = loadOrMakeCert(dataDir, ip, publicHost ? [publicHost] : []);
   const httpsPort = await server.listen(webPort + 1, '0.0.0.0', tls);
   const url = `http://${ip}:${webPort}/`;
   const secureUrl = `https://${ip}:${httpsPort}/`;
@@ -149,13 +159,18 @@ async function main(): Promise<void> {
     `  Web console:  ${secureUrl}   (voice works here and on http://localhost:${webPort}/)`
   );
   console.log(`                ${url}   (no voice from other devices)`);
+  if (publicHost) {
+    console.log(
+      `  From outside: https://${publicHost}:${httpsPort}/   (forward tcp ${httpsPort} only, not ${webPort})`
+    );
+  }
   console.log(`  Console PIN:  ${server.pin}`);
   console.log(`  Certificate:  ${tls.fingerprint}`);
   const selfPeer = hub.link.getPublicState().localPeerIdHex;
   if (selfPeer) {
-    const host = values['public-host'] ?? ip;
+    const host = publicHost ?? ip;
     console.log(`  Bridge code:  ${formatBridgeCode(selfPeer, host, hub.engine.tcpPort)}`);
-    if (!values['public-host']) {
+    if (!publicHost) {
       console.log(
         `                (for another site: put this hub's internet address or VPN name in place of ${ip},`
       );

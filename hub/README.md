@@ -13,7 +13,8 @@ npm run hub
 ```
 
 Options: `--ip 192.168.1.20` (pick the network card), `--web 7300` (console port),
-`--tcp 50015` / `--udp 50005` (team link and floor ports), `--data DIR`, `--verbose`.
+`--tcp 50015` / `--udp 50005` (team link and floor ports), `--data DIR`, `--verbose`,
+`--bridge CODE` and `--public-host NAME` (see below).
 
 The terminal prints the console URL, a QR code of it and a 6-digit PIN. Open the URL in a
 browser on the laptop or on a phone on the same Wi-Fi and enter the PIN. A new PIN is made
@@ -62,6 +63,22 @@ shows who is online at the other site. Design notes: ADR-050.
 The link uses the same team-certificate handshake and encryption as the phones, so a stranger
 who finds the open port cannot join. Phones need no update. Not carried yet: live map positions
 and file contents (a file's chat entry arrives; its contents do not).
+
+## Open the console from outside the site
+
+To use the console from another site or a phone on mobile data, start the hub with
+`--public-host NAME`, where NAME is the hub's public address, a dynamic-DNS name, or its VPN
+name (for example a Tailscale `laptop.tailnet.ts.net` name). Then:
+
+- Forward only the **HTTPS** console port (default 7301) on the router, never the HTTP one. A
+  PIN typed on the HTTP port from outside the LAN is refused.
+- The PIN has 8 digits in this mode. The certificate names NAME, but it is still the hub's own
+  certificate: compare the fingerprint printed in the terminal before continuing.
+- Wrong PINs are limited: 5 a minute per address, and every 10 wrong PINs lock the login for
+  everyone for 1 minute, doubling up to 1 hour. The laptop itself (`http://localhost:7300/`) is
+  never locked out. The terminal shows each wrong PIN and login with its address.
+
+Design notes: ADR-051.
 
 ## Tests
 
