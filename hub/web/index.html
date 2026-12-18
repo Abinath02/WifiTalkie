@@ -83,6 +83,23 @@
 
         <div class="grid">
           <section id="tab-roster" class="panel tab active">
+            <div id="voice" class="voice">
+              <div class="chat-head">
+                <h2>Voice</h2>
+                <div id="voice-rooms" class="chips"></div>
+              </div>
+              <div id="voice-ready" class="hidden">
+                <div class="row">
+                  <button id="voice-listen" type="button" class="ghost">Listen</button>
+                  <button id="voice-ptt" type="button" class="ptt">Hold to talk</button>
+                </div>
+                <p id="voice-status" class="muted small">Not listening.</p>
+              </div>
+              <p id="voice-insecure" class="muted small hidden">
+                Voice needs a secure page. Open <a id="voice-https" href="#"></a> (accept the hub's
+                certificate once), or use the hub laptop's own browser at localhost.
+              </p>
+            </div>
             <h2>Team <span id="online-count" class="muted"></span></h2>
             <div id="talkers"></div>
             <ul id="roster" class="roster"></ul>
@@ -123,6 +140,7 @@
 
     <script src="vendor/qrcode.js"></script>
     <script src="map.js"></script>
+    <script src="voice.js"></script>
     <script src="app.js"></script>
   </body>
 </html>

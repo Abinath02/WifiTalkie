@@ -14,7 +14,9 @@ import qrcode from 'qrcode-generator';
 
 import { setLogLevel } from '../../src/core/logger';
 
+import { loadOrMakeCert } from './http/selfCert';
 import { ConsoleServer } from './http/server';
+import { VoiceSocket } from './http/voiceSocket';
 import { Hub } from './hubApp';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -104,14 +106,23 @@ async function main(): Promise<void> {
   });
   await hub.start();
 
+  const voice = new VoiceSocket({
+    engine: hub.engine.floor,
+    nameOf: (id) => hub.nameOfShortId(id),
+  });
   const server = new ConsoleServer({
     hub,
     webDir: join(here, '..', 'web'),
     vendor: { 'vendor/qrcode.js': join(repoRoot, 'node_modules', 'qrcode-generator', 'qrcode.js') },
+    voice,
     log,
   });
   const webPort = await server.listen(Number(values.web));
+  // Voice needs a secure page (microphone, WebCodecs): HTTPS on the next port for LAN browsers.
+  const tls = loadOrMakeCert(dataDir, ip);
+  const httpsPort = await server.listen(webPort + 1, '0.0.0.0', tls);
   const url = `http://${ip}:${webPort}/`;
+  const secureUrl = `https://${ip}:${httpsPort}/`;
 
   console.log('');
   console.log(
@@ -119,12 +130,17 @@ async function main(): Promise<void> {
   );
   console.log(`  Data folder: ${dataDir}`);
   console.log('');
-  console.log(`  Web console:  ${url}`);
+  console.log(
+    `  Web console:  ${secureUrl}   (voice works here and on http://localhost:${webPort}/)`
+  );
+  console.log(`                ${url}   (no voice from other devices)`);
   console.log(`  Console PIN:  ${server.pin}`);
+  console.log(`  Certificate:  ${tls.fingerprint}`);
   console.log('');
-  console.log(terminalQr(url));
+  console.log(terminalQr(secureUrl));
   console.log('');
-  console.log('  Scan with a phone on the same Wi-Fi, then enter the PIN. Ctrl+C stops the hub.');
+  console.log("  Scan with a phone on the same Wi-Fi. The browser warns about the hub's own");
+  console.log('  certificate once: continue, then enter the PIN. Ctrl+C stops the hub.');
   console.log('');
 
   const shutdown = () => {

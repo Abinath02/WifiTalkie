@@ -22,6 +22,17 @@ each time the hub starts.
 Windows asks once whether Node.js may use the network: allow **private** networks (and public,
 if the team Wi-Fi is a phone hotspot).
 
+## Voice
+
+The Team tab has a Voice card: pick a channel, press **Listen** to hear the team, and hold
+**Hold to talk** (or the Space bar) to talk to the phones. Design notes: ADR-049.
+
+Browsers only allow the microphone and the Opus codec on a secure page, so the hub also serves
+the console over HTTPS on the next port (default `https://<ip>:7301/`; the QR code opens it).
+It uses a self-signed certificate kept in the data folder: the browser warns once — check the
+fingerprint printed in the terminal, continue, then enter the PIN. On the laptop itself
+`http://localhost:7300/` works without the warning. Needs a recent Chrome or Edge (WebCodecs).
+
 ## Join the team (first run)
 
 1. Admin phone: Settings > Team > **Invite a member**. Paste the invite text into the console

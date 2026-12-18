@@ -1029,3 +1029,49 @@ Running record of significant architectural, tooling, and platform decisions.
   - Hosts other than this Windows laptop (Linux / macOS / Raspberry Pi), and more than two phones.
   - Running for hours (memory, SSE reconnects, Wi-Fi changes). The hub does not follow a change of IP; restart it.
   - Members removed or keys rotated while the hub is offline (it uses the same key-distribution path as phones, but this was not tried with the hub).
+
+## ADR-049: Hub Voice — Listen and Push-to-Talk From the Console (`hub-voice`, roadmap step 16, second slice)
+
+- **Date**: 2026-12-18
+- **Status**: Accepted
+- **Context**: ADR-048 showed who is talking but carried no audio. A base station should hear the team and talk back from a laptop or a phone browser.
+- **Decision**:
+  - **The hub is a full floor participant.** `hub/src/net/voiceEngine.ts` replaces the floor watcher. It does what `EngineCore.kt` does on a phone, using the shared TS floor reducer (PROTOCOL.md section 7):
+    - one floor state per room;
+    - START/STOP sent 3× (sealed once), heartbeats every 500 ms, receive watchdog, contention, preemption and max talk time;
+    - seq per (room, packet type), and a random sessionId per start that rotates before seq could repeat;
+    - floorSeq saved per room in `floorseq.json`, plus a 16 skip-ahead on restart (as ADR-037);
+    - fan-out to every discovered team peer's UDP port.
+    - The hub talks with its role's priority. A member hub can be preempted by supervisors and admins.
+  - **Voice stays Opus end to end.** The hub forwards the holder's raw Opus frames and does not decode or mix. Browsers decode and encode with WebCodecs (`AudioDecoder` / `AudioEncoder`, Opus 48 kHz mono, 20 ms, 24 kbps, `voip`). Phones decode any Opus packet, so no new npm package or native codec is needed.
+  - **Browser ↔ hub transport.** A WebSocket at `/api/voice`. `hub/src/http/websocket.ts` is a minimal RFC 6455 server: masked client frames, fragments, ping, 64 KB cap. The connection needs the console session cookie and a same-origin `Origin`.
+    - Text messages carry `listen` / `ptt`.
+    - Binary messages carry `0x01 room opus` (talk) and `0x02 room seq holder opus` (listen).
+    - Only one console talks per channel at a time.
+    - A talker is released when it disconnects or sends no frames for 2 s.
+    - A client more than 32 KB behind gets no voice until it catches up.
+  - **Secure page for voice.** The microphone and WebCodecs only work on https or localhost. The hub now also serves the console over HTTPS on the next port (default 7301). It uses a self-signed certificate (`selfCert.ts`): ECDSA P-256, SAN = hub IP + 127.0.0.1 + localhost, built as DER by hand, since Node can sign but not build X.509. The certificate is kept in the data folder and remade when the IP changes or it nears expiry.
+    - The terminal prints its SHA-256 fingerprint, and the QR now opens the HTTPS URL.
+    - Plain http still works for everything except voice. A non-secure page shows the HTTPS link.
+  - **Console Voice card** (Team tab): channel chips, Listen, and a Hold to talk button (pointer or Space bar).
+    - Playback has a 100 ms cushion on each burst. More than 0.5 s of delay is dropped. Lost frames are kept as silence.
+    - The mic is opened on the first PTT and closed 30 s after the last one.
+    - The last frames are flushed before STOP.
+    - Busy and floor-lost notices name the teammate. The roster shows "Hub" as talking while the console holds the floor.
+- **Tests**:
+  - `voiceEngine`: START ×3 with identical bytes, voice in order, STOP; busy, heartbeats, watchdog; preemption by an admin reported as "lost"; wrong key, replay and late joiner; floorSeq skip-ahead; no key.
+  - WebSocket: accept key, fragments, ping, unmasked frame, half-open close.
+  - Voice socket: PTT, voice, second console busy, release on disconnect, listen routing.
+  - Certificate: parse, IP/host checks, self-signature, TLS accepted by a client that trusts it.
+  - jest 337/337; tsc, lint and prettier clean.
+- **Device check** (laptop hub at http://localhost, A16 admin + A21s member):
+  - Listen: a 4 s PTT on A reached the console as 63 frames; all were decoded and scheduled for playback. With skip silence on A, a quiet hold sends about this many.
+  - Talk: a 4 s console hold sent 192 browser-encoded frames, with a 440 Hz test tone in place of the microphone (`getUserMedia` stubbed in the page for the test). A played 190 of 192 and B 165 of 183 received, with `decErr=0` on both.
+  - Busy while A talked; the console sent nothing.
+  - A (admin) preempted the console: it stopped and showed "Cmdr-1 took the channel."
+  - After a hub restart, floorSeq went 3 → 20 and B played the hub's next burst (96 of 112).
+  - HTTPS on 172.20.10.2:7301 verified against the hub's own certificate from a Node client. Smoke passed afterwards.
+- **Not verified**:
+  - A real microphone, and hearing the console's playback: the test used a tone and frame counters, and nobody listened to the laptop speaker.
+  - A phone browser on the HTTPS port: the certificate warning flow, mic permission, and WebCodecs on Android Chrome.
+  - Ch 2, more than one console at once in a live test (covered by unit tests only), Safari / Firefox, and long sessions.

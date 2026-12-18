@@ -6,9 +6,14 @@
 import { randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { readFileSync, existsSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { createServer as createTlsServer } from 'node:https';
+import type { Duplex } from 'node:stream';
 import { extname, join, normalize, sep } from 'node:path';
 
 import type { Hub, HubTopic } from '../hubApp';
+
+import type { VoiceSocket } from './voiceSocket';
+import { acceptUpgrade } from './websocket';
 
 const MAX_BODY_BYTES = 16 * 1024;
 const COOKIE = 'wt_hub';
@@ -30,16 +35,21 @@ export interface ConsoleServerOptions {
   /** Extra static files, e.g. vendor/qrcode.js -> node_modules path. */
   vendor: Record<string, string>;
   pin?: string;
+  /** Console voice over `/api/voice` (WebSocket). */
+  voice?: VoiceSocket;
   log: (msg: string) => void;
 }
 
 export class ConsoleServer {
   public readonly pin: string;
+  /** Set once an HTTPS listener is up; the page points insecure visitors there for voice. */
+  public httpsPort: number | null = null;
   private readonly opts: ConsoleServerOptions;
   private readonly sessions = new Map<string, number>();
   private readonly sse = new Set<ServerResponse>();
   private failTimes: number[] = [];
-  private server: Server | null = null;
+  private readonly servers: Server[] = [];
+  private pingTimer: ReturnType<typeof setInterval> | null = null;
   private readonly pending = new Set<HubTopic>();
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -49,14 +59,23 @@ export class ConsoleServer {
     opts.hub.subscribe((topic) => this.queueNotify(topic));
   }
 
-  public async listen(port: number, host = '0.0.0.0'): Promise<number> {
-    const server = createServer((req, res) => {
+  /** Serves the console on `port`; with `tls` as HTTPS (same sessions, API and voice). */
+  public async listen(
+    port: number,
+    host = '0.0.0.0',
+    tls?: { keyPem: string; certPem: string }
+  ): Promise<number> {
+    const handler = (req: IncomingMessage, res: ServerResponse) => {
       this.handle(req, res).catch((err) => {
         this.opts.log(`http: ${err instanceof Error ? err.message : String(err)}`);
         if (!res.headersSent) this.json(res, 500, { error: 'Internal error' });
         else res.end();
       });
-    });
+    };
+    const server: Server = tls
+      ? (createTlsServer({ key: tls.keyPem, cert: tls.certPem }, handler) as unknown as Server)
+      : createServer(handler);
+    server.on('upgrade', (req: IncomingMessage, socket: Duplex) => this.upgrade(req, socket));
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject);
       server.listen(port, host, () => {
@@ -64,10 +83,15 @@ export class ConsoleServer {
         resolve();
       });
     });
-    this.server = server;
-    setInterval(() => {
-      for (const res of this.sse) res.write(': ping\n\n');
-    }, 25_000).unref();
+    this.servers.push(server);
+    const bound = server.address();
+    if (tls && typeof bound === 'object' && bound) this.httpsPort = bound.port;
+    if (!this.pingTimer) {
+      this.pingTimer = setInterval(() => {
+        for (const res of this.sse) res.write(': ping\n\n');
+      }, 25_000);
+      this.pingTimer.unref();
+    }
     const addr = server.address();
     return typeof addr === 'object' && addr ? addr.port : port;
   }
@@ -75,7 +99,25 @@ export class ConsoleServer {
   public close(): void {
     for (const res of this.sse) res.end();
     this.sse.clear();
-    this.server?.close();
+    if (this.pingTimer) clearInterval(this.pingTimer);
+    this.pingTimer = null;
+    this.opts.voice?.close();
+    for (const s of this.servers) s.close();
+    this.servers.length = 0;
+  }
+
+  private upgrade(req: IncomingMessage, socket: Duplex): void {
+    socket.on('error', () => undefined);
+    const path = new URL(req.url ?? '/', 'http://hub.local').pathname;
+    const refuse = (status: string): void => {
+      socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+    };
+    if (path !== '/api/voice' || !this.opts.voice) return refuse('404 Not Found');
+    // Browsers always send Origin on WebSocket requests; require it to be this console.
+    if (!req.headers.origin || !this.sameOrigin(req)) return refuse('403 Forbidden');
+    if (!this.authed(req)) return refuse('401 Unauthorized');
+    const ws = acceptUpgrade(req, socket);
+    if (ws) this.opts.voice.attach(ws);
   }
 
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -84,7 +126,7 @@ export class ConsoleServer {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     if (!path.startsWith('/api/')) {
-      this.serveStatic(path, res);
+      this.serveStatic(path, res, req.headers.host ?? '');
       return;
     }
     res.setHeader('Cache-Control', 'no-store');
@@ -94,7 +136,7 @@ export class ConsoleServer {
     }
     if (path === '/api/login' && req.method === 'POST') return this.login(req, res);
     if (path === '/api/session') {
-      this.json(res, 200, { authed: this.authed(req) });
+      this.json(res, 200, { authed: this.authed(req), httpsPort: this.httpsPort });
       return;
     }
     if (!this.authed(req)) {
@@ -248,7 +290,7 @@ export class ConsoleServer {
     }
   }
 
-  private serveStatic(path: string, res: ServerResponse): void {
+  private serveStatic(path: string, res: ServerResponse, host: string): void {
     const rel = path === '/' ? 'index.html' : path.slice(1);
     let file: string | null = null;
     if (Object.hasOwn(this.opts.vendor, rel)) file = this.opts.vendor[rel];
@@ -262,11 +304,12 @@ export class ConsoleServer {
       res.end('Not found');
       return;
     }
+    // Older browsers do not count ws:/wss: as 'self', so name this host's sockets explicitly.
+    const sockets = /^[\w.:[\]-]+$/.test(host) ? ` ws://${host} wss://${host}` : '';
     res.writeHead(200, {
       'Content-Type': type,
       'Cache-Control': 'no-cache',
-      'Content-Security-Policy':
-        "default-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'",
+      'Content-Security-Policy': `default-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; style-src 'self'; script-src 'self'; connect-src 'self'${sockets}; frame-ancestors 'none'`,
     });
     res.end(readFileSync(file));
   }

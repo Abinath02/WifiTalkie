@@ -1,9 +1,9 @@
 /**
  * The hub's stand-in for the Android WtEngine native module: the part LinkService needs
- * (LinkNativeBridge + engine events) on top of mDNS discovery, TCP links and the UDP floor watch.
- * Voice is not played or sent here.
+ * (LinkNativeBridge + engine events) on top of mDNS discovery, TCP links and the UDP floor/voice
+ * engine.
  */
-import { bytesToHex, hexToBytes } from '../../src/core/protocol';
+import { bytesToHex, hexToBytes, type FloorPriorityValue } from '../../src/core/protocol';
 import type {
   CloseLinkParams,
   ConnectLinkParams,
@@ -21,7 +21,7 @@ import type {
 import type { LinkNativeBridge } from '../../src/services/link';
 
 import { computeTeamTagHex, encodeDiscoveryTxt } from './net/discovery';
-import { FloorWatch } from './net/floorWatch';
+import { VoiceEngine, type FloorSeqStore } from './net/voiceEngine';
 import { LinkManager, type LinkEvent } from './net/linkManager';
 import { MdnsService, openMdnsSocket, type MdnsPeer, type MdnsTransport } from './net/mdns';
 
@@ -33,6 +33,7 @@ export interface NodeEngineOptions {
   log: (msg: string) => void;
   /** Tests inject an in-memory mDNS bus. */
   mdnsTransport?: MdnsTransport;
+  floorSeqStore?: FloorSeqStore;
 }
 
 interface LocalIdentity {
@@ -42,7 +43,7 @@ interface LocalIdentity {
 }
 
 export class NodeEngine implements LinkNativeBridge {
-  public readonly floor = new FloorWatch();
+  public readonly floor: VoiceEngine;
   private readonly opts: NodeEngineOptions;
   private readonly links: LinkManager;
   private mdns: MdnsService | null = null;
@@ -59,6 +60,13 @@ export class NodeEngine implements LinkNativeBridge {
 
   public constructor(opts: NodeEngineOptions) {
     this.opts = opts;
+    this.floor = new VoiceEngine({ floorSeqStore: opts.floorSeqStore });
+    // Like the phones: floor and voice go to every discovered teammate with a known address.
+    this.floor.setTargets(() =>
+      this.peerSnapshot()
+        .filter((p) => p.ip !== '' && p.udpPort > 0)
+        .map((p) => ({ ip: p.ip, port: p.udpPort }))
+    );
     this.links = new LinkManager({ onEvent: (e) => this.onLinkEvent(e), log: opts.log });
   }
 
@@ -162,6 +170,10 @@ export class NodeEngine implements LinkNativeBridge {
       teamIdHex: params.teamIdHex,
       teamTagHex,
     };
+    this.floor.setLocal(
+      (params.shortIdHex ?? params.peerIdHex.slice(0, 16)).toLowerCase(),
+      Math.min(Math.max(Math.trunc(params.defaultPriority ?? 0), 0), 3) as FloorPriorityValue
+    );
     if (changed) this.advertiseIfReady();
     this.emitPeers();
     return { ok: true };
