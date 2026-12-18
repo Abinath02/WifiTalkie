@@ -214,4 +214,27 @@ describe('hub voice engine', () => {
     expect(sent).toHaveLength(0);
     expect(a.stats().dropped.NO_ROOM_KEY).toBe(1);
   });
+
+  it('taps fresh packets once (own and received) and drops its own packets coming back', () => {
+    const now = { t: 1_000 };
+    const { a, b, sent } = pair(now);
+    const tapA: string[] = [];
+    const tapB: string[] = [];
+    a.onPacket((p) => tapA.push(`${p.type}:${p.source}`));
+    b.onPacket((p) => tapB.push(`${p.type}:${p.source}`));
+    a.pttDown(1);
+    a.sendVoiceFrame(1, Uint8Array.of(0xf8));
+    // A's START is tapped once although it goes out 3 times; B taps the first copy only.
+    expect(tapA).toEqual([`${PacketType.FLOOR}:null`, `${PacketType.VOICE}:null`]);
+    expect(tapB).toEqual([`${PacketType.FLOOR}:lan`, `${PacketType.VOICE}:lan`]);
+    // The same START handed back to A over a bridge link is its own: dropped, not tapped.
+    a.ingest(sent[0].bytes, 'hub-7');
+    expect(a.stats().dropped.OWN_PACKET).toBe(1);
+    expect(tapA).toHaveLength(2);
+    // relayToLan sends sealed bytes unchanged to the LAN targets, without tapping them again.
+    const before = sent.length;
+    b.relayToLan(sent[0].bytes, 2);
+    expect(sent.slice(before).map((s) => s.to.ip)).toEqual([A_ID, A_ID]);
+    expect(tapB).toHaveLength(2);
+  });
 });

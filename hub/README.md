@@ -45,6 +45,24 @@ The hub's keys and chat are kept in the data folder (`%LOCALAPPDATA%\WifiTalkieH
 `~/.wifitalkie-hub`). `secrets.json` there holds the hub's device key: treat the folder like a
 phone. Delete the folder to remove the hub, and remove it from the team on the admin phone.
 
+## Bridge two sites over the internet
+
+Two teams on two Wi-Fi networks (two buildings, two towns) can work as one: run a hub at each
+site and link the hubs. Chat, SOS, pins and push-to-talk then reach both sites, and each console
+shows who is online at the other site. Design notes: ADR-050.
+
+1. Both hubs join the same team (see below).
+2. One hub must be reachable from the other: either forward its **TCP** team-link port (default 50015) on the router to the laptop, or put both laptops on a VPN such as Tailscale. Only that
+   one TCP port is needed; voice travels inside the link.
+3. The reachable hub prints a **Bridge code** (`<peerId>@<ip>:<port>`). Replace the IP with its
+   public address or VPN name (or start it with `--public-host NAME` to print that directly).
+4. Start the other hub with `npm run hub -- --bridge CODE`. It dials and keeps redialling every
+   5 s if the link drops.
+
+The link uses the same team-certificate handshake and encryption as the phones, so a stranger
+who finds the open port cannot join. Phones need no update. Not carried yet: live map positions
+and file contents (a file's chat entry arrives; its contents do not).
+
 ## Tests
 
 `npx jest hub` runs the hub suites. `npm run typecheck` checks the app and the hub.

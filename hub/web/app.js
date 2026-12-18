@@ -191,6 +191,13 @@
     if (h.teamName) bits.push(h.teamName);
     if (h.name) bits.push('as ' + h.name);
     bits.push(h.links + (h.links === 1 ? ' link' : ' links'));
+    (state.bridges || []).forEach(function (b) {
+      bits.push(
+        b.connected
+          ? 'bridged to ' + b.name + ' (' + b.remoteOnline + ' online there)'
+          : 'bridge to ' + b.name + ': connecting'
+      );
+    });
     $('team').textContent = bits.join(' · ');
     $('foot').textContent =
       'Hub ' +
