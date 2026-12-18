@@ -329,6 +329,39 @@ main {
   font-weight: 600;
 }
 
+.voice {
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 12px;
+  margin-bottom: 14px;
+}
+
+.voice .row {
+  align-items: stretch;
+}
+
+.voice .ptt {
+  flex: 1;
+  padding: 14px;
+  font-size: 1.05rem;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+}
+
+.voice .ptt.talking {
+  background: var(--talk);
+  color: #fff;
+}
+
+.voice .ptt.waiting {
+  opacity: 0.7;
+}
+
+.voice #voice-listen.on {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
 .chat-head {
   display: flex;
   align-items: center;

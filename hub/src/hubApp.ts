@@ -27,6 +27,7 @@ import { LinkSyncService } from '../../src/services/linkSync';
 import { SosWatcher } from '../../src/services/sos';
 import { deriveMembersView, type MemberRow } from '../../src/ui/components/membersView';
 
+import { FloorSeqFile } from './floorSeqFile';
 import type { MdnsTransport } from './net/mdns';
 import { NodeEngine } from './nodeEngine';
 import { SecretFileStore } from './secretFile';
@@ -124,6 +125,7 @@ export class Hub {
       instanceSuffix: cfg.instanceSuffix,
       log: cfg.log,
       mdnsTransport: cfg.mdnsTransport,
+      floorSeqStore: new FloorSeqFile(join(cfg.dataDir, 'floorseq.json')),
     });
     this.link = new LinkService({
       identityService: this.identity,
@@ -255,7 +257,7 @@ export class Hub {
     const talkers = this.engine.floor.list();
     const floors = talkers.map((t) => ({
       roomId: t.roomId,
-      status: 'RECEIVING' as const,
+      status: t.local ? ('TALKING' as const) : ('RECEIVING' as const),
       holderShortIdHex: t.holderShortIdHex,
       priority: t.priority,
     }));
@@ -307,6 +309,12 @@ export class Hub {
         sinceMs: t.sinceMs,
       })),
     };
+  }
+
+  /** Display name for an 8-byte sender id (talkers, busy / floor-lost notices). */
+  public nameOfShortId(shortIdHex: string): string {
+    const id = shortIdHex.toLowerCase();
+    return this.members.find((m) => m.shortIdHex === id)?.name ?? id.slice(0, 8);
   }
 
   public async timeline(roomId: number, limit = 100): Promise<ConsoleMessage[] | null> {

@@ -69,6 +69,7 @@
   // ---------- login ----------
 
   function showLogin() {
+    window.HubVoice.stop();
     if (events) {
       events.close();
       events = null;
@@ -410,6 +411,7 @@
       renderSos();
       renderRoster();
       renderRooms();
+      window.HubVoice.update(state.rooms, state.talkers);
       if (!wasMember) {
         loadChat();
         loadMap();
@@ -431,6 +433,7 @@
   function start() {
     api('/api/session').then(function (r) {
       if (!r.data.authed) return showLogin();
+      window.HubVoice.start(r.data);
       refreshState().then(function () {
         connectEvents();
         if (state && (state.hub.status === 'member' || state.hub.status === 'admin')) {
