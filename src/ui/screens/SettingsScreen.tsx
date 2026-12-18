@@ -4,6 +4,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { BlackboxSettings } from '../components/BlackboxSettings';
 import { EtiquetteGuide } from '../components/EtiquetteGuide';
+import { HubBridgeSettings } from '../components/HubBridgeSettings';
 import { PowerSaverSettings } from '../components/PowerSaverSettings';
 import { PttSoundSettings } from '../components/PttSoundSettings';
 import { VoiceSettings } from '../components/VoiceSettings';
@@ -28,6 +29,7 @@ export function SettingsScreen() {
         <SafetySettings />
         <BlackboxSettings />
         <PowerSaverSettings />
+        <HubBridgeSettings />
         <EtiquetteGuide />
 
         {__DEV__ ? (

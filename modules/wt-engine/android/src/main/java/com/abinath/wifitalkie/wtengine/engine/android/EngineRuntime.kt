@@ -53,6 +53,7 @@ import com.abinath.wifitalkie.wtengine.engine.core.net.EngineRandom
 import com.abinath.wifitalkie.wtengine.engine.core.net.EngineSink
 import com.abinath.wifitalkie.wtengine.engine.core.net.EngineSinkEvent
 import com.abinath.wifitalkie.wtengine.engine.core.net.EngineStatsSnapshot
+import com.abinath.wifitalkie.wtengine.engine.core.net.HubRelay
 import com.abinath.wifitalkie.wtengine.engine.core.net.PeerEntry
 import com.abinath.wifitalkie.wtengine.engine.core.net.VoiceRxAccountingSnapshot
 import com.abinath.wifitalkie.wtengine.engine.core.net.VoiceRxSenderStatsSnapshot
@@ -128,6 +129,13 @@ object EngineRuntime {
   private var tcpLinkManager: TcpLinkManager? = null
   private var nsdAdapter: NsdAdapter? = null
   private var tickScheduler: TickScheduler? = null
+  /** Phone hub bridge (ADR-052): tunnels voice/floor on hub links. Engine thread only. */
+  private var hubRelay: HubRelay? = null
+  /**
+   * Hubs at other sites this phone dials (peerId -> host/port), set from JS. Kept across network
+   * restarts; read on the engine thread.
+   */
+  @Volatile private var staticPeers: Map<String, Pair<String, Int>> = emptyMap()
   private var activeWifiNetwork: Network? = null
   private var unregisterWifiCallback: (() -> Unit)? = null
   private var boundAddress: String? = null
@@ -349,6 +357,45 @@ object EngineRuntime {
     }
   }
 
+  /**
+   * Hubs at other sites this phone may dial (ADR-052). Each entry is `peerIdHex@host:port`
+   * already parsed by JS; invalid entries are skipped. Replaces the previous list.
+   */
+  fun setStaticPeers(peers: List<Triple<String, String, Int>>): Int {
+    val next = LinkedHashMap<String, Pair<String, Int>>()
+    for ((id, host, port) in peers.take(HubRelay.MAX_HUB_LINKS)) {
+      val normalized = id.lowercase()
+      if (!DiscoveryCodec.isLowercaseHex(normalized, DiscoveryCodec.PEER_ID_HEX_LEN)) continue
+      if (host.isBlank() || host.length > 253 || port !in 1..65535) continue
+      next[normalized] = host to port
+    }
+    staticPeers = next
+    return next.size
+  }
+
+  /** Links that said hello on the hub channel (from JS); tunnelled voice flows on these. */
+  fun setHubLinks(linkIds: List<String>, onComplete: () -> Unit) {
+    val handler = synchronized(guard) { engineHandler }
+    if (handler == null || !netActive.get()) {
+      onComplete()
+      return
+    }
+    handler.post {
+      hubRelay?.setHubLinks(linkIds)
+      onComplete()
+    }
+  }
+
+  /** Per hub link: tunnelled packets in and out. */
+  fun hubRelayStats(onComplete: (List<HubRelay.LinkStats>) -> Unit) {
+    val handler = synchronized(guard) { engineHandler }
+    if (handler == null || !netActive.get()) {
+      onComplete(emptyList())
+      return
+    }
+    handler.post { onComplete(hubRelay?.stats() ?: emptyList()) }
+  }
+
   fun connectLink(peerIdHex: String, onComplete: (ConnectLinkActionResult) -> Unit) {
     val normalized = peerIdHex.lowercase()
     if (!DiscoveryCodec.isLowercaseHex(normalized, DiscoveryCodec.PEER_ID_HEX_LEN)) {
@@ -366,17 +413,25 @@ object EngineRuntime {
         return@post
       }
       val peer = core.getPeer(normalized)
-      if (peer == null) {
+      val static = if (peer == null) staticPeers[normalized] else null
+      if (peer == null && static == null) {
         onComplete(ConnectLinkActionResult.Err("PEER_NOT_FOUND"))
         return@post
       }
       val wifiNet = activeWifiNetwork
-      val res = tcp.connectLink(
-        ip = peer.ip,
-        port = peer.tcpPort,
-        claimedPeerIdHex = peer.peerIdHex,
-        bindSocket = { sock -> WifiNetworkBinder.bindSocketBestEffort(wifiNet, sock) }
-      )
+      val res = if (peer != null) {
+        tcp.connectLink(
+          ip = peer.ip,
+          port = peer.tcpPort,
+          claimedPeerIdHex = peer.peerIdHex,
+          bindSocket = { sock -> WifiNetworkBinder.bindSocketBestEffort(wifiNet, sock) }
+        )
+      } else {
+        // A hub at another site (ADR-052): not bound to Wi-Fi, so it goes over the default
+        // network (mobile data when the site Wi-Fi has no internet). DNS names resolve on the
+        // link's own thread.
+        tcp.connectLink(ip = static!!.first, port = static.second, claimedPeerIdHex = normalized)
+      }
       refreshNetSnapshotOnEngineThread()
       when (res) {
         is TcpConnectResult.Ok -> onComplete(ConnectLinkActionResult.Ok(res.linkId))
@@ -1101,7 +1156,18 @@ object EngineRuntime {
       return false
     }
 
+    val relay = HubRelay(
+      sendToLink = { linkId, message -> tcp.sendMessage(linkId, message) is TcpLinkActionResult.Ok },
+      relayToLan = { wire, repeat -> coreRef.relayToLan(wire, repeat, monoClock.nowMs()) },
+      ingest = { wire, sourceLinkId ->
+        coreRef.onDatagram("", 0, wire, monoClock.nowMs(), source = sourceLinkId)
+        tickScheduler?.reschedule()
+      }
+    )
+    coreRef.packetTap = { bytes, type, source -> relay.onPacket(bytes, type, source) }
+
     engineCore = coreRef
+    hubRelay = relay
     udpAdapter = udp
     tcpLinkManager = tcp
     nsdAdapter = nsd
@@ -1239,6 +1305,8 @@ object EngineRuntime {
     unregisterWifiCallback = null
     tickScheduler = null
     nsdAdapter = null
+    core?.packetTap = null
+    hubRelay = null
     tcpLinkManager = null
     udpAdapter = null
     engineCore = null
@@ -1636,6 +1704,10 @@ object EngineRuntime {
         refreshAndMaybeEmitStatsOnEngineThread(now, force = true)
       }
       is TcpManagerEvent.MessageReceived -> {
+        // Tunnelled voice/floor on a hub link is handled here and never reaches JS (ADR-052).
+        if (hubRelay?.onLinkMessage(event.linkId, event.message) == true) {
+          return
+        }
         emitNetEvent(
           mapOf(
             "type" to "linkMessage",
@@ -1647,6 +1719,7 @@ object EngineRuntime {
         refreshAndMaybeEmitStatsOnEngineThread(now, force = false)
       }
       is TcpManagerEvent.LinkClosed -> {
+        hubRelay?.removeLink(event.linkId)
         if (event.peerIdHex != null) {
           val replaced =
             event.reason == TcpLinkPolicy.REASON_DUPLICATE_LINK ||

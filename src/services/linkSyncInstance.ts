@@ -16,6 +16,8 @@ import {
   postMessageNotification,
   postSosAlarm,
   safetyImOk,
+  setEngineHubLinks,
+  setEngineStaticPeers,
   subscribeToEngineEvents,
 } from './engine';
 import { blobStoreFromNative, FileWatcher } from './files';
@@ -25,6 +27,8 @@ import { KeyDistributionService } from './keyDist';
 import { linkService } from './link';
 import { LinkSyncService } from './linkSync';
 import { MessageNotifier } from './messageNotifier';
+import { PhoneHubService } from './phoneHub';
+import { expoSecureStore } from './secureStore';
 import { sendSosSignal, SosWatcher } from './sos';
 
 const FIRE_ROOM_ID = 1;
@@ -54,6 +58,17 @@ export const keyDistService = new KeyDistributionService({
   chat: chatService,
 });
 
+/** Phone hub mode: bridge this site to a hub at another site (ADR-052). */
+export const phoneHubService = new PhoneHubService({
+  link: linkService,
+  sync: {
+    subscribeLogChanged: (listener) => chatService.subscribeTimeline(listener),
+    requestSync: (linkId) => linkSyncService.requestSync(linkId),
+  },
+  store: expoSecureStore,
+  native: { setStaticPeers: setEngineStaticPeers, setHubLinks: setEngineHubLinks },
+});
+
 let chatRoomsWired = false;
 
 /**
@@ -63,6 +78,7 @@ let chatRoomsWired = false;
 export function startLinkServices(): void {
   linkSyncService.start();
   keyDistService.start();
+  void phoneHubService.start();
   if (!chatRoomsWired) {
     chatRoomsWired = true;
     // A new channel or rotated key changes which rooms chat may write to (ADR-038).
