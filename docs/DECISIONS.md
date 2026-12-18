@@ -1111,3 +1111,22 @@ Running record of significant architectural, tooling, and platform decisions.
   - SOS and pins across the bridge: they travel the same log path as chat, but were not tried on devices.
   - Long runs and many teammates.
 - **Known issue (pre-existing)**: jest runs of `hubStack` and `bridge` do not exit on their own (also on `main`). Only stdio handles remain after the hubs stop. The full run passes and force-exits the worker.
+
+## ADR-051: Console Reachable From Outside the Site (`hub-remote`, roadmap step 16, fourth slice)
+
+- **Context**: ADR-050 linked two sites through their hubs. The second half of the "both" answer is opening one hub's web console from somewhere else: another site, or a phone on mobile data. The console was built for the LAN: a 6-digit PIN with one shared limit of 5 wrong tries a minute (about 7,200 guesses a day, so a 6-digit PIN would fall in months), and a certificate that only names the LAN IP, so a browser opening it by a public or VPN name gets a name mismatch on top of the self-signed warning.
+- **Decision**:
+  - **`--public-host NAME` goes into the certificate.** NAME (an IPv4 address or a DNS name, e.g. a dynamic-DNS name or a Tailscale MagicDNS name) is added to the subjectAltName next to the LAN IP, 127.0.0.1 and localhost. The saved certificate is remade when it does not cover every name; dropping the flag keeps it. Anything else (IPv6, wildcards, junk) is refused at start. The terminal prints the outside URL and says to forward only the HTTPS port.
+  - **8-digit PIN when `--public-host` is set** (6 on a LAN as before). Still new on every start.
+  - **Login limits (`LoginGuard`)**:
+    - Per address: 5 wrong PINs in a minute block that address for the rest of the minute.
+    - Whole hub: every 10th wrong PIN locks login for everyone for 1 min, doubling each time up to 1 h. Many addresses then still get about 10 guesses an hour: about 0.1% of 10^8 PINs a year.
+    - The laptop itself (loopback) is never locked by the hub-wide lock and does not count toward it, so an attacker cannot lock the operator out. It still has the per-address limit.
+    - In memory only: the PIN changes on restart, so the counts start over with it. The address table is capped (4,096, halved when full).
+  - **No PIN over plain HTTP from outside.** A login on the HTTP port from an address that is not loopback, private LAN, link-local, 100.64/10 (Tailscale) or IPv6 ULA is refused with a pointer to the HTTPS port. A session cookie issued over HTTPS is marked `Secure`.
+  - **The terminal logs** each wrong PIN with its address, each lock, and each login. The PIN itself is never logged.
+  - Not done: trusted certificates (Let's Encrypt), so remote browsers still show the self-signed warning and should compare the fingerprint; accounts or per-user PINs; listening on IPv6 for the outside name.
+- **Tests**: `LoginGuard` per-address block and recovery; hub-wide lock 1, 2, 4 … 60 min with loopback exempt and not counted; bounded address table; address classes; DNS-name check; certificate carries DNS and IP names; saved certificate remade only when a name is missing; over real HTTP/HTTPS: 8-digit PIN, prefix refused, 429 with `Retry-After`, PIN never in the log, `Secure` cookie on HTTPS only.
+- **Flaky bridge test fixed**: the ADR-050 end-to-end test expected exactly 3 tunnelled packets for Y's talk. On a busy machine (1 failure in 3 runs) the hold outlasted a heartbeat interval and a 4th, legitimate floor packet went through. The test now checks that B tunnelled each packet Y sealed exactly once (5 of 5 runs pass).
+- **Checks**: jest 368/368; tsc, lint and prettier clean. Live hub with `--public-host hub-remote.example.test`: 8-digit PIN and outside URL printed; the saved certificate was remade with the name (`localhost, 127.0.0.1, hub-remote.example.test`); curl over HTTPS by that name verified against the hub certificate, and a different name was refused; browser login at localhost (one wrong PIN, then the right one) opened the console; five wrong PINs from one address gave 429 with the wait time; a plain-HTTP login from the LAN address (172.20.10.2) reached the PIN check; the terminal logged each attempt without the PIN.
+- **Not verified**: a real outside path (router port forward, mobile data, Tailscale); the plain-HTTP refusal from a public address (tests run on loopback, which is allowed; covered by the address-class unit test only); phone browsers opening the console by the public name.

@@ -189,6 +189,8 @@ describe('hub bridge', () => {
     // And back: Y talks, X hears. Duplicate packets are never relayed twice.
     const heardX: VoiceFrame[] = [];
     x.engine.floor.onVoice((f) => heardX.push(f));
+    const yBefore = y.engine.floor.stats();
+    const bOutBefore = b.bridge.status()[0].udpOut;
     y.engine.floor.pttDown(1);
     await waitFor(() => x.engine.floor.list().length === 1, 'Y floor at X');
     y.engine.floor.sendVoiceFrame(1, Uint8Array.of(0xf8, 9));
@@ -196,8 +198,12 @@ describe('hub bridge', () => {
     y.engine.floor.pttUp(1);
     await waitFor(() => x.engine.floor.list().length === 0, 'stop at X');
     const bStat = b.bridge.status()[0];
-    // Out from B: Y's START + voice + STOP, once each (not the 3 repeats).
-    expect(bStat.udpOut).toBe(3);
+    const yAfter = y.engine.floor.stats();
+    const ySealed = yAfter.txFloor - yBefore.txFloor + (yAfter.txVoice - yBefore.txVoice);
+    // Out from B: each packet Y sealed (START, voice, STOP, plus any heartbeat if the hold ran
+    // long on a busy machine) exactly once, not the 3 repeats of each floor packet.
+    expect(ySealed).toBeGreaterThanOrEqual(3);
+    expect(bStat.udpOut - bOutBefore).toBe(ySealed);
     expect(bStat.syncs).toBeGreaterThan(0);
     expect(bStat.udpIn).toBeGreaterThanOrEqual(7); // X's START, 5 voice, STOP
   }, 60_000);

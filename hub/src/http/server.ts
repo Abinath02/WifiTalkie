@@ -12,15 +12,21 @@ import { extname, join, normalize, sep } from 'node:path';
 
 import type { Hub, HubTopic } from '../hubApp';
 
+import { isLocalAddress, LoginGuard } from './loginGuard';
 import type { VoiceSocket } from './voiceSocket';
 import { acceptUpgrade } from './websocket';
 
 const MAX_BODY_BYTES = 16 * 1024;
 const COOKIE = 'wt_hub';
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
-const LOGIN_WINDOW_MS = 60_000;
-const LOGIN_MAX_FAILS = 5;
 const NOTIFY_COALESCE_MS = 250;
+
+/** A new random PIN of `digits` digits (6 on a LAN; the hub uses 8 when reachable from outside). */
+export function makePin(digits = 6): string {
+  let pin = '';
+  for (let i = 0; i < digits; i += 1) pin += String(randomInt(0, 10));
+  return pin;
+}
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -29,12 +35,18 @@ const MIME: Record<string, string> = {
   '.svg': 'image/svg+xml',
 };
 
+function isTls(req: IncomingMessage): boolean {
+  return (req.socket as { encrypted?: boolean }).encrypted === true;
+}
+
 export interface ConsoleServerOptions {
   hub: Hub;
   webDir: string;
   /** Extra static files, e.g. vendor/qrcode.js -> node_modules path. */
   vendor: Record<string, string>;
   pin?: string;
+  /** Digits in a generated PIN (ignored when `pin` is given). Default 6. */
+  pinDigits?: number;
   /** Console voice over `/api/voice` (WebSocket). */
   voice?: VoiceSocket;
   log: (msg: string) => void;
@@ -47,15 +59,16 @@ export class ConsoleServer {
   private readonly opts: ConsoleServerOptions;
   private readonly sessions = new Map<string, number>();
   private readonly sse = new Set<ServerResponse>();
-  private failTimes: number[] = [];
+  private readonly guard: LoginGuard;
   private readonly servers: Server[] = [];
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private readonly pending = new Set<HubTopic>();
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
 
-  public constructor(opts: ConsoleServerOptions) {
+  public constructor(opts: ConsoleServerOptions, guard: LoginGuard = new LoginGuard()) {
     this.opts = opts;
-    this.pin = opts.pin ?? String(randomInt(0, 1_000_000)).padStart(6, '0');
+    this.guard = guard;
+    this.pin = opts.pin ?? makePin(opts.pinDigits ?? 6);
     opts.hub.subscribe((topic) => this.queueNotify(topic));
   }
 
@@ -216,27 +229,52 @@ export class ConsoleServer {
   }
 
   private async login(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const now = Date.now();
-    this.failTimes = this.failTimes.filter((t) => now - t < LOGIN_WINDOW_MS);
-    if (this.failTimes.length >= LOGIN_MAX_FAILS) {
-      this.json(res, 429, { error: 'Too many tries. Wait a minute.' });
+    const address = req.socket.remoteAddress;
+    const secure = isTls(req);
+    // A PIN typed over plain HTTP from outside the LAN would cross the internet in clear text.
+    if (!secure && !isLocalAddress(address)) {
+      this.json(res, 403, {
+        error: 'Use the https:// address to log in from outside the hub network.',
+        httpsPort: this.httpsPort,
+      });
+      return;
+    }
+    const verdict = this.guard.check(address);
+    if (!verdict.ok) {
+      const secs = Math.max(1, Math.ceil(verdict.retryAfterMs / 1000));
+      res.setHeader('Retry-After', String(secs));
+      const wait = secs > 90 ? `${Math.ceil(secs / 60)} minutes` : `${secs} seconds`;
+      this.json(res, 429, {
+        error:
+          verdict.scope === 'hub'
+            ? `Too many wrong PINs on this hub. Try again in ${wait}.`
+            : `Too many tries. Try again in ${wait}.`,
+      });
       return;
     }
     const body = await this.readJson(req);
     const pin = body && typeof body.pin === 'string' ? body.pin.trim() : '';
-    const a = Buffer.from(pin.padEnd(6, ' ').slice(0, 16));
-    const b = Buffer.from(this.pin.padEnd(6, ' '));
-    const ok = a.length === b.length && timingSafeEqual(a, b);
+    const width = Math.max(this.pin.length, 6);
+    const a = Buffer.from(pin.padEnd(width, ' ').slice(0, width));
+    const b = Buffer.from(this.pin.padEnd(width, ' '));
+    const ok = pin.length === this.pin.length && timingSafeEqual(a, b);
     if (!ok) {
-      this.failTimes.push(now);
+      const r = this.guard.fail(address);
+      this.opts.log(
+        `console: wrong PIN from ${address ?? 'unknown'}` +
+          (r.lockedForMs
+            ? ` - ${r.totalFails} wrong so far, login locked for ${Math.round(r.lockedForMs / 60_000)} min (the laptop itself can still log in)`
+            : '')
+      );
       this.json(res, 401, { error: 'Wrong PIN' });
       return;
     }
     const sid = randomBytes(32).toString('hex');
-    this.sessions.set(sid, now + SESSION_TTL_MS);
+    this.sessions.set(sid, Date.now() + SESSION_TTL_MS);
+    this.opts.log(`console: logged in from ${address ?? 'unknown'}`);
     res.setHeader(
       'Set-Cookie',
-      `${COOKIE}=${sid}; Path=/; Max-Age=${SESSION_TTL_MS / 1000}; HttpOnly; SameSite=Strict`
+      `${COOKIE}=${sid}; Path=/; Max-Age=${SESSION_TTL_MS / 1000}; HttpOnly; SameSite=Strict${secure ? '; Secure' : ''}`
     );
     this.json(res, 200, { ok: true });
   }
