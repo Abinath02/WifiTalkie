@@ -1075,3 +1075,39 @@ Running record of significant architectural, tooling, and platform decisions.
   - A real microphone, and hearing the console's playback: the test used a tone and frame counters, and nobody listened to the laptop speaker.
   - A phone browser on the HTTPS port: the certificate warning flow, mic permission, and WebCodecs on Android Chrome.
   - Ch 2, more than one console at once in a live test (covered by unit tests only), Safari / Firefox, and long sessions.
+
+## ADR-050: Internet Bridge Between Hubs (`hub-bridge`, roadmap step 16, third slice)
+
+- **Date**: 2026-12-18
+- **Status**: Accepted
+- **Context**: A team spread over two sites (two buildings, two towns) has two Wi-Fi networks. Phones only find each other on the same LAN. Each site can run a laptop hub; the hubs should join the sites into one team. The setup answer chose "both" (hub-to-hub and remote console) with "direct, one hub reachable" as the transport. This slice is hub-to-hub; the remote console (certificate names for public hosts, PIN rate limit) is the next slice.
+- **Decision**:
+  - **Transport: the normal team link.** One hub is reachable (router port forward of its TCP team-link port, or a VPN such as Tailscale). It prints a bridge code `<peerId>@host:port`; the other hub starts with `--bridge CODE` and dials it, redialling every 5 s. The link is the same TCP link the phones use: team-cert handshake, SecureChannel, keepalive. A stranger who finds the port cannot complete the handshake. Only one TCP port is needed; voice rides inside the link.
+  - **Static peers.** `NodeEngine.addStaticPeer` lists the remote hub in the peer snapshot with its host and port, and UDP port 0 so LAN floor fan-out never sends datagrams to it.
+  - **Hub channel `LinkChannel.HUB = 0x10`** (added to the app's channel list; phones register no listener). Only the dialling hub opens with hello and the other answers, so phones never receive hub messages. Older app builds would count an unknown channel as a link failure.
+  - **Team log: resync instead of relaying live frames.** The first version relayed LIVE frames. It failed in the test: a phone at the far site had never seen the author's member cert, so the entry was dropped as an unknown author and nothing asked again. Now, when the hub's log grows (from any link or written by the hub), it waits 250 ms and starts a delta sync on every established link. The sync carries member certs, and a sync that finds nothing new stores nothing, so the ripple stops by itself.
+  - **Floor and voice: sealed datagrams tunnelled unchanged.** `VoiceEngine` taps every packet it accepts as fresh (authentic, not a replay) and every packet it sends. The bridge forwards those over the hub channel. A tunnelled packet is fed to the receiving hub's engine first. Only if that engine accepts it is it sent on to the LAN phones (floor packets 3× like their author, voice once) and to other hubs. Replay windows therefore stop loops and duplicates. Room keys and floor arbitration stay end to end. An engine drops its own packets coming back (`OWN_PACKET`). Phones only count the different source address (ADR-024 `addressMismatches`); they do not drop.
+  - **Presence.** Each hub sends the other the peerIds linked to it directly. The console shows those teammates as "Online via bridge", and the header shows "bridged to <hub> (n online there)".
+  - Not carried: live map positions (GEO is per link and names the sender by link) and file contents (the chat entry arrives; the blob stays at its site).
+- **Tests**:
+  - Bridge codes: round trip and rejects.
+  - End to end in one process: two fake-mDNS sites, each with a hub and a bridge-off hub standing in for a phone.
+    - Chat both ways, with the author's name.
+    - Presence shown as "Online via bridge".
+    - Floor holder and 5 voice frames in order, both directions.
+    - Each packet tunnelled once.
+  - Engine tap: the 3× START is tapped once, own packets are dropped, and `relayToLan` does not re-tap.
+  - jest 341/341; tsc, lint and prettier clean.
+- **Device check** (one laptop as both sites: hub A on Wi-Fi with A16 + A21s; Hub-B on 127.0.0.1 so it cannot see the phones, dialling A with the bridge code):
+  - Hub-B joined the team with the A16 admin's welcome code.
+  - Hub-B's console showed Cmdr-1 and Unit-3 as "Online via bridge".
+  - A held PTT for 4 s; the Hub-B console decoded 82 frames.
+  - The Hub-B console talked for 4 s (a 440 Hz tone stood in for the mic): both phones received 193 of 193 frames. A played 190 and B 174, with dup=0 and decErr=0.
+  - Hub-B chat appeared on the A16 within about 4 s (including UI polling). A21s chat reached Hub-B in 0.8 s, named "Unit-3".
+  - After hub A was restarted, the bridge was back 7 s after the drop. Smoke passed.
+- **Not verified**:
+  - A real internet path: router port forward, NAT, Tailscale, or real latency and loss. Both hubs ran on one laptop over 127.0.0.1.
+  - Phones at both sites (site B had no phones), and more than two hubs.
+  - SOS and pins across the bridge: they travel the same log path as chat, but were not tried on devices.
+  - Long runs and many teammates.
+- **Known issue (pre-existing)**: jest runs of `hubStack` and `bridge` do not exit on their own (also on `main`). Only stdio handles remain after the hubs stop. The full run passes and force-exits the worker.

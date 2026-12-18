@@ -73,6 +73,16 @@ export interface FloorSeqStore {
   save(shortIdHex: string, roomId: number, floorSeq: number): void;
 }
 
+/**
+ * A sealed packet the engine accepted (authentic, not a replay) or sent itself. source is 'lan'
+ * for UDP, the bridge link id for tunnelled packets, and null for the hub's own packets.
+ */
+export interface PacketTap {
+  bytes: Uint8Array;
+  type: number;
+  source: string | null;
+}
+
 export interface VoiceEngineStats {
   received: number;
   opened: number;
@@ -101,6 +111,7 @@ export class VoiceEngine {
   private readonly talkerListeners = new Set<(talkers: RoomTalker[]) => void>();
   private readonly voiceListeners = new Set<(frame: VoiceFrame) => void>();
   private readonly localListeners = new Set<(e: LocalFloorEvent) => void>();
+  private readonly packetListeners = new Set<(p: PacketTap) => void>();
   private readonly nowMs: () => number;
   private readonly seqStore: FloorSeqStore | null;
   private readonly sendFn: ((bytes: Uint8Array, target: UdpTarget) => void) | null;
@@ -187,6 +198,17 @@ export class VoiceEngine {
     return () => this.voiceListeners.delete(listener);
   }
 
+  /** Every fresh team packet, received or sent (the internet bridge forwards these). */
+  public onPacket(listener: (p: PacketTap) => void): () => void {
+    this.packetListeners.add(listener);
+    return () => this.packetListeners.delete(listener);
+  }
+
+  /** Sends already-sealed bytes (a teammate's packet from the bridge) to the LAN peers. */
+  public relayToLan(bytes: Uint8Array, repeat: number): void {
+    this.sendToTargets(bytes, Math.max(1, repeat));
+  }
+
   public onLocal(listener: (e: LocalFloorEvent) => void): () => void {
     this.localListeners.add(listener);
     return () => this.localListeners.delete(listener);
@@ -264,14 +286,14 @@ export class VoiceEngine {
     );
     current.key.fill(0);
     this.counters.txVoice += 1;
-    this.fanOut(wire, 1);
+    this.fanOut(wire, PacketType.VOICE, 1);
     return true;
   }
 
   // ---- receive ----
 
-  /** Feeds one datagram (exposed for tests). */
-  public ingest(bytes: Uint8Array): void {
+  /** Feeds one datagram: from UDP ('lan') or from a bridge link (its id). */
+  public ingest(bytes: Uint8Array, source = 'lan'): void {
     this.counters.received += 1;
     if (!this.localShortId) {
       this.drop('NO_LOCAL_IDENTITY');
@@ -285,8 +307,13 @@ export class VoiceEngine {
       this.drop(res.reason);
       return;
     }
-    this.counters.opened += 1;
     const p = res.packet;
+    if (bytesEqual(p.header.senderShortId, this.localShortId)) {
+      this.drop('OWN_PACKET'); // our own packet coming back over a bridge
+      return;
+    }
+    this.counters.opened += 1;
+    this.emitPacket({ bytes: bytes.slice(), type: p.type, source });
     const roomId = p.header.roomId;
     if (p.type === PacketType.FLOOR) {
       this.step(roomId, { type: 'RX_FLOOR', packet: p });
@@ -429,7 +456,7 @@ export class VoiceEngine {
     );
     current.key.fill(0);
     this.counters.txFloor += 1;
-    this.fanOut(wire, Math.max(1, repeat));
+    this.fanOut(wire, PacketType.FLOOR, Math.max(1, repeat));
   }
 
   private nextSeq(roomId: number, type: number): number {
@@ -446,7 +473,12 @@ export class VoiceEngine {
     return seq;
   }
 
-  private fanOut(wire: Uint8Array, repeat: number): void {
+  private fanOut(wire: Uint8Array, type: number, repeat: number): void {
+    this.emitPacket({ bytes: wire, type, source: null });
+    this.sendToTargets(wire, repeat);
+  }
+
+  private sendToTargets(wire: Uint8Array, repeat: number): void {
     const targets = this.targets();
     for (let r = 0; r < repeat; r += 1) {
       for (const t of targets) {
@@ -484,6 +516,16 @@ export class VoiceEngine {
   private emitTalkers(): void {
     const list = this.list();
     for (const l of this.talkerListeners) l(list);
+  }
+
+  private emitPacket(p: PacketTap): void {
+    for (const l of this.packetListeners) {
+      try {
+        l(p);
+      } catch {
+        // isolate listeners
+      }
+    }
   }
 
   private emitLocal(e: LocalFloorEvent): void {

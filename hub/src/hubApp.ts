@@ -28,6 +28,7 @@ import { SosWatcher } from '../../src/services/sos';
 import { deriveMembersView, type MemberRow } from '../../src/ui/components/membersView';
 
 import { FloorSeqFile } from './floorSeqFile';
+import { Bridge, type BridgeTarget } from './net/bridge';
 import type { MdnsTransport } from './net/mdns';
 import { NodeEngine } from './nodeEngine';
 import { SecretFileStore } from './secretFile';
@@ -41,6 +42,10 @@ export interface HubConfig {
   log: (msg: string) => void;
   /** Tests inject an in-memory mDNS bus instead of the multicast socket. */
   mdnsTransport?: MdnsTransport;
+  /** Remote hubs to dial over the internet (`--bridge`, ADR-050). */
+  bridges?: readonly BridgeTarget[];
+  /** Default true. False makes this hub behave like a phone on the link (tests use it). */
+  bridgeEnabled?: boolean;
 }
 
 export type HubTopic = 'state' | 'chat' | 'map';
@@ -68,6 +73,8 @@ export interface ConsoleState {
     udpPort: number;
     links: number;
   };
+  /** Other hubs linked over the internet bridge. */
+  bridges: { name: string; dialled: boolean; connected: boolean; remoteOnline: number }[];
   rooms: { roomId: number; epoch: number; label: string }[];
   members: (MemberRow & { talkingRoomId: number | null })[];
   onlineCount: number;
@@ -103,6 +110,7 @@ export class Hub {
   private readonly keyDist: KeyDistributionService;
   private readonly geo: GeoShareService;
   private readonly sosWatcher: SosWatcher;
+  public readonly bridge: Bridge;
   private readonly cfg: HubConfig;
   private readonly listeners = new Set<(topic: HubTopic) => void>();
   private servicesStarted = false;
@@ -151,6 +159,18 @@ export class Hub {
       chat: this.chat,
     });
     this.geo = new GeoShareService({ link: this.link });
+    for (const t of cfg.bridges ?? []) this.engine.addStaticPeer(t.peerIdHex, t.host, t.port);
+    this.bridge = new Bridge({
+      link: this.link,
+      floor: this.engine.floor,
+      sync: {
+        subscribeLogChanged: (l) => this.chat.subscribeTimeline(l),
+        requestSync: (linkId) => this.linkSync.requestSync(linkId),
+      },
+      targets: cfg.bridges,
+      onChange: () => this.notify('state'),
+      log: cfg.log,
+    });
     this.sosWatcher = new SosWatcher({
       roomIds: () => this.roomIds(),
       latest: async (roomId) => {
@@ -186,6 +206,7 @@ export class Hub {
   public async stop(): Promise<void> {
     if (this.stopped) return;
     this.stopped = true;
+    this.bridge.stop();
     this.linkSync.stop();
     this.keyDist.stop();
     this.geo.stop();
@@ -268,6 +289,15 @@ export class Hub {
       engineRunning: true,
     });
     const nameByShort = new Map(this.members.map((m) => [m.shortIdHex, m.name]));
+    // Teammates linked to a hub at another site count as online here too.
+    const remote = this.bridge.remoteOnline();
+    const rows = view.rows.map((r) =>
+      !r.isSelf && (r.presence === 'offline' || r.presence === 'nearby') && remote.has(r.peerIdHex)
+        ? { ...r, presence: 'online' as const, statusText: 'Online via bridge' }
+        : r
+    );
+    const nameOfPeer = (id: string) =>
+      this.members.find((m) => m.peerIdHex === id)?.name ?? id.slice(0, 8);
     const rooms = (pub?.rooms ?? []).map((r) => ({
       roomId: r.roomId,
       epoch: r.epoch,
@@ -286,8 +316,14 @@ export class Hub {
         udpPort: this.engine.udpPort,
         links: this.engine.linkStats().establishedLinks,
       },
+      bridges: this.bridge.status().map((b) => ({
+        name: nameOfPeer(b.peerIdHex),
+        dialled: b.dialled,
+        connected: b.connected,
+        remoteOnline: b.remoteOnline.length,
+      })),
       rooms,
-      members: view.rows.map((r) => ({
+      members: rows.map((r) => ({
         ...r,
         talkingRoomId:
           talkers.find(
@@ -296,7 +332,9 @@ export class Hub {
               this.members.find((m) => m.peerIdHex === r.peerIdHex)?.shortIdHex
           )?.roomId ?? null,
       })),
-      onlineCount: view.onlineCount,
+      onlineCount: rows.filter(
+        (r) => !r.isSelf && (r.presence === 'online' || r.presence === 'talking')
+      ).length,
       unknownNearby: view.unknownNearby,
       sos: this.sosAlerts.map((a) => ({
         ...a,
@@ -391,6 +429,7 @@ export class Hub {
       this.linkSync.start();
       this.keyDist.start();
       this.geo.start();
+      if (this.cfg.bridgeEnabled !== false) this.bridge.start();
       this.keyDist.subscribe(() => {
         if (this.stopped) return;
         this.chat.invalidateIdentityContext();

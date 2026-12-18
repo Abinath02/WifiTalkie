@@ -2,6 +2,7 @@
  * WifiTalkie hub (roadmap step 16, ADR-048): a laptop / Raspberry Pi team member with a web console.
  *
  *   npm run hub -- [--ip 192.168.1.20] [--web 7300] [--tcp 50015] [--udp 50005] [--data DIR] [--verbose]
+ *                  [--bridge <peerId>@host:port ...] [--public-host NAME]
  */
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -18,6 +19,7 @@ import { loadOrMakeCert } from './http/selfCert';
 import { ConsoleServer } from './http/server';
 import { VoiceSocket } from './http/voiceSocket';
 import { Hub } from './hubApp';
+import { formatBridgeCode, parseBridgeCode, type BridgeTarget } from './net/bridge';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..', '..');
@@ -80,6 +82,8 @@ async function main(): Promise<void> {
       udp: { type: 'string', default: '50005' },
       data: { type: 'string' },
       verbose: { type: 'boolean', default: false },
+      bridge: { type: 'string', multiple: true },
+      'public-host': { type: 'string' },
     },
   });
   setLogLevel(values.verbose ? 'debug' : 'warn');
@@ -96,6 +100,16 @@ async function main(): Promise<void> {
   );
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
 
+  const bridges: BridgeTarget[] = [];
+  for (const code of values.bridge ?? []) {
+    const t = parseBridgeCode(code);
+    if (!t) {
+      console.error(`Not a bridge code: ${code}  (expected <peerId>@host:port from the other hub)`);
+      process.exit(1);
+    }
+    bridges.push(t);
+  }
+
   const hub = new Hub({
     dataDir,
     interfaceIp: ip,
@@ -103,6 +117,7 @@ async function main(): Promise<void> {
     udpPort: Number(values.udp),
     instanceSuffix: stableInstanceSuffix(dataDir),
     log,
+    bridges,
   });
   await hub.start();
 
@@ -136,6 +151,20 @@ async function main(): Promise<void> {
   console.log(`                ${url}   (no voice from other devices)`);
   console.log(`  Console PIN:  ${server.pin}`);
   console.log(`  Certificate:  ${tls.fingerprint}`);
+  const selfPeer = hub.link.getPublicState().localPeerIdHex;
+  if (selfPeer) {
+    const host = values['public-host'] ?? ip;
+    console.log(`  Bridge code:  ${formatBridgeCode(selfPeer, host, hub.engine.tcpPort)}`);
+    if (!values['public-host']) {
+      console.log(
+        `                (for another site: put this hub's internet address or VPN name in place of ${ip},`
+      );
+      console.log(
+        `                 forward tcp ${hub.engine.tcpPort} to it, and start the other hub with --bridge CODE)`
+      );
+    }
+  }
+  for (const b of bridges) console.log(`  Bridging to:  ${b.host}:${b.port}`);
   console.log('');
   console.log(terminalQr(secureUrl));
   console.log('');

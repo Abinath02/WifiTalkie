@@ -53,6 +53,7 @@ export class NodeEngine implements LinkNativeBridge {
     { roomId: number; keyEpoch: number; key: Uint8Array }
   >();
   private discovered: MdnsPeer[] = [];
+  private readonly staticPeers = new Map<string, { host: string; port: number }>();
   private readonly authenticated = new Set<string>();
   private readonly listeners = new Set<(e: EngineEventPayload) => void>();
   private running = false;
@@ -131,6 +132,22 @@ export class NodeEngine implements LinkNativeBridge {
         lastSeenMs: now,
       });
     }
+    // Remote hubs from --bridge: dialled by host name / IP; never UDP (voice goes over the link).
+    for (const [id, addr] of this.staticPeers) {
+      if (!tag || out.some((p) => p.peerIdHex === id)) continue;
+      out.push({
+        peerIdHex: id,
+        shortIdHex: id.slice(0, 16),
+        ip: addr.host,
+        udpPort: 0,
+        tcpPort: addr.port,
+        authenticated: this.authenticated.has(id),
+        nsdPresent: false,
+        linkOpen: linked.has(id),
+        shortIdCollision: false,
+        lastSeenMs: now,
+      });
+    }
     // Linked peers that mDNS no longer lists (e.g. they dialled us) still count as present.
     for (const id of linked) {
       if (out.some((p) => p.peerIdHex === id)) continue;
@@ -148,6 +165,12 @@ export class NodeEngine implements LinkNativeBridge {
       });
     }
     return out;
+  }
+
+  /** A teammate reachable at a fixed address (another hub over the internet, ADR-050). */
+  public addStaticPeer(peerIdHex: string, host: string, port: number): void {
+    this.staticPeers.set(peerIdHex.toLowerCase(), { host, port });
+    if (this.running) this.emitPeers();
   }
 
   public linkStats(): { activeLinks: number; handshakeLinks: number; establishedLinks: number } {
