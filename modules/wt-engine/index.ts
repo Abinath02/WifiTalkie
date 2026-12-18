@@ -2,6 +2,8 @@ export { default } from './src/WtEngineModule';
 export type {
   CloseLinkParams,
   ConnectLinkParams,
+  ConsoleEventPayload,
+  ConsoleInfo,
   DevCryptoBenchmarks,
   DevCryptoCaseResult,
   DevCryptoCasesRequest,

@@ -26,6 +26,8 @@ android {
   }
   sourceSets {
     test.resources.srcDirs += "$projectDir/../../../spec/vectors"
+    // Phone-served web console (ADR-053): the laptop hub's page, copied in at build time.
+    main.assets.srcDirs += "$buildDir/generated/wtConsoleAssets"
   }
   testOptions {
     unitTests.all {
@@ -35,6 +37,16 @@ android {
       )
     }
   }
+}
+
+def copyConsoleAssets = tasks.register("copyConsoleAssets", Copy) {
+  from("$projectDir/../../../hub/web") { into "console" }
+  from("$projectDir/../../../node_modules/qrcode-generator/qrcode.js") { into "console/vendor" }
+  into "$buildDir/generated/wtConsoleAssets"
+}
+tasks.named("preBuild") { dependsOn copyConsoleAssets }
+tasks.matching { it.name.endsWith("Assets") && it.name != "copyConsoleAssets" }.configureEach {
+  dependsOn copyConsoleAssets
 }
 
 dependencies {

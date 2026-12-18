@@ -31,6 +31,15 @@ import expo.modules.kotlin.modules.ModuleDefinition
 class WtEngineModule : Module() {
   private var unsubscribeEngineEvents: (() -> Unit)? = null
   private var unsubscribeNetEvents: (() -> Unit)? = null
+  private var unsubscribeConsoleEvents: (() -> Unit)? = null
+
+  private fun consoleInfoMap(info: EngineRuntime.ConsoleInfo): Map<String, Any?> = mapOf(
+    "ip" to info.ip,
+    "httpPort" to info.httpPort,
+    "httpsPort" to info.httpsPort,
+    "pin" to info.pin,
+    "fingerprint" to info.fingerprint
+  )
 
   private fun isDebuggableBuild(): Boolean {
     val appInfo = appContext.reactContext?.applicationInfo ?: return false
@@ -49,9 +58,13 @@ class WtEngineModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("WtEngine")
 
-    Events("onEngineEvent")
+    Events("onEngineEvent", "onConsoleEvent")
 
     OnCreate {
+      unsubscribeConsoleEvents?.invoke()
+      unsubscribeConsoleEvents = EngineRuntime.addConsoleListener { payload ->
+        runCatching { sendEvent("onConsoleEvent", payload) }
+      }
       unsubscribeEngineEvents?.invoke()
       unsubscribeEngineEvents = EngineRuntime.addListener { event ->
         emitEngineEvent(event)
@@ -69,6 +82,52 @@ class WtEngineModule : Module() {
       unsubscribeEngineEvents = null
       unsubscribeNetEvents?.invoke()
       unsubscribeNetEvents = null
+      unsubscribeConsoleEvents?.invoke()
+      unsubscribeConsoleEvents = null
+    }
+
+    // ---- phone-served web console (ADR-053) ----
+
+    AsyncFunction("startConsole") { params: Map<String, Any?>, promise: Promise ->
+      val ctx = appContext.reactContext ?: return@AsyncFunction promise.resolve(
+        mapOf("ok" to false, "reason" to "NO_CONTEXT")
+      )
+      val port = (params["port"] as? Number)?.toInt() ?: 7400
+      EngineRuntime.startConsole(ctx, port) { res ->
+        res.fold(
+          onSuccess = { promise.resolve(mapOf("ok" to true) + consoleInfoMap(it)) },
+          onFailure = { promise.resolve(mapOf("ok" to false, "reason" to (it.message ?: "START_FAILED"))) }
+        )
+      }
+    }
+
+    AsyncFunction("stopConsole") { promise: Promise ->
+      EngineRuntime.stopConsole { promise.resolve(mapOf("ok" to true)) }
+    }
+
+    Function("getConsoleInfo") {
+      EngineRuntime.getConsoleInfo()?.let { consoleInfoMap(it) }
+    }
+
+    Function("consoleRespond") { params: Map<String, Any?> ->
+      val id = (params["id"] as? Number)?.toLong() ?: return@Function false
+      val status = (params["status"] as? Number)?.toInt() ?: 500
+      val body = params["body"] as? String ?: "{}"
+      EngineRuntime.consoleRespond(id, status, body)
+      true
+    }
+
+    Function("consoleNotify") { params: Map<String, Any?> ->
+      (params["topic"] as? String)?.let { EngineRuntime.consoleNotify(it) }
+      true
+    }
+
+    Function("setConsoleNames") { params: Map<String, Any?> ->
+      val raw = params["names"] as? Map<*, *> ?: emptyMap<Any?, Any?>()
+      EngineRuntime.setConsoleNames(
+        raw.entries.mapNotNull { (k, v) -> if (k is String && v is String) k to v else null }.toMap()
+      )
+      true
     }
 
     Function("ping") {

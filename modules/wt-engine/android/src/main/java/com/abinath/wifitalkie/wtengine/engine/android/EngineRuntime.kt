@@ -62,10 +62,17 @@ import com.abinath.wifitalkie.wtengine.engine.core.net.VoiceTxStatsTracker
 import com.abinath.wifitalkie.wtengine.engine.core.protocol.FloorPriority
 import com.abinath.wifitalkie.wtengine.engine.core.protocol.ProtocolConstants
 import com.abinath.wifitalkie.wtengine.engine.core.protocol.ProtocolHelpers
+import com.abinath.wifitalkie.wtengine.engine.android.console.ConsoleServer
+import com.abinath.wifitalkie.wtengine.engine.core.console.ConsoleVoice
+import com.abinath.wifitalkie.wtengine.engine.core.console.SelfCert
+import com.abinath.wifitalkie.wtengine.engine.core.console.WsConnection
 import java.io.File
+import java.net.InetAddress
 import java.security.SecureRandom
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 object EngineRuntime {
   private const val START_TIMEOUT_MS = 5_000L
@@ -136,6 +143,30 @@ object EngineRuntime {
    * restarts; read on the engine thread.
    */
   @Volatile private var staticPeers: Map<String, Pair<String, Int>> = emptyMap()
+
+  // Phone-served web console (ADR-053). Engine thread owns these; the server runs its own threads.
+  private var consoleServer: ConsoleServer? = null
+  private var consoleVoice: ConsoleVoice? = null
+  private var consoleTick: Runnable? = null
+  private var consolePort: Int = 0
+  /** The console stays wanted across Wi-Fi changes (restarted on the new address, same PIN). */
+  private var consolePin: String? = null
+  @Volatile private var consoleInfo: ConsoleInfo? = null
+  /** Teammate names by short id (public), for "busy: Cmdr-1" notices. Set from JS. */
+  @Volatile private var consoleNames: Map<String, String> = emptyMap()
+  private val consoleRequests = ConcurrentHashMap<Long, (Int, String) -> Unit>()
+  private val consoleRequestSeq = AtomicLong(0)
+  private val consoleListeners = CopyOnWriteArrayList<(Map<String, Any?>) -> Unit>()
+  private val consoleAssetCache = ConcurrentHashMap<String, ByteArray>()
+
+  /** Where the console is served. The PIN is only handed out by [getConsoleInfo], never in events. */
+  data class ConsoleInfo(
+    val ip: String,
+    val httpPort: Int,
+    val httpsPort: Int?,
+    val pin: String,
+    val fingerprint: String?
+  )
   private var activeWifiNetwork: Network? = null
   private var unregisterWifiCallback: (() -> Unit)? = null
   private var boundAddress: String? = null
@@ -385,6 +416,233 @@ object EngineRuntime {
       onComplete()
     }
   }
+
+  // ---------------- phone-served web console (ADR-053) ----------------
+
+  /** Console events for JS: `request` (an API call to answer) and `state` (running or not). */
+  fun addConsoleListener(listener: (Map<String, Any?>) -> Unit): () -> Unit {
+    consoleListeners.add(listener)
+    return { consoleListeners.remove(listener) }
+  }
+
+  /**
+   * Serves the web console on the phone's Wi-Fi address: HTTP on [port], HTTPS on port + 1.
+   * Needs the engine running (voice goes through it). Answers the console address and PIN.
+   */
+  fun startConsole(context: Context, port: Int, onComplete: (Result<ConsoleInfo>) -> Unit) {
+    val handler = synchronized(guard) { engineHandler }
+    if (handler == null || !netActive.get()) {
+      return onComplete(Result.failure(IllegalStateException("ENGINE_NOT_RUNNING")))
+    }
+    val appContext = context.applicationContext
+    handler.post {
+      consolePort = port.coerceIn(1024, 65534)
+      if (consolePin == null) consolePin = ConsoleServer.makePin(6)
+      val err = startConsoleOnEngineThread(appContext, handler)
+      val info = consoleInfo
+      if (err != null || info == null) {
+        consolePin = null
+        onComplete(Result.failure(IllegalStateException(err ?: "START_FAILED")))
+      } else {
+        onComplete(Result.success(info))
+      }
+    }
+  }
+
+  fun stopConsole(onComplete: () -> Unit) {
+    val handler = synchronized(guard) { engineHandler }
+    if (handler == null) {
+      consolePin = null
+      return onComplete()
+    }
+    handler.post {
+      consolePin = null
+      stopConsoleOnEngineThread()
+      onComplete()
+    }
+  }
+
+  fun getConsoleInfo(): ConsoleInfo? = consoleInfo
+
+  /** JS's answer to a console `request` event. */
+  fun consoleRespond(id: Long, status: Int, body: String) {
+    consoleRequests.remove(id)?.invoke(status.coerceIn(200, 599), body)
+  }
+
+  /** Tells open consoles that state, chat or map changed. */
+  fun consoleNotify(topic: String) {
+    consoleServer?.notify(topic)
+  }
+
+  fun setConsoleNames(names: Map<String, String>) {
+    consoleNames = names.entries.take(512).associate { it.key.lowercase() to it.value.take(64) }
+  }
+
+  private fun emitConsole(payload: Map<String, Any?>) {
+    for (l in consoleListeners) runCatching { l(payload) }
+  }
+
+  private fun emitConsoleState() {
+    val info = consoleInfo
+    emitConsole(
+      mapOf(
+        "type" to "state",
+        "running" to (info != null),
+        "wanted" to (consolePin != null),
+        "ip" to info?.ip,
+        "httpPort" to info?.httpPort,
+        "httpsPort" to info?.httpsPort
+      )
+    )
+  }
+
+  private fun consoleAsset(appContext: Context, path: String): ByteArray? {
+    consoleAssetCache[path]?.let { return it }
+    return try {
+      appContext.assets.open("console/$path").use { it.readBytes() }.also { consoleAssetCache[path] = it }
+    } catch (_: Exception) {
+      null
+    }
+  }
+
+  /** Returns an error code, or null once the console is up. */
+  private fun startConsoleOnEngineThread(appContext: Context, handler: Handler): String? {
+    stopConsoleOnEngineThread(keepWanted = true)
+    val pin = consolePin ?: return "NOT_WANTED"
+    val ip = boundAddress ?: run {
+      emitConsoleState()
+      return "NO_WIFI"
+    }
+    val voice = ConsoleVoice(
+      engine = object : ConsoleVoice.Engine {
+        override fun pttDown(room: Int) = consolePttDownOnEngineThread(room.toLong())
+        override fun pttUp(room: Int) = releaseOnEngineThread(room.toLong())
+        override fun sendVoiceFrame(room: Int, opus: ByteArray) {
+          engineCore?.sendVoiceFrame(room.toLong(), opus, monoClock.nowMs())
+        }
+      },
+      nameOf = { id -> consoleNames[id.lowercase()] ?: id.take(8) },
+      nowMs = { monoClock.nowMs() }
+    )
+    val server = ConsoleServer(
+      assets = { path -> consoleAsset(appContext, path) },
+      api = { req, respond ->
+        val id = consoleRequestSeq.incrementAndGet()
+        consoleRequests[id] = respond
+        // The server waits 10 s at most; drop the callback after that either way.
+        handler.postDelayed({ consoleRequests.remove(id) }, 15_000L)
+        emitConsole(
+          mapOf(
+            "type" to "request",
+            "id" to id.toDouble(),
+            "method" to req.method,
+            "path" to req.path,
+            "query" to req.query,
+            "body" to req.body
+          )
+        )
+      },
+      voice = { ws -> attachConsoleSocket(ws, handler) },
+      log = { msg -> Log.i("WtConsole", msg) },
+      pin = pin
+    )
+    try {
+      val bind = InetAddress.getByName(ip)
+      val httpPort = server.listen(consolePort, null, bind)
+      // Also on loopback, for this phone's own browser (http://localhost is a secure origin).
+      runCatching { server.listen(consolePort, null, InetAddress.getLoopbackAddress()) }
+      var httpsPort: Int? = null
+      var fingerprint: String? = null
+      try {
+        val cert = SelfCert.loadOrMake(File(appContext.filesDir, "wt_console"), ip)
+        httpsPort = server.listen(consolePort + 1, cert.sslContext(), bind)
+        fingerprint = cert.fingerprint
+      } catch (e: Exception) {
+        Log.w("WtConsole", "https listener failed: ${e.javaClass.simpleName}")
+      }
+      consoleServer = server
+      consoleVoice = voice
+      consoleInfo = ConsoleInfo(ip, httpPort, httpsPort, pin, fingerprint)
+    } catch (e: Exception) {
+      Log.w("WtConsole", "console listener failed: ${e.javaClass.simpleName}")
+      runCatching { server.close() }
+      emitConsoleState()
+      return "PORT_IN_USE"
+    }
+    val tick = object : Runnable {
+      override fun run() {
+        if (consoleTick !== this) return
+        consoleVoice?.tick()
+        handler.postDelayed(this, 250L)
+      }
+    }
+    consoleTick = tick
+    handler.postDelayed(tick, 250L)
+    Log.i("WtConsole", "console on http://$ip:${consoleInfo?.httpPort}/")
+    emitConsoleState()
+    return null
+  }
+
+  private fun stopConsoleOnEngineThread(keepWanted: Boolean = false) {
+    val hadServer = consoleServer != null
+    consoleTick = null
+    runCatching { consoleVoice?.close() }
+    consoleVoice = null
+    runCatching { consoleServer?.close() }
+    consoleServer = null
+    consoleInfo = null
+    for (cb in consoleRequests.values) runCatching { cb(503, "{\"error\":\"Console stopped\"}") }
+    consoleRequests.clear()
+    if (!keepWanted) consolePin = null
+    if (hadServer || !keepWanted) emitConsoleState()
+  }
+
+  private class ConsoleClient(val ws: WsConnection) : ConsoleVoice.Client {
+    override val isOpen: Boolean get() = ws.isOpen
+    override val buffered: Int get() = ws.buffered
+    override fun sendText(text: String) = ws.sendText(text)
+    override fun sendBinary(data: ByteArray) = ws.sendBinary(data)
+    override fun close(code: Int) = ws.close(code)
+  }
+
+  /** Called on a server connection thread; every voice event hops to the engine thread. */
+  private fun attachConsoleSocket(ws: WsConnection, handler: Handler) {
+    val client = ConsoleClient(ws)
+    handler.post { consoleVoice?.attach(client) ?: ws.close(1001) }
+    ws.handlers = object : WsConnection.Handlers {
+      override fun onText(text: String) {
+        handler.post { consoleVoice?.onText(client, text) }
+      }
+      override fun onBinary(data: ByteArray) {
+        handler.post { consoleVoice?.onBinary(client, data) }
+      }
+      override fun onClose() {
+        handler.post { consoleVoice?.detach(client) }
+      }
+    }
+  }
+
+  /**
+   * Floor request from a console. The phone's own PTT on that channel wins ("busy" with this
+   * phone's name); no key answers nothing, which the console reports as stopped.
+   */
+  private fun consolePttDownOnEngineThread(roomId: Long) {
+    val core = engineCore ?: return
+    if (!netActive.get() || !core.hasRoomKey(roomId)) return
+    if (audioPipeline?.isCapturing(roomId) == true) {
+      val own = localIdentity?.shortId?.let { ProtocolHelpers.bytesToHex(it) }
+      consoleVoice?.onLocal("busy", roomId.toInt(), own)
+      return
+    }
+    val now = monoClock.nowMs()
+    core.pttDown(roomId, null, now)
+    tickScheduler?.reschedule()
+    emitFloorEventIfPresentOnEngineThread(roomId)
+    refreshAndMaybeEmitStatsOnEngineThread(now, force = true)
+  }
+
+  private fun isConsoleRoomOnEngineThread(roomId: Long): Boolean =
+    consoleVoice?.consoleRooms()?.contains(roomId.toInt()) == true
 
   /** Per hub link: tunnelled packets in and out. */
   fun hubRelayStats(onComplete: (List<HubRelay.LinkStats>) -> Unit) {
@@ -734,6 +992,10 @@ object EngineRuntime {
     if (requireRoomKey && !core.hasRoomKey(roomId)) {
       return NetActionResult.Err("NO_ROOM_KEY")
     }
+    // A console browser is talking on this channel with this phone's identity (ADR-053).
+    if (isConsoleRoomOnEngineThread(roomId)) {
+      return NetActionResult.Err("CONSOLE_TALKING")
+    }
     val now = monoClock.nowMs()
     core.pttDown(roomId, priority, now)
     tickScheduler?.reschedule()
@@ -753,6 +1015,11 @@ object EngineRuntime {
         return@post
       }
       stopSyntheticVoiceOnEngineThread(roomId, handler)
+      // The phone's own release must not end a console's talk (its press was refused, ADR-053).
+      if (isConsoleRoomOnEngineThread(roomId)) {
+        onComplete(NetActionResult.Err("CONSOLE_TALKING"))
+        return@post
+      }
       releaseOnEngineThread(roomId)
       onComplete(NetActionResult.Ok)
     }
@@ -1194,6 +1461,8 @@ object EngineRuntime {
     cuePlayer = CuePlayer(appContext)
     blackboxOn = BlackboxPrefs.enabled(appContext)
     blackboxStore(appContext)
+    // The console was on before the engine stopped: serve it again (same PIN).
+    if (consolePin != null) startConsoleOnEngineThread(appContext, handler)
     // Build the capture rig now so the first PTT does not pay AudioRecord/codec setup.
     audioPipelineOnEngineThread(handler).prewarm()
     // RNNoise model (ADR-047) loads off the engine thread; VOX starts once it is ready.
@@ -1213,6 +1482,7 @@ object EngineRuntime {
   private fun handleWifiNetworkLostOnEngineThread() {
     activeWifiNetwork = null
     boundAddress = null
+    stopConsoleOnEngineThread(keepWanted = true)
     tcpLinkManager?.closeAllLinks("NETWORK_CHANGED")
     engineCore?.onNetworkChanged()
     nsdAdapter?.stop()
@@ -1272,6 +1542,9 @@ object EngineRuntime {
         "tsMs" to System.currentTimeMillis()
       )
     )
+    // The console follows the phone to its new Wi-Fi address.
+    val handler = synchronized(guard) { engineHandler }
+    if (consolePin != null && handler != null) startConsoleOnEngineThread(appContext, handler)
     refreshAndMaybeEmitStatsOnEngineThread(monoClock.nowMs(), force = true)
   }
 
@@ -1288,6 +1561,7 @@ object EngineRuntime {
     }
     runCatching { manDownMonitor?.stop() }
     manDownMonitor = null
+    runCatching { stopConsoleOnEngineThread(keepWanted = true) }
     runCatching { audioPipeline?.stopAll() }
     audioPipeline = null
     runCatching { blackboxStoreRef?.endAll(System.currentTimeMillis()) }
@@ -1549,7 +1823,11 @@ object EngineRuntime {
           }, PEERS_THROTTLE_MS)
         }
       }
-      is EngineSinkEvent.StartCapture -> {
+      is EngineSinkEvent.StartCapture -> if (isConsoleRoomOnEngineThread(event.roomId)) {
+        // A console holds this channel: its browser sends the audio, the phone's mic stays off.
+        consoleVoice?.onLocal("talking", event.roomId.toInt(), null)
+        emitFloorEventIfPresentOnEngineThread(event.roomId, "state")
+      } else {
         if (handler != null) {
           voiceTxStats.startNewBurst()
           audioPipelineOnEngineThread(handler).onStartCapture(event.roomId)
@@ -1559,6 +1837,7 @@ object EngineRuntime {
         emitFloorEventIfPresentOnEngineThread(event.roomId, "state")
       }
       is EngineSinkEvent.StopCapture -> {
+        consoleVoice?.onLocal("stopped", event.roomId.toInt(), null)
         if (handler != null) stopSyntheticVoiceOnEngineThread(event.roomId, handler)
         audioPipeline?.onStopCapture(event.roomId)
         blackboxEndOnEngineThread(BurstDirection.TX, event.roomId)
@@ -1576,14 +1855,19 @@ object EngineRuntime {
         blackboxEndOnEngineThread(BurstDirection.RX, event.roomId)
         emitFloorEventIfPresentOnEngineThread(event.roomId, "state")
       }
-      is EngineSinkEvent.Busy -> emitFloorEventIfPresentOnEngineThread(event.roomId, "busy")
+      is EngineSinkEvent.Busy -> {
+        consoleVoice?.onLocal("busy", event.roomId.toInt(), ProtocolHelpers.bytesToHex(event.holderShortId))
+        emitFloorEventIfPresentOnEngineThread(event.roomId, "busy")
+      }
       is EngineSinkEvent.FloorLost -> {
+        consoleVoice?.onLocal("lost", event.roomId.toInt(), ProtocolHelpers.bytesToHex(event.winnerShortId))
         if (handler != null) stopSyntheticVoiceOnEngineThread(event.roomId, handler)
         audioPipeline?.onStopCapture(event.roomId)
         blackboxEndOnEngineThread(BurstDirection.TX, event.roomId)
         emitFloorEventIfPresentOnEngineThread(event.roomId, "floor_lost")
       }
       is EngineSinkEvent.Idle -> {
+        consoleVoice?.onLocal("stopped", event.roomId.toInt(), null)
         if (handler != null) stopSyntheticVoiceOnEngineThread(event.roomId, handler)
         audioPipeline?.onStopCapture(event.roomId)
         blackboxEndOnEngineThread(BurstDirection.TX, event.roomId)
@@ -1600,6 +1884,8 @@ object EngineRuntime {
         if (isHeardRoomOnEngineThread(event.roomId)) {
           audioPipeline?.onVoicePayload(event.roomId, event.seq, event.bytes)
         }
+        // And to console browsers listening on this channel (ADR-053).
+        consoleVoice?.onVoice(event.roomId.toInt(), event.seq, event.holderShortId, event.bytes)
       }
       is EngineSinkEvent.Stat -> {
         refreshAndMaybeEmitStatsOnEngineThread(now, force = false)

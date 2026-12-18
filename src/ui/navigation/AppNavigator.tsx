@@ -9,6 +9,7 @@ import { Ionicons } from '@expo/vector-icons';
 
 import { startLinkServices } from '../../services/linkSyncInstance';
 import { startMapServices } from '../../services/mapService';
+import { startPhoneConsole } from '../../services/phoneConsoleInstance';
 import { ChannelsScreen } from '../screens/ChannelsScreen';
 import { ChatScreen } from '../screens/ChatScreen';
 import { MapScreen } from '../screens/MapScreen';
@@ -54,6 +55,7 @@ export function AppNavigator() {
   // Sync and key delivery run for the whole app, not only while a DEV panel is open.
   useEffect(() => startLinkServices(), []);
   useEffect(() => startMapServices(), []);
+  useEffect(() => startPhoneConsole(), []);
 
   return (
     <NavigationContainer theme={navigationTheme}>

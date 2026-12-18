@@ -3,6 +3,8 @@ import type { EventSubscription } from 'expo-modules-core';
 import WtEngineModule, {
   type CloseLinkParams,
   type ConnectLinkParams,
+  type ConsoleEventPayload,
+  type ConsoleInfo,
   type DevCryptoBenchmarks,
   type DevCryptoCaseResult,
   type DevCryptoCasesRequest,
@@ -76,6 +78,8 @@ import { createLogger } from '../core/logger';
 export type {
   CloseLinkParams,
   ConnectLinkParams,
+  ConsoleEventPayload,
+  ConsoleInfo,
   DevCryptoBenchmarks,
   DevCryptoCaseResult,
   DevCryptoCasesRequest,
@@ -574,6 +578,85 @@ export async function getEngineHubRelayStats(): Promise<
     return [];
   }
 }
+
+/** The native side of a phone-served web console (ADR-053). */
+export interface ConsoleNative {
+  start(port: number): Promise<{ ok: true; info: ConsoleInfo } | { ok: false; reason: string }>;
+  stop(): Promise<void>;
+  info(): ConsoleInfo | null;
+  respond(id: number, status: number, body: string): void;
+  notify(topic: string): void;
+  setNames(names: Record<string, string>): void;
+  subscribe(listener: (e: ConsoleEventPayload) => void): () => void;
+}
+
+export const consoleNative: ConsoleNative = {
+  async start(port) {
+    if (!WtEngineModule || typeof WtEngineModule.startConsole !== 'function') {
+      return { ok: false, reason: 'UNAVAILABLE' };
+    }
+    try {
+      const r = await WtEngineModule.startConsole({ port });
+      if (!r.ok) return { ok: false, reason: r.reason };
+      return {
+        ok: true,
+        info: {
+          ip: r.ip,
+          httpPort: r.httpPort,
+          httpsPort: r.httpsPort ?? null,
+          pin: r.pin,
+          fingerprint: r.fingerprint ?? null,
+        },
+      };
+    } catch {
+      return { ok: false, reason: 'START_FAILED' };
+    }
+  },
+  async stop() {
+    try {
+      await WtEngineModule?.stopConsole?.();
+    } catch {
+      log.warn('stopConsole threw');
+    }
+  },
+  info() {
+    try {
+      return WtEngineModule?.getConsoleInfo?.() ?? null;
+    } catch {
+      return null;
+    }
+  },
+  respond(id, status, body) {
+    try {
+      WtEngineModule?.consoleRespond?.({ id, status, body });
+    } catch {
+      log.warn('consoleRespond threw');
+    }
+  },
+  notify(topic) {
+    try {
+      WtEngineModule?.consoleNotify?.({ topic });
+    } catch {
+      // the console just misses one refresh hint
+    }
+  },
+  setNames(names) {
+    try {
+      WtEngineModule?.setConsoleNames?.({ names });
+    } catch {
+      // busy notices fall back to short ids
+    }
+  },
+  subscribe(listener) {
+    if (!WtEngineModule) return () => undefined;
+    try {
+      const sub = WtEngineModule.addListener('onConsoleEvent', listener);
+      return () => sub.remove();
+    } catch {
+      return () => undefined;
+    }
+  },
+};
 
 export async function sendEngineHandshakeFrame(
   params: SendHandshakeFrameParams
