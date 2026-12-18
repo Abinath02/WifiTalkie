@@ -3,7 +3,9 @@ import { Alert, FlatList, Pressable, StyleSheet, Text, View } from 'react-native
 
 import { useEngineStore } from '../../state/useEngineStore';
 import { useIdentityStore } from '../../state/useIdentityStore';
+import { bridgedMembers } from '../../services/phoneHub';
 import { startMembersAutoRefresh, useMembersStore } from '../../state/useMembersStore';
+import { usePhoneHubState } from '../../state/usePhoneHub';
 import { EmptyState } from '../components/EmptyState';
 import { deriveMembersView, type MemberPresence, type MemberRow } from '../components/membersView';
 import { theme } from '../theme';
@@ -37,9 +39,12 @@ export function MembersScreen() {
 
   useEffect(() => startMembersAutoRefresh(), []);
 
+  const hub = usePhoneHubState();
+  const bridged = useMemo(() => bridgedMembers(hub), [hub]);
+
   const view = useMemo(
-    () => deriveMembersView({ members, peers, floors, engineRunning, viewerIsAdmin }),
-    [members, peers, floors, engineRunning, viewerIsAdmin]
+    () => deriveMembersView({ members, peers, floors, engineRunning, viewerIsAdmin, bridged }),
+    [members, peers, floors, engineRunning, viewerIsAdmin, bridged]
   );
 
   const confirmRemove = useCallback(

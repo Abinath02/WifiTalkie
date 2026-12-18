@@ -53,6 +53,10 @@ class EngineCore(
     const val DROP_NO_LOCAL_IDENTITY: String = "NO_LOCAL_IDENTITY"
     const val DROP_VOICE_NOT_HOLDER: String = "VOICE_NOT_HOLDER"
     const val DROP_INTERNAL_ERROR: String = "INTERNAL_ERROR"
+    /** A tunnelled copy of this device's own packet came back (ADR-052). */
+    const val DROP_OWN_PACKET: String = "OWN_PACKET"
+    /** Source of datagrams that arrived on the LAN socket (anything else is a hub link id). */
+    const val SOURCE_LAN: String = "lan"
 
     const val VOICE_DROP_AFTER_STOP: String = "after_stop"
     const val VOICE_DROP_NOT_HOLDER_YET: String = "not_holder_yet"
@@ -91,6 +95,13 @@ class EngineCore(
   private var txNoKeyDrops: Long = 0L
   private var fallbackAddressMismatches: Long = 0L
   private var sessionRotations: Long = 0L
+
+  /**
+   * Phone hub bridge (ADR-052): called with every packet this core accepted as fresh and
+   * authentic (`source` = [SOURCE_LAN] or the hub link id it was tunnelled on) and every packet
+   * it sealed and sent itself (`source` = null, once per packet, not per repeat).
+   */
+  var packetTap: ((bytes: ByteArray, type: Int, source: String?) -> Unit)? = null
 
   init {
     keyring.onEvict { roomId, keyEpoch ->
@@ -233,11 +244,18 @@ class EngineCore(
     srcIp: String,
     srcPort: Int,
     bytes: ByteArray,
-    nowMs: Long = clock.nowMs()
+    nowMs: Long = clock.nowMs(),
+    source: String = SOURCE_LAN
   ) {
     try {
-      if (localShortId == null) {
+      val localId = localShortId
+      if (localId == null) {
         incrementDropped(DROP_NO_LOCAL_IDENTITY)
+        return
+      }
+      val tunnelled = source != SOURCE_LAN
+      if (tunnelled && isOwnPacket(bytes, localId)) {
+        incrementDropped(DROP_OWN_PACKET)
         return
       }
 
@@ -255,11 +273,14 @@ class EngineCore(
 
       val senderShortHex = ProtocolHelpers.bytesToHex(packet.header.senderShortId)
       val table = peerTable
-      if (table != null) {
+      if (tunnelled) {
+        // Tunnelled packets come from the hub link, not the author's address: nothing to check.
+      } else if (table != null) {
         table.verifySourceAddress(senderShortHex, srcIp, srcPort, nowMs)
       } else {
         fallbackAddressMismatches += 1L
       }
+      emitTap(bytes, if (packet is FloorPacket) PacketType.FLOOR else PacketType.VOICE, source)
 
       val roomId = packet.header.roomId
       val roomState = getOrCreateRoomState(roomId)
@@ -397,6 +418,7 @@ class EngineCore(
       )
       val wire = sealer.seal(packet, currentKey.key, subkeyCache)
       txVoicePackets += 1L
+      emitTap(wire, PacketType.VOICE, null)
       fanOut(wire, repeat = 1, nowMs = nowMs)
       true
     } finally {
@@ -584,10 +606,42 @@ class EngineCore(
       )
       val wire = sealer.seal(packet, currentKey.key, subkeyCache)
       txFloorPackets += 1L
+      emitTap(wire, PacketType.FLOOR, null)
       fanOut(wire, repeat = effect.repeat.coerceAtLeast(1), nowMs = nowMs)
     } finally {
       currentKey.key.fill(0)
     }
+  }
+
+  /**
+   * Sends an already-sealed packet (tunnelled from another site) to the LAN peers, unchanged,
+   * `repeat` times. Not tapped again. Never throws.
+   */
+  fun relayToLan(wire: ByteArray, repeat: Int, nowMs: Long = clock.nowMs()) {
+    try {
+      fanOut(wire, repeat.coerceIn(1, 3), nowMs)
+    } catch (_: Throwable) {
+      incrementDropped(DROP_INTERNAL_ERROR)
+    }
+  }
+
+  private fun emitTap(bytes: ByteArray, type: Int, source: String?) {
+    val tap = packetTap ?: return
+    try {
+      tap(bytes, type, source)
+    } catch (_: Throwable) {
+      // a bridge problem must never break the floor
+    }
+  }
+
+  /** Sender short id sits at header bytes 4..11 (see ProtocolCodec). */
+  private fun isOwnPacket(bytes: ByteArray, localId: ByteArray): Boolean {
+    val start = 4
+    if (bytes.size < start + localId.size) return false
+    for (i in localId.indices) {
+      if (bytes[start + i] != localId[i]) return false
+    }
+    return true
   }
 
   private fun fanOut(wire: ByteArray, repeat: Int, nowMs: Long) {

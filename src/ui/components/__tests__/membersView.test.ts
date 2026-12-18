@@ -90,6 +90,33 @@ describe('deriveMembersView', () => {
     expect(v.rows[0].roleText).toBe('admin');
   });
 
+  it('shows members reached through the hub bridge as online with the bridge text (ADR-052)', () => {
+    const v = deriveMembersView({
+      members: [mala, ravi, self],
+      peers: [peer({ peerIdHex: 'bb', linkOpen: true })],
+      floors: [],
+      engineRunning: true,
+      bridged: new Map([
+        ['cc', 'Online via bridge'],
+        ['bb', 'Online via bridge'], // a direct link wins over the bridge text
+      ]),
+    });
+    expect(v.rows.map((r) => [r.name, r.presence, r.statusText])).toEqual([
+      ['Cmdr-1', 'online', 'You · Online'],
+      ['Mala', 'online', 'Online via bridge'],
+      ['Ravi', 'online', 'Online'],
+    ]);
+    expect(v.onlineCount).toBe(2);
+    const stopped = deriveMembersView({
+      members: [mala],
+      peers: [],
+      floors: [],
+      engineRunning: false,
+      bridged: new Map([['cc', 'Online via bridge']]),
+    });
+    expect(stopped.rows[0].presence).toBe('offline');
+  });
+
   it('shows the floor holder as talking and sorts them first after self', () => {
     const v = deriveMembersView({
       members: [mala, ravi, self],

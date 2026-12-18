@@ -539,6 +539,42 @@ export async function connectEngineLink(
   }
 }
 
+/** Phone hub bridge (ADR-052): which hubs at other sites `connectLink` may dial. */
+export async function setEngineStaticPeers(
+  peers: { peerIdHex: string; host: string; port: number }[]
+): Promise<boolean> {
+  if (!WtEngineModule || typeof WtEngineModule.setStaticPeers !== 'function') return false;
+  try {
+    return (await WtEngineModule.setStaticPeers({ peers })).ok === true;
+  } catch {
+    log.error('setStaticPeers threw');
+    return false;
+  }
+}
+
+/** Phone hub bridge (ADR-052): links on which the native engine tunnels voice and floor. */
+export async function setEngineHubLinks(linkIds: string[]): Promise<boolean> {
+  if (!WtEngineModule || typeof WtEngineModule.setHubLinks !== 'function') return false;
+  try {
+    return (await WtEngineModule.setHubLinks({ linkIds })).ok === true;
+  } catch {
+    log.error('setHubLinks threw');
+    return false;
+  }
+}
+
+export async function getEngineHubRelayStats(): Promise<
+  { linkId: string; udpIn: number; udpOut: number }[]
+> {
+  if (!WtEngineModule || typeof WtEngineModule.getHubRelayStats !== 'function') return [];
+  try {
+    const raw = await WtEngineModule.getHubRelayStats();
+    return Array.isArray(raw) ? raw : [];
+  } catch {
+    return [];
+  }
+}
+
 export async function sendEngineHandshakeFrame(
   params: SendHandshakeFrameParams
 ): Promise<EngineNetActionResult> {

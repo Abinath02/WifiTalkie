@@ -60,6 +60,10 @@ shows who is online at the other site. Design notes: ADR-050.
 4. Start the other hub with `npm run hub -- --bridge CODE`. It dials and keeps redialling every
    5 s if the link drops.
 
+A site without a laptop can use a phone instead: on that phone, Settings > **Hub bridge**, paste
+the reachable hub's bridge code and tap **Link** (ADR-052). The phone dials the hub over mobile
+data if the site Wi-Fi has no internet; keep it charging.
+
 The link uses the same team-certificate handshake and encryption as the phones, so a stranger
 who finds the open port cannot join. Phones need no update. Not carried yet: live map positions
 and file contents (a file's chat entry arrives; its contents do not).

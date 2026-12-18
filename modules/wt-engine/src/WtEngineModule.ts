@@ -50,6 +50,13 @@ declare class WtEngineNativeModule extends NativeModule<WtEngineModuleEvents> {
   startDiscovery(): Promise<EngineNetActionResult>;
   stopDiscovery(): Promise<{ ok: true }>;
   connectLink(params: ConnectLinkParams): Promise<EngineConnectLinkResult>;
+  /** Phone hub bridge (ADR-052): hubs at other sites this phone may dial. */
+  setStaticPeers(params: {
+    peers: { peerIdHex: string; host: string; port: number }[];
+  }): Promise<{ ok: boolean; count?: number }>;
+  /** Links that said hello on the hub channel; native tunnels voice/floor on these. */
+  setHubLinks(params: { linkIds: string[] }): Promise<{ ok: boolean }>;
+  getHubRelayStats(): Promise<{ linkId: string; udpIn: number; udpOut: number }[]>;
   sendHandshakeFrame(params: SendHandshakeFrameParams): Promise<EngineNetActionResult>;
   setSessionKeys(params: SetSessionKeysParams): Promise<EngineNetActionResult>;
   sendMessage(params: SendMessageParams): Promise<EngineNetActionResult>;

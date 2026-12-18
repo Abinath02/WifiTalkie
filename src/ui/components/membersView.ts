@@ -28,6 +28,11 @@ export interface MembersViewInput {
   engineRunning: boolean;
   /** True on the admin device: other members get a Remove action. */
   viewerIsAdmin?: boolean;
+  /**
+   * Members reachable through the hub bridge (ADR-052), peerIdHex -> status text: the hub this
+   * phone is linked to, and teammates online at the other site.
+   */
+  bridged?: ReadonlyMap<string, string>;
 }
 
 export interface MembersView {
@@ -89,12 +94,15 @@ export function deriveMembersView(input: MembersViewInput): MembersView {
     const peerId = m.peerIdHex.toLowerCase();
     rosterIds.add(peerId);
     const peer = peersById.get(peerId);
+    const bridgedText = input.engineRunning ? input.bridged?.get(peerId) : undefined;
     let presence: MemberPresence;
     if (input.engineRunning && talking.has(m.shortIdHex.toLowerCase())) {
       presence = 'talking';
     } else if (m.isSelf) {
       presence = input.engineRunning ? 'online' : 'offline';
     } else if (input.engineRunning && peer && isLinked(peer)) {
+      presence = 'online';
+    } else if (bridgedText !== undefined) {
       presence = 'online';
     } else if (input.engineRunning && peer && peer.nsdPresent !== false) {
       presence = 'nearby';
@@ -113,7 +121,9 @@ export function deriveMembersView(input: MembersViewInput): MembersView {
       statusText:
         m.isSelf && presence !== 'talking'
           ? `You · ${STATUS_TEXT[presence]}`
-          : STATUS_TEXT[presence],
+          : presence === 'online' && bridgedText !== undefined && !(peer && isLinked(peer))
+            ? bridgedText
+            : STATUS_TEXT[presence],
       shortIdPrefix: m.shortIdHex.slice(0, 8),
       peerIdHex: m.peerIdHex,
       canRemove: input.viewerIsAdmin === true && !m.isSelf,

@@ -221,6 +221,35 @@ class WtEngineModule : Module() {
       }
     }
 
+    // Phone hub bridge (ADR-052): hubs at other sites to dial, and links that are hub links.
+    AsyncFunction("setStaticPeers") { params: Map<String, Any?>, promise: Promise ->
+      val raw = params["peers"] as? List<*> ?: emptyList<Any?>()
+      val peers = raw.mapNotNull { item ->
+        val m = item as? Map<*, *> ?: return@mapNotNull null
+        val id = m["peerIdHex"] as? String ?: return@mapNotNull null
+        val host = m["host"] as? String ?: return@mapNotNull null
+        val port = (m["port"] as? Number)?.toInt() ?: return@mapNotNull null
+        Triple(id, host, port)
+      }
+      val count = EngineRuntime.setStaticPeers(peers)
+      promise.resolve(mapOf("ok" to true, "count" to count))
+    }
+
+    AsyncFunction("setHubLinks") { params: Map<String, Any?>, promise: Promise ->
+      val ids = (params["linkIds"] as? List<*>)?.filterIsInstance<String>() ?: emptyList()
+      EngineRuntime.setHubLinks(ids) { promise.resolve(mapOf("ok" to true)) }
+    }
+
+    AsyncFunction("getHubRelayStats") { promise: Promise ->
+      EngineRuntime.hubRelayStats { stats ->
+        promise.resolve(
+          stats.map { s ->
+            mapOf("linkId" to s.linkId, "udpIn" to s.udpIn.toDouble(), "udpOut" to s.udpOut.toDouble())
+          }
+        )
+      }
+    }
+
     AsyncFunction("sendHandshakeFrame") { params: Map<String, Any?>, promise: Promise ->
       val linkId = params["linkId"] as? String
       val frameHex = params["frameHex"] as? String
