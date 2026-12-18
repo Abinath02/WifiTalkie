@@ -62,7 +62,9 @@ shows who is online at the other site. Design notes: ADR-050.
 
 A site without a laptop can use a phone instead: on that phone, Settings > **Hub bridge**, paste
 the reachable hub's bridge code and tap **Link** (ADR-052). The phone dials the hub over mobile
-data if the site Wi-Fi has no internet; keep it charging.
+data if the site Wi-Fi has no internet; keep it charging. The same phone can also serve this web
+console: Settings > **Web console** > **Serve console** shows the `https://<phone-ip>:7401/` address
+and the PIN (ADR-053). Voice works there too, with the phone's identity.
 
 The link uses the same team-certificate handshake and encryption as the phones, so a stranger
 who finds the open port cannot join. Phones need no update. Not carried yet: live map positions

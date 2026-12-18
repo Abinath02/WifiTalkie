@@ -7,7 +7,13 @@
 import { bytesToUtf8Strict, utf8ToBytes } from '../core/crypto/primitives';
 import type { SecretStore } from '../core/identity';
 
-import { Bridge, parseBridgeCode, type BridgeLinkApi, type BridgeTarget } from './hubBridge';
+import {
+  Bridge,
+  parseBridgeCode,
+  type BridgeHubStatus,
+  type BridgeLinkApi,
+  type BridgeTarget,
+} from './hubBridge';
 
 export const HUB_BRIDGE_STORE_KEY = 'hubBridge.v1';
 
@@ -120,6 +126,11 @@ export class PhoneHubService {
 
   public getState(): PhoneHubState {
     return this.state;
+  }
+
+  /** Every hub link (for the web console's bridge list). */
+  public bridgeStatus(): BridgeHubStatus[] {
+    return this.bridge.status();
   }
 
   /** Teammates online at the other site, for the Members roster. */

@@ -3,6 +3,7 @@ import { NativeModule, requireOptionalNativeModule } from 'expo-modules-core';
 import type {
   CloseLinkParams,
   ConnectLinkParams,
+  ConsoleInfo,
   DevCryptoCasesRequest,
   DevCryptoCasesResponse,
   DevPttDownParams,
@@ -57,6 +58,15 @@ declare class WtEngineNativeModule extends NativeModule<WtEngineModuleEvents> {
   /** Links that said hello on the hub channel; native tunnels voice/floor on these. */
   setHubLinks(params: { linkIds: string[] }): Promise<{ ok: boolean }>;
   getHubRelayStats(): Promise<{ linkId: string; udpIn: number; udpOut: number }[]>;
+  /** Phone-served web console (ADR-053). */
+  startConsole(params: {
+    port: number;
+  }): Promise<({ ok: true } & ConsoleInfo) | { ok: false; reason: string }>;
+  stopConsole(): Promise<{ ok: true }>;
+  getConsoleInfo(): ConsoleInfo | null;
+  consoleRespond(params: { id: number; status: number; body: string }): boolean;
+  consoleNotify(params: { topic: string }): boolean;
+  setConsoleNames(params: { names: Record<string, string> }): boolean;
   sendHandshakeFrame(params: SendHandshakeFrameParams): Promise<EngineNetActionResult>;
   setSessionKeys(params: SetSessionKeysParams): Promise<EngineNetActionResult>;
   sendMessage(params: SendMessageParams): Promise<EngineNetActionResult>;

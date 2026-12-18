@@ -9,23 +9,23 @@ import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 
 import { type RandomSource } from '../../src/core/crypto';
-import { parseFileText, fileDisplayText } from '../../src/core/files';
-import { collectPins, parsePinText, pinDisplayText, type MapPin } from '../../src/core/geo';
-import { IdentityService, type PublicIdentityState } from '../../src/core/identity';
-import { parseSosText, sosDisplayText, type SosAlert } from '../../src/core/sos';
+import { IdentityService } from '../../src/core/identity';
+import { type SosAlert } from '../../src/core/sos';
 import { openNodeSqlDatabase } from '../../src/data/testing/nodeSqliteAdapter';
-import {
-  ChatService,
-  type PublicMember,
-  type PublicTimelineMessage,
-} from '../../src/services/chat';
+import { ChatService, type PublicMember } from '../../src/services/chat';
 import { systemClock } from '../../src/services/clock';
-import { GeoShareService, type TeamPosition } from '../../src/services/geoShare';
+import {
+  ConsoleData,
+  type ConsoleMapState,
+  type ConsoleMessage,
+  type ConsoleState,
+  type ConsoleTopic,
+} from '../../src/services/consoleData';
+import { GeoShareService } from '../../src/services/geoShare';
 import { KeyDistributionService } from '../../src/services/keyDist';
 import { LinkService, roleLabel } from '../../src/services/link';
 import { LinkSyncService } from '../../src/services/linkSync';
 import { SosWatcher } from '../../src/services/sos';
-import { deriveMembersView, type MemberRow } from '../../src/ui/components/membersView';
 
 import { FloorSeqFile } from './floorSeqFile';
 import { Bridge, type BridgeTarget } from './net/bridge';
@@ -48,52 +48,8 @@ export interface HubConfig {
   bridgeEnabled?: boolean;
 }
 
-export type HubTopic = 'state' | 'chat' | 'map';
-
-export interface ConsoleMessage {
-  roomId: number;
-  id: string;
-  author: string;
-  isSelf: boolean;
-  claimedAt: number;
-  kind: 'text' | 'sos' | 'pin' | 'file';
-  text: string;
-}
-
-export interface ConsoleState {
-  hub: {
-    status: PublicIdentityState['status'] | 'pinned';
-    name: string | null;
-    role: string;
-    teamName: string | null;
-    fingerprint: string | null;
-    shortId: string | null;
-    ip: string;
-    tcpPort: number;
-    udpPort: number;
-    links: number;
-  };
-  /** Other hubs linked over the internet bridge. */
-  bridges: { name: string; dialled: boolean; connected: boolean; remoteOnline: number }[];
-  rooms: { roomId: number; epoch: number; label: string }[];
-  members: (MemberRow & { talkingRoomId: number | null })[];
-  onlineCount: number;
-  unknownNearby: number;
-  sos: (SosAlert & { author: string })[];
-  talkers: { roomId: number; name: string; shortId: string; sinceMs: number }[];
-}
-
-export interface ConsoleMapState {
-  positions: {
-    peerIdHex: string;
-    name: string;
-    lat: number;
-    lon: number;
-    accuracyM: number;
-    ageMs: number;
-  }[];
-  pins: (MapPin & { roomId: number })[];
-}
+export type HubTopic = ConsoleTopic;
+export type { ConsoleMapState, ConsoleMessage, ConsoleState };
 
 const nodeRandom: RandomSource = {
   bytes(n: number): Uint8Array {
@@ -110,6 +66,7 @@ export class Hub {
   private readonly keyDist: KeyDistributionService;
   private readonly geo: GeoShareService;
   private readonly sosWatcher: SosWatcher;
+  private readonly console: ConsoleData;
   public readonly bridge: Bridge;
   private readonly cfg: HubConfig;
   private readonly listeners = new Set<(topic: HubTopic) => void>();
@@ -184,6 +141,26 @@ export class Hub {
       },
       postAlarm: async (alarm) => this.cfg.log(`SOS ALERT: ${alarm.title} - ${alarm.text}`),
       cancelAlarm: () => undefined,
+    });
+    this.console = new ConsoleData({
+      kind: 'laptop',
+      selfLabel: 'Hub',
+      identity: this.identity,
+      chat: this.chat,
+      members: () => this.members,
+      peers: () => this.engine.peerSnapshot(),
+      talkers: () => this.engine.floor.list(),
+      bridges: () => this.bridge.status(),
+      remoteOnline: () => this.bridge.remoteOnline(),
+      sosAlerts: () => this.sosAlerts,
+      positions: () => this.geo.list(),
+      net: () => ({
+        ip: this.cfg.interfaceIp,
+        tcpPort: this.engine.tcpPort,
+        udpPort: this.engine.udpPort,
+        links: this.engine.linkStats().establishedLinks,
+      }),
+      pinned: () => this.pinned,
     });
   }
 
@@ -268,141 +245,30 @@ export class Hub {
     return { ok: true };
   }
 
-  // ---- console data (public only) ----
+  // ---- console data (public only, shared with a phone serving the console: ADR-053) ----
 
-  public async consoleState(): Promise<ConsoleState> {
-    const pubRes = await this.identity.getPublicState();
-    const pub = pubRes.ok ? pubRes.value : null;
-    const status: ConsoleState['hub']['status'] =
-      pub && pub.status !== 'none' ? pub.status : this.pinned ? 'pinned' : 'none';
-    const talkers = this.engine.floor.list();
-    const floors = talkers.map((t) => ({
-      roomId: t.roomId,
-      status: t.local ? ('TALKING' as const) : ('RECEIVING' as const),
-      holderShortIdHex: t.holderShortIdHex,
-      priority: t.priority,
-    }));
-    const view = deriveMembersView({
-      members: this.members,
-      peers: this.engine.peerSnapshot(),
-      floors,
-      engineRunning: true,
-    });
-    const nameByShort = new Map(this.members.map((m) => [m.shortIdHex, m.name]));
-    // Teammates linked to a hub at another site count as online here too.
-    const remote = this.bridge.remoteOnline();
-    const rows = view.rows.map((r) =>
-      !r.isSelf && (r.presence === 'offline' || r.presence === 'nearby') && remote.has(r.peerIdHex)
-        ? { ...r, presence: 'online' as const, statusText: 'Online via bridge' }
-        : r
-    );
-    const nameOfPeer = (id: string) =>
-      this.members.find((m) => m.peerIdHex === id)?.name ?? id.slice(0, 8);
-    const rooms = (pub?.rooms ?? []).map((r) => ({
-      roomId: r.roomId,
-      epoch: r.epoch,
-      label: `Ch ${r.roomId}`,
-    }));
-    return {
-      hub: {
-        status,
-        name: pub?.name ?? null,
-        role: roleLabel(pub?.role ?? null),
-        teamName: pub?.teamName ?? this.pinned?.teamName ?? null,
-        fingerprint: pub?.fingerprint ?? this.pinned?.fingerprint ?? null,
-        shortId: pub?.deviceShortId ?? null,
-        ip: this.cfg.interfaceIp,
-        tcpPort: this.engine.tcpPort,
-        udpPort: this.engine.udpPort,
-        links: this.engine.linkStats().establishedLinks,
-      },
-      bridges: this.bridge.status().map((b) => ({
-        name: nameOfPeer(b.peerIdHex),
-        dialled: b.dialled,
-        connected: b.connected,
-        remoteOnline: b.remoteOnline.length,
-      })),
-      rooms,
-      members: rows.map((r) => ({
-        ...r,
-        talkingRoomId:
-          talkers.find(
-            (t) =>
-              t.holderShortIdHex ===
-              this.members.find((m) => m.peerIdHex === r.peerIdHex)?.shortIdHex
-          )?.roomId ?? null,
-      })),
-      onlineCount: rows.filter(
-        (r) => !r.isSelf && (r.presence === 'online' || r.presence === 'talking')
-      ).length,
-      unknownNearby: view.unknownNearby,
-      sos: this.sosAlerts.map((a) => ({
-        ...a,
-        author: a.isSelf ? 'Hub' : (a.authorName ?? a.authorPeerId.slice(0, 8)),
-      })),
-      talkers: talkers.map((t) => ({
-        roomId: t.roomId,
-        name: nameByShort.get(t.holderShortIdHex) ?? t.holderShortIdHex.slice(0, 8),
-        shortId: t.holderShortIdHex.slice(0, 8),
-        sinceMs: t.sinceMs,
-      })),
-    };
+  public consoleState(): Promise<ConsoleState> {
+    return this.console.consoleState();
   }
 
   /** Display name for an 8-byte sender id (talkers, busy / floor-lost notices). */
   public nameOfShortId(shortIdHex: string): string {
-    const id = shortIdHex.toLowerCase();
-    return this.members.find((m) => m.shortIdHex === id)?.name ?? id.slice(0, 8);
+    return this.console.nameOfShortId(shortIdHex);
   }
 
-  public async timeline(roomId: number, limit = 100): Promise<ConsoleMessage[] | null> {
-    const res = await this.chat.timeline(roomId, undefined, Math.min(Math.max(limit, 1), 200));
-    if (!res.ok) return null;
-    return res.value.messages.map(toConsoleMessage).sort((a, b) => a.claimedAt - b.claimedAt);
+  public timeline(roomId: number, limit = 100): Promise<ConsoleMessage[] | null> {
+    return this.console.timeline(roomId, limit);
   }
 
-  public async sendText(
+  public sendText(
     roomId: number,
     text: string
   ): Promise<{ ok: true } | { ok: false; error: string }> {
-    const clean = text.trim();
-    if (clean.length === 0 || clean.length > 2000)
-      return { ok: false, error: 'Message must be 1 to 2000 characters.' };
-    if (parseSosText(clean) || parseFileText(clean) || parsePinText(clean)) {
-      return { ok: false, error: 'That message format is reserved.' };
-    }
-    const res = await this.chat.sendText(roomId, clean);
-    if (!res.ok)
-      return {
-        ok: false,
-        error:
-          res.error.code === 'ROOM_UNKNOWN'
-            ? 'The hub has no key for that channel.'
-            : 'Could not send.',
-      };
-    return { ok: true };
+    return this.console.sendText(roomId, text);
   }
 
-  public async mapState(): Promise<ConsoleMapState> {
-    const names = new Map(this.members.map((m) => [m.peerIdHex, m.name]));
-    const now = Date.now();
-    const positions = this.geo.list().map((p: TeamPosition) => ({
-      peerIdHex: p.peerIdHex,
-      name: names.get(p.peerIdHex) ?? p.peerIdHex.slice(0, 8),
-      lat: p.lat,
-      lon: p.lon,
-      accuracyM: p.accuracyM,
-      ageMs: Math.max(0, now - p.receivedMs),
-    }));
-    const pins: (MapPin & { roomId: number })[] = [];
-    for (const roomId of await this.roomIds()) {
-      const res = await this.chat.timeline(roomId, undefined, 200);
-      if (!res.ok) continue;
-      for (const pin of collectPins(res.value.messages, 100)) {
-        pins.push({ ...pin, author: pin.isSelf ? 'Hub' : pin.author, roomId });
-      }
-    }
-    return { positions, pins };
+  public mapState(): Promise<ConsoleMapState> {
+    return this.console.mapState();
   }
 
   // ---- internals ----
@@ -485,32 +351,4 @@ export class Hub {
       }
     }
   }
-}
-
-function toConsoleMessage(m: PublicTimelineMessage): ConsoleMessage {
-  const sos = parseSosText(m.text);
-  const kind: ConsoleMessage['kind'] = sos
-    ? 'sos'
-    : parsePinText(m.text)
-      ? 'pin'
-      : parseFileText(m.text)
-        ? 'file'
-        : 'text';
-  const text =
-    kind === 'sos'
-      ? sosDisplayText(m.text)
-      : kind === 'pin'
-        ? pinDisplayText(m.text)
-        : kind === 'file'
-          ? fileDisplayText(m.text)
-          : m.text;
-  return {
-    roomId: m.roomId,
-    id: m.entryHashPrefix,
-    author: m.isSelf ? 'Hub' : (m.authorName ?? m.authorPeerId.slice(0, 8)),
-    isSelf: m.isSelf,
-    claimedAt: m.claimedAt,
-    kind,
-    text,
-  };
 }

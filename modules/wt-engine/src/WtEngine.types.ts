@@ -566,6 +566,35 @@ export interface DevCryptoCasesResponse {
   benchmarks?: DevCryptoBenchmarks;
 }
 
+/** Phone-served web console (ADR-053). Never carries the console PIN. */
+export type ConsoleEventPayload =
+  | {
+      type: 'request';
+      id: number;
+      method: string;
+      path: string;
+      query: string;
+      body: string | null;
+    }
+  | {
+      type: 'state';
+      running: boolean;
+      /** Switched on (it restarts by itself when Wi-Fi or the engine comes back). */
+      wanted: boolean;
+      ip: string | null;
+      httpPort: number | null;
+      httpsPort: number | null;
+    };
+
+export interface ConsoleInfo {
+  ip: string;
+  httpPort: number;
+  httpsPort: number | null;
+  pin: string;
+  fingerprint: string | null;
+}
+
 export type WtEngineModuleEvents = {
   onEngineEvent: (payload: EngineEventPayload) => void;
+  onConsoleEvent: (payload: ConsoleEventPayload) => void;
 };
