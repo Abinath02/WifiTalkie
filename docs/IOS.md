@@ -4,7 +4,7 @@ There is no Mac in the team. A GitHub Mac builds the app (`.github/workflows/ios
 
 ## What works so far
 
-Written so far: finding teammates on the Wi-Fi, links, chat, push-to-talk with sound, hands-free talk (VOX) and the voice settings. **None of it has run on an iPhone yet**; it compiles, and the parts that need no phone are tested. Files, black box, map files, SOS alarm, man-down and the phone console are missing (`ios-features`). The exact list is `LATER_ON_IOS` in `src/services/__tests__/iosBridgeParity.test.ts`.
+Written: everything the Android app does, except its Wi-Fi lock and battery settings, which iOS does not have (`ANDROID_ONLY` in `src/services/__tests__/iosBridgeParity.test.ts`). **None of it has run on an iPhone yet**; it compiles, and the parts that need no phone are tested.
 
 ## 1. Get the app file
 
@@ -24,7 +24,7 @@ With a free Apple ID the app stops opening after **7 days**; install it again th
 
 ## 3. First start
 
-Allow **Local Network** when iOS asks, or the phone finds nobody. If you tapped no: **Settings → Privacy & Security → Local Network → WifiTalkie**. Allow the microphone too; the engine does not start without it.
+Allow **Local Network** when iOS asks, or the phone finds nobody. If you tapped no: **Settings → Privacy & Security → Local Network → WifiTalkie**. Allow the microphone too; the engine does not start without it. Allow notifications, or SOS alarms and messages stay silent while the app is in the background.
 
 ## 4. What to expect
 
@@ -32,4 +32,8 @@ Allow **Local Network** when iOS asks, or the phone finds nobody. If you tapped 
 - **After a phone call** sound should come back by itself. If it does not, open the app once.
 - **The orange dot** (microphone in use) is lit only while you talk, or all the time with hands-free talk on.
 - **Bluetooth**: you hear teammates in the headphones, but they hear you through the iPhone's own microphone.
+- **SOS and man-down**: the siren should sound even with the silent switch on, but only while WifiTalkie is online. When it is not, you get a normal notification, which the silent switch mutes. Man-down also works only while online.
+- **Web console**: the browser must be on the same Wi-Fi. It warns about the certificate the first time, as with an Android phone.
+- **Signal strength** is not shown; iOS keeps it from apps.
+- **Recorded talks, files and map files** stay out of iCloud backups. Deleting the app deletes them.
 - There is no Battery saver switch; it controls a Wi-Fi setting only Android has.

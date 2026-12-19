@@ -85,7 +85,11 @@ async function askLocationPermission(): Promise<boolean> {
 }
 
 async function hasLocationPermission(): Promise<boolean> {
-  if (Platform.OS !== 'android') return false;
+  if (Platform.OS !== 'android') {
+    // iOS answers without a question once the user has decided, and sharing was switched on only
+    // after that. With Location Services off it cannot tell; that is not a refusal.
+    return !nativeMap.isLocationEnabled() || (await LocationManager.requestPermissions());
+  }
   const fine = PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION as Permission;
   const coarse = PermissionsAndroid.PERMISSIONS.ACCESS_COARSE_LOCATION as Permission;
   return (await PermissionsAndroid.check(fine)) || (await PermissionsAndroid.check(coarse));

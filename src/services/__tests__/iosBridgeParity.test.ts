@@ -1,7 +1,6 @@
 // Compares the three sides of the native bridge as text, so a gap shows without an iOS build: every
 // function the JS facade declares must exist, with the same kind (sync or
-// async), in the Kotlin module and in the Swift one. What iOS still lacks is listed below, and
-// LATER_ON_IOS must shrink to nothing.
+// async), in the Kotlin module and in the Swift one.
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
@@ -9,51 +8,18 @@ declare const __dirname: string;
 
 const MODULE_DIR = path.join(__dirname, '..', '..', '..', 'modules', 'wt-engine');
 
-/** Functions whose iOS slice has not landed yet (ADR-055). The JS side copes without them. */
-const LATER_ON_IOS = [
-  // ios-features
-  'startConsole',
-  'stopConsole',
-  'getConsoleInfo',
-  'consoleRespond',
-  'consoleNotify',
-  'setConsoleNames',
-  'getWifiInfo',
-  'blobStat',
-  'blobRead',
-  'blobBegin',
-  'blobWrite',
-  'blobFinish',
-  'blobImportImage',
-  'blobImportFile',
-  'blobShare',
-  'getBlackboxEnabled',
-  'setBlackboxEnabled',
-  'blackboxList',
-  'blackboxPlay',
-  'blackboxStop',
-  'blackboxPlaybackState',
-  'blackboxDelete',
-  'mapInit',
-  'isLocationEnabled',
-  'getMapPrefs',
-  'setMapPrefs',
-  'mapImportFile',
-  'mapListFiles',
-  'mapDeleteFile',
-  'getManDownEnabled',
-  'setManDownEnabled',
-  'safetyImOk',
-  'postSosAlarm',
-  'cancelSosAlarm',
-  'postMessageNotification',
-  'cancelMessageNotifications',
+/**
+ * Functions iOS has no counterpart for: Android's Wi-Fi lock and battery settings, and two checks
+ * that need a debug build, while the only iPhone build is a release one (docs/IOS.md). The crypto
+ * cases of the second run with CryptoKit on the GitHub Mac instead.
+ */
+const ANDROID_ONLY = [
+  'getPowerSaver',
+  'setPowerSaver',
+  'openBatterySettings',
   'devResourceSnapshot',
   'devRunCryptoCases',
 ];
-
-/** Android settings iOS has no counterpart for: its Wi-Fi lock and its battery optimisation. */
-const ANDROID_ONLY = ['getPowerSaver', 'setPowerSaver', 'openBatterySettings'];
 
 type Kind = 'sync' | 'async';
 
@@ -104,7 +70,7 @@ describe('native bridge', () => {
 
   it('has every function on iOS, except the ones listed', () => {
     const missing = [...js.keys()].filter((n) => !swift.has(n));
-    expect(missing.sort()).toEqual([...LATER_ON_IOS, ...ANDROID_ONLY].sort());
+    expect(missing.sort()).toEqual([...ANDROID_ONLY].sort());
     for (const [name, kind] of swift) {
       expect([name, kind]).toEqual([name, js.get(name)]);
     }

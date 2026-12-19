@@ -1,8 +1,6 @@
 // The JS bridge on iOS: the same functions, events and answers as WtEngineModule.kt. It only
-// unpacks arguments; everything else happens in EngineRuntime (WtEngineCore).
-//
-// Missing here until their slices land (listed in src/services/__tests__/iosBridgeParity.test.ts):
-// files, black box, map, SOS and man-down, notifications, the phone console.
+// unpacks arguments; everything else happens in WtEngineCore. The few functions iOS has no
+// counterpart for are listed in src/services/__tests__/iosBridgeParity.test.ts.
 import ExpoModulesCore
 import Foundation
 
@@ -16,6 +14,10 @@ final class EngineHost {
 
   let permissions = ApplePermissions()
   let runtime: EngineRuntime
+  let blobs: BlobStore
+  let files: FileImports
+  let maps: MapFiles
+  let settings: SettingsStore
   private let audio: AudioPipeline
 
   private init() {
@@ -23,22 +25,33 @@ final class EngineHost {
     let permissions = self.permissions
     let clock = MonotonicClock()
     let settings = DefaultsStore()
+    let alerts = AppleAlerts(permissions)
+    let wallMs = { Int64(Date().timeIntervalSince1970 * 1_000) }
+    self.settings = settings
+    blobs = BlobStore(dir: DataFolder.url("wt_blobs"))
+    files = FileImports(store: blobs, shareDir: DataFolder.share)
+    maps = MapFiles(dir: DataFolder.url("wt_maps"), readMbtiles: SqliteMbtiles.read, wallMs: wallMs)
     runtime = EngineRuntime(
       EngineEnvironment(
         queue: queue, clock: clock, random: SystemRandom(), udp: BsdUdpSocket(queue.raw),
         tcp: NwTcpTransport(queue.raw), discovery: BonjourDiscovery(queue.raw), network: LanWatch(queue.raw),
-        settings: settings, locks: NoLocks(), permissions: { permissions.current() },
-        osVersion: ProcessInfo.processInfo.operatingSystemVersion.majorVersion,
-        wallMs: { Int64(Date().timeIntervalSince1970 * 1_000) }))
+        settings: settings, locks: NoLocks(),
+        features: EngineFeatures(
+          blackbox: BlackboxStore(dir: DataFolder.url("wt_blackbox")), motion: AppleMotion(queue.raw), alerts: alerts,
+          console: AppleConsole(queue.raw, dir: DataFolder.url("wt_console"))),
+        permissions: { permissions.current() },
+        osVersion: ProcessInfo.processInfo.operatingSystemVersion.majorVersion, wallMs: wallMs))
     audio = AudioPipeline(queue: queue, clock: clock, settings: settings, device: AppleAudio())
     audio.host = runtime
     runtime.audio = audio
+    alerts.onImOk = { [weak runtime] in runtime?.safety.imOk() }
   }
 }
 
 public final class WtEngineModule: Module {
-  private var unsubscribe: (() -> Void)?
+  private var unsubscribe: [() -> Void] = []
 
+  private var host: EngineHost { EngineHost.shared }
   private var engine: EngineRuntime { EngineHost.shared.runtime }
 
   #if DEBUG
@@ -56,16 +69,14 @@ public final class WtEngineModule: Module {
     Events("onEngineEvent", "onConsoleEvent")
 
     OnCreate {
-      self.unsubscribe?()
-      self.unsubscribe = self.engine.addListener { [weak self] payload in
-        self?.sendEvent("onEngineEvent", payload)
-      }
+      self.unsubscribeAll()
+      self.unsubscribe = [
+        self.engine.addListener { [weak self] in self?.sendEvent("onEngineEvent", $0) },
+        self.engine.console.addListener { [weak self] in self?.sendEvent("onConsoleEvent", $0) },
+      ]
     }
 
-    OnDestroy {
-      self.unsubscribe?()
-      self.unsubscribe = nil
-    }
+    OnDestroy { self.unsubscribeAll() }
 
     OnAppEntersForeground {
       EngineHost.shared.permissions.refresh()
@@ -92,7 +103,8 @@ public final class WtEngineModule: Module {
 
     // The notification texts in the options are for Android's foreground service.
     AsyncFunction("start") { (_: [String: Any]?, promise: Promise) in
-      EngineHost.shared.permissions.askForMicrophone {
+      self.host.permissions.askForMicrophone {
+        self.host.permissions.askForNotifications()
         self.engine.start { promise.resolve($0) }
       }
     }
@@ -281,5 +293,206 @@ public final class WtEngineModule: Module {
       guard Self.isDebugBuild else { return promise.resolve(JsValue.ok) }
       self.engine.devResetVoiceRxStats { promise.resolve($0) }
     }
+
+    // Web console served by this phone (ADR-053).
+    AsyncFunction("startConsole") { (params: [String: Any], promise: Promise) in
+      self.engine.console.start(port: JsArgs(params).int("port") ?? 7_400) { promise.resolve($0) }
+    }
+
+    AsyncFunction("stopConsole") { (promise: Promise) in
+      self.engine.console.stop { promise.resolve($0) }
+    }
+
+    Function("getConsoleInfo") { () -> [String: Any]? in
+      self.engine.console.info()
+    }
+
+    Function("consoleRespond") { (params: [String: Any]) -> Bool in
+      let p = JsArgs(params)
+      guard let id = p.int("id") else { return false }
+      self.engine.console.respond(id: id, status: p.int("status") ?? 500, body: p.string("body") ?? "{}")
+      return true
+    }
+
+    Function("consoleNotify") { (params: [String: Any]) -> Bool in
+      if let topic = JsArgs(params).string("topic") { self.engine.console.notify(topic) }
+      return true
+    }
+
+    Function("setConsoleNames") { (params: [String: Any]) -> Bool in
+      self.engine.console.setNames((params["names"] as? [String: Any])?.compactMapValues { $0 as? String } ?? [:])
+      return true
+    }
+
+    Function("getWifiInfo") { () -> [String: Any] in
+      PhoneFeatures.wifiInfo()
+    }
+
+    // Files (ADR-044).
+    AsyncFunction("blobStat") { (hash: String) -> [String: Any] in
+      self.host.files.stat(hash)
+    }
+
+    AsyncFunction("blobRead") { (params: [String: Any]) -> [String: Any] in
+      let p = JsArgs(params)
+      guard let hash = p.string("hash"), let offset = p.int("offset"), let length = p.int("length"),
+        let bytes = self.host.blobs.read(hash, offset: offset, length: Int(length))
+      else { return ["ok": false] }
+      return ["ok": true, "hex": ProtocolHelpers.bytesToHex(bytes)]
+    }
+
+    AsyncFunction("blobBegin") { (params: [String: Any]) -> Bool in
+      let p = JsArgs(params)
+      guard let hash = p.string("hash"), let size = p.int("size") else { return false }
+      return self.host.blobs.begin(hash, size: size)
+    }
+
+    AsyncFunction("blobWrite") { (params: [String: Any]) -> Bool in
+      let p = JsArgs(params)
+      guard let hash = p.string("hash"), let offset = p.int("offset"), let hex = p.string("hex"),
+        let bytes = ProtocolHelpers.hexToBytes(hex)
+      else { return false }
+      return self.host.blobs.write(hash, offset: offset, bytes: bytes)
+    }
+
+    AsyncFunction("blobFinish") { (hash: String) -> Bool in
+      self.host.blobs.finish(hash)
+    }
+
+    AsyncFunction("blobImportImage") { (params: [String: Any]) -> [String: Any] in
+      let p = JsArgs(params)
+      guard let uri = p.string("uri") else { return Self.invalidParams }
+      defer { DataFolder.dropPickerCopy(uri) }
+      return self.host.files.importImage(uri: uri, maxEdge: p.int("maxEdge"), quality: p.int("quality"))
+    }
+
+    AsyncFunction("blobImportFile") { (params: [String: Any]) -> [String: Any] in
+      guard let uri = JsArgs(params).string("uri") else { return Self.invalidParams }
+      defer { DataFolder.dropPickerCopy(uri) }
+      return self.host.files.importFile(uri: uri)
+    }
+
+    AsyncFunction("blobShare") { (params: [String: Any], promise: Promise) in
+      let p = JsArgs(params)
+      guard let hash = p.string("hash") else { return promise.resolve(Self.invalidParams) }
+      guard let copy = self.host.files.shareCopy(hash: hash, name: p.string("name") ?? "file") else {
+        return promise.resolve(JsValue.err("MISSING"))
+      }
+      DispatchQueue.main.async {
+        let shown = PhoneFeatures.share(copy, from: self.appContext?.utilities?.currentViewController())
+        promise.resolve(shown ? JsValue.ok : JsValue.err("SHARE_FAILED"))
+      }
+    }
+
+    // Recorded talks (ADR-045).
+    Function("getBlackboxEnabled") { () -> Bool in
+      self.engine.blackbox.enabled
+    }
+
+    AsyncFunction("setBlackboxEnabled") { (params: [String: Any], promise: Promise) in
+      guard let enabled = JsArgs(params).bool("enabled") else { return promise.resolve(Self.invalidParams) }
+      self.engine.setBlackboxEnabled(enabled) { promise.resolve($0) }
+    }
+
+    AsyncFunction("blackboxList") { () -> [String: Any] in
+      self.engine.blackbox.list()
+    }
+
+    AsyncFunction("blackboxPlay") { (params: [String: Any], promise: Promise) in
+      guard let id = JsArgs(params).string("id") else { return promise.resolve(Self.invalidParams) }
+      self.engine.playBurst(id) { promise.resolve($0) }
+    }
+
+    Function("blackboxStop") { () -> Bool in
+      self.engine.stopBurst()
+      return true
+    }
+
+    Function("blackboxPlaybackState") { () -> [String: Any] in
+      self.engine.burstState()
+    }
+
+    AsyncFunction("blackboxDelete") { (params: [String: Any], promise: Promise) in
+      self.engine.deleteBurst(JsArgs(params).string("id")) { promise.resolve($0) }
+    }
+
+    // Map (ADR-046).
+    Function("mapInit") { () -> Bool in
+      PhoneFeatures.limitMapRequests()
+    }
+
+    Function("isLocationEnabled") { () -> Bool in
+      PhoneFeatures.locationEnabled
+    }
+
+    Function("getMapPrefs") { () -> [String: Any] in
+      MapPrefs.map(self.host.settings)
+    }
+
+    Function("setMapPrefs") { (params: [String: Any]) -> Bool in
+      let p = JsArgs(params)
+      MapPrefs.set(self.host.settings, shareLocation: p.bool("shareLocation"), baseMap: p.string("baseMap"))
+      return true
+    }
+
+    AsyncFunction("mapImportFile") { (params: [String: Any]) -> [String: Any] in
+      guard let uri = JsArgs(params).string("uri") else { return Self.invalidParams }
+      defer { DataFolder.dropPickerCopy(uri) }
+      return self.host.maps.importFile(uri: uri)
+    }
+
+    AsyncFunction("mapListFiles") { () -> [String: Any] in
+      ["ok": true, "files": self.host.maps.list()]
+    }
+
+    AsyncFunction("mapDeleteFile") { (params: [String: Any]) -> [String: Any] in
+      guard let id = JsArgs(params).string("id") else { return Self.invalidParams }
+      return ["ok": self.host.maps.delete(id)]
+    }
+
+    // Man-down, SOS and message alerts (ADR-041, ADR-042).
+    Function("getManDownEnabled") { () -> Bool in
+      self.engine.safety.manDownEnabled
+    }
+
+    AsyncFunction("setManDownEnabled") { (params: [String: Any], promise: Promise) in
+      guard let enabled = JsArgs(params).bool("enabled") else { return promise.resolve(Self.invalidParams) }
+      self.engine.safety.setManDownEnabled(enabled)
+      promise.resolve(JsValue.ok)
+    }
+
+    Function("safetyImOk") { () -> Bool in
+      self.engine.safety.imOk()
+      return true
+    }
+
+    AsyncFunction("postSosAlarm") { (params: [String: Any], promise: Promise) in
+      promise.resolve(Self.alert(params, self.engine.safety.postSos))
+    }
+
+    Function("cancelSosAlarm") { (key: Int) -> Bool in
+      self.engine.safety.cancelSos(key: Int64(key))
+      return true
+    }
+
+    AsyncFunction("postMessageNotification") { (params: [String: Any], promise: Promise) in
+      promise.resolve(Self.alert(params, self.engine.safety.postMessage))
+    }
+
+    Function("cancelMessageNotifications") { () -> Bool in
+      self.engine.safety.cancelMessages()
+      return true
+    }
+  }
+
+  private func unsubscribeAll() {
+    for u in unsubscribe { u() }
+    unsubscribe = []
+  }
+
+  private static func alert(_ params: [String: Any], _ post: (Int64, String, String) -> JsMap) -> JsMap {
+    let p = JsArgs(params)
+    guard let key = p.int("key"), let title = p.string("title"), let text = p.string("text") else { return invalidParams }
+    return post(key, title, text)
   }
 }

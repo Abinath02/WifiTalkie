@@ -13,6 +13,7 @@ import {
 import {
   Alert,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -203,7 +204,8 @@ export function MapScreen() {
   const onImport = async () => {
     try {
       const res = await DocumentPicker.getDocumentAsync({
-        copyToCacheDirectory: false,
+        // iOS lets only the picker read a file outside the app; the import deletes the copy.
+        copyToCacheDirectory: Platform.OS === 'ios',
         multiple: false,
       });
       if (res.canceled || res.assets.length === 0) return;

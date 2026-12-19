@@ -27,7 +27,9 @@ import javax.net.ssl.SSLContext
  * Kept in the app's private files and remade when the IP is missing or it is near expiry.
  */
 object SelfCert {
-  private const val VALID_DAYS = 825L
+  private const val VALID_DAYS = 820L
+  /** Apple's browsers refuse certificates valid for longer, so older ones are made again. */
+  private const val MAX_VALID_MS = 825L * 24 * 3600 * 1000
   private const val RENEW_BEFORE_MS = 30L * 24 * 3600 * 1000
   private val OID_ECDSA_SHA256 = byteArrayOf(0x2a, 0x86.toByte(), 0x48, 0xce.toByte(), 0x3d, 0x04, 0x03, 0x02)
   private val OID_CN = byteArrayOf(0x55, 0x04, 0x03)
@@ -65,12 +67,13 @@ object SelfCert {
     /** True when the certificate names `ip` and is not near expiry. */
     fun covers(ip: String, nowMs: Long): Boolean {
       if (x509.notAfter.time - nowMs <= RENEW_BEFORE_MS) return false
+      if (x509.notAfter.time - x509.notBefore.time > MAX_VALID_MS) return false
       val sans = x509.subjectAlternativeNames ?: return false
       return sans.any { (it[0] as Int) == 7 && it[1] == ip }
     }
   }
 
-  fun make(hosts: List<String>, nowMs: Long = System.currentTimeMillis()): Cert {
+  fun make(hosts: List<String>, nowMs: Long = System.currentTimeMillis(), validDays: Long = VALID_DAYS): Cert {
     val gen = KeyPairGenerator.getInstance("EC")
     gen.initialize(ECGenParameterSpec("secp256r1"), SecureRandom())
     val kp = gen.generateKeyPair()
@@ -98,7 +101,7 @@ object SelfCert {
       tlv(0x02, serial),
       alg,
       name,
-      seq(time(nowMs - day), time(nowMs + VALID_DAYS * day)),
+      seq(time(nowMs - day), time(nowMs + validDays * day)),
       name,
       kp.public.encoded,
       ext

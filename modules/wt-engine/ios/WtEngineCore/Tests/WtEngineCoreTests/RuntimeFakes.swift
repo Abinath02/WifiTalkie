@@ -281,6 +281,9 @@ final class FakeWatch: NetworkWatch {
 
 final class FakeSettings: SettingsStore {
   var stored: [String: Int64] = [:]
+  var texts: [String: String] = [:]
+  func string(_ key: String) -> String? { texts[key] }
+  func setString(_ key: String, _ value: String?) { texts[key] = value }
   func int(_ key: String) -> Int64? { stored[key] }
   func setInt(_ key: String, _ value: Int64?) { stored[key] = value }
 }
@@ -308,9 +311,14 @@ final class FakePhone {
   let settings = FakeSettings()
   let locks = FakeLocks()
   let audio = FakeAudio()
+  let motion = FakeMotion()
+  let alerts = FakeAlerts()
+  private(set) var console: FakeConsole!
+  let files = FileManager.default.temporaryDirectory.appendingPathComponent("wt-\(UUID().uuidString)")
   var permissions = EnginePermissions(recordAudio: true, postNotifications: true)
   private(set) var runtime: EngineRuntime!
   var events: [JsMap] = []
+  var consoleEvents: [JsMap] = []
 
   init(_ lan: FakeLan, ip: String?, seed: UInt8) {
     self.lan = lan
@@ -320,15 +328,23 @@ final class FakePhone {
     tcp = FakeTcp(self)
     bonjour = FakeBonjour(self)
     watch = FakeWatch(self)
+    console = FakeConsole(self)
     lan.phones.append(self)
     runtime = EngineRuntime(
       EngineEnvironment(
         queue: lan.queue, clock: lan.queue, random: Prng(UInt64(seed)), udp: udp, tcp: tcp, discovery: bonjour,
-        network: watch, settings: settings, locks: locks, permissions: { [unowned self] in permissions },
+        network: watch, settings: settings, locks: locks,
+        features: EngineFeatures(
+          blackbox: BlackboxStore(dir: files.appendingPathComponent("blackbox")), motion: motion, alerts: alerts,
+          console: console),
+        permissions: { [unowned self] in permissions },
         osVersion: 17, wallMs: { [unowned lan] in 1_700_000_000_000 + lan.queue.now }))
     runtime.audio = audio
     _ = runtime.addListener { [unowned self] in events.append($0) }
+    _ = runtime.console.addListener { [unowned self] in consoleEvents.append($0) }
   }
+
+  deinit { try? FileManager.default.removeItem(at: files) }
 
   var peerIdHex: String { toHex(peerId) }
   var shortIdHex: String { String(peerIdHex.prefix(16)) }
@@ -362,6 +378,16 @@ final class FakeAudio: EngineAudio {
   func stopPlayback(roomId: UInt32) { playing.remove(roomId) }
   func voicePayload(roomId: UInt32, seq: UInt32, bytes: [UInt8]) { heard.append(bytes) }
   func playCue(_ cue: FloorCue) { cues.append(cue) }
+  var sirens = 0
+  func playSiren() { sirens += 1 }
+  var burst: (id: String, packets: [BurstPacket])?
+  func playBurst(_ id: String, _ packets: [BurstPacket]) -> Bool {
+    burst = (id, packets)
+    return true
+  }
+  func stopBurst() { burst = nil }
+  func isPlayingBurst(_ id: String) -> Bool { burst?.id == id }
+  var burstState: JsMap { ["playingId": JsValue.orNull(burst?.id)] }
   var voiceOptions: JsMap { [:] }
   func setVoiceOptions(_ change: (inout VoiceOptions) -> Void) {}
   var feedbackOptions: JsMap { [:] }
@@ -371,5 +397,82 @@ final class FakeAudio: EngineAudio {
   func stopAll() {
     capturing = nil
     playing = []
+  }
+}
+
+final class FakeMotion: MotionSensor {
+  private(set) var onSample: ((Double, Double, Double) -> Void)?
+  var missing = false
+  func start(_ onSample: @escaping (Double, Double, Double) -> Void) -> Bool {
+    if missing { return false }
+    self.onSample = onSample
+    return true
+  }
+  func stop() { onSample = nil }
+}
+
+final class FakeAlerts: AlertPoster {
+  struct Alert: Equatable {
+    var kind: AlertKind
+    var title: String
+    var text: String
+  }
+  var allowed = true
+  var shown: [String: Alert] = [:]
+  func post(id: String, kind: AlertKind, title: String, text: String) -> Bool {
+    if allowed { shown[id] = Alert(kind: kind, title: title, text: text) }
+    return allowed
+  }
+  func remove(_ ids: [String]) { for i in ids { shown.removeValue(forKey: i) } }
+}
+
+/// The console's listeners and page. `browse` is a browser on the same Wi-Fi.
+final class FakeConsole: ConsolePlatform {
+  final class Listener: ConsoleListener {
+    let ip: String
+    let port: Int
+    let secure: Bool
+    let onAccept: (ByteStream, String?) -> Void
+    var closed = false
+    init(_ ip: String, _ port: Int, _ secure: Bool, _ onAccept: @escaping (ByteStream, String?) -> Void) {
+      self.ip = ip
+      self.port = port
+      self.secure = secure
+      self.onAccept = onAccept
+    }
+    func close() { closed = true }
+  }
+
+  unowned let phone: FakePhone
+  var listeners: [Listener] = []
+  /// Kept so that a test can look at a connection the console is done with.
+  private var phoneEnds: [FakeStream] = []
+  var busyPorts: Set<Int> = []
+  var hasCertificate = true
+  var page: [String: String] = ["index.html": "<html>console</html>", "app.js": "1"]
+  init(_ phone: FakePhone) { self.phone = phone }
+
+  var open: [Listener] { listeners.filter { !$0.closed } }
+
+  func listen(
+    ip: String, port: Int, cert: SelfCert?, onReady: @escaping (Bool) -> Void,
+    onAccept: @escaping (ByteStream, String?) -> Void
+  ) -> ConsoleListener {
+    let l = Listener(ip, port, cert != nil, onAccept)
+    let ok = !busyPorts.contains(port)
+    if ok { listeners.append(l) } else { l.closed = true }
+    phone.lan.queue.after(2) { if !l.closed || !ok { onReady(ok) } }
+    return l
+  }
+
+  func certificate(ip: String, nowMs: Int64) -> SelfCert? { hasCertificate ? try? SelfCert.make(ip: ip, nowMs: nowMs) : nil }
+  func asset(_ path: String) -> [UInt8]? { page[path].map { Array($0.utf8) } }
+
+  func browse(secure: Bool = false, from: String = "10.0.0.50") -> FakeStream? {
+    guard let l = open.last(where: { $0.secure == secure && $0.ip == phone.ip }) else { return nil }
+    let (a, b) = FakeStream.pair(phone.lan)
+    phoneEnds.append(b)
+    l.onAccept(b, from)
+    return a
   }
 }

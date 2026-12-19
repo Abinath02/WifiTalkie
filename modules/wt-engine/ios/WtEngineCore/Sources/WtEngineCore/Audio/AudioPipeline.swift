@@ -49,6 +49,7 @@ public final class AudioPipeline: EngineAudio {
   private let settings: SettingsStore
   private let device: AudioDevice
   public weak var host: AudioHost?
+  private let bursts: BurstPlayer
 
   private var online = false
   /// Tells the answers of an earlier `prewarm` apart.
@@ -83,6 +84,7 @@ public final class AudioPipeline: EngineAudio {
     self.device = device
     options = VoiceOptions(settings)
     feedback = PttFeedbackOptions(settings)
+    bursts = BurstPlayer(device: device)
   }
 
   // MARK: going on and off line
@@ -309,6 +311,18 @@ public final class AudioPipeline: EngineAudio {
     if cue == .RX_OVER ? feedback.overBeep : feedback.tones { device.playTone(CueTones.samples(cue)) }
     if feedback.haptics, let haptic = CueTones.haptic(cue) { device.vibrate(haptic) }
   }
+
+  public func playSiren() {
+    device.playTone(CueTones.siren)
+    device.vibrate(.alarm)
+  }
+
+  // MARK: recorded bursts (ADR-045)
+
+  public func playBurst(_ id: String, _ packets: [BurstPacket]) -> Bool { bursts.play(id, packets) }
+  public func stopBurst() { bursts.stop() }
+  public func isPlayingBurst(_ id: String) -> Bool { bursts.isPlaying(id) }
+  public var burstState: JsMap { bursts.state() }
 
   // MARK: statistics
 

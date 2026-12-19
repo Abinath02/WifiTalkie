@@ -1,5 +1,5 @@
 import { X509Certificate } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { tmpdir } from 'node:os';
@@ -151,6 +151,15 @@ describe('certificate names', () => {
       );
       // Dropping --public-host keeps the cert (it still covers the IP).
       expect(loadOrMakeCert(dir, '192.168.1.20').fingerprint).toBe(b.fingerprint);
+      // Apple's browsers refuse more than 825 days; one saved by an older hub is replaced.
+      const days = (c: X509Certificate) =>
+        (Date.parse(c.validTo) - Date.parse(c.validFrom)) / 86_400_000;
+      expect(days(saved)).toBeLessThanOrEqual(825);
+      const old = makeSelfSignedCert(['192.168.1.20'], new Date(), 825);
+      expect(days(new X509Certificate(old.certPem))).toBe(826);
+      writeFileSync(join(dir, 'tls-key.pem'), old.keyPem);
+      writeFileSync(join(dir, 'tls-cert.pem'), old.certPem);
+      expect(loadOrMakeCert(dir, '192.168.1.20').fingerprint).not.toBe(old.fingerprint);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -5,6 +5,7 @@
 // when nobody talks: with the "audio" background mode that is what keeps iOS from suspending the
 // app. The microphone has an engine of its own, so its indicator is lit only while it is open.
 import AVFoundation
+import AudioToolbox
 import UIKit
 
 #if canImport(WtEngineCore)
@@ -13,7 +14,7 @@ import UIKit
 
 final class AppleAudio: AudioDevice {
   private static let rate = Double(OpusConfig.decodeSampleRateHz)
-  private static let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1)!
+  fileprivate static let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1)!
 
   /// Owns everything below.
   private let queue = DispatchQueue(label: "wt-audio", qos: .userInteractive)
@@ -26,6 +27,7 @@ final class AppleAudio: AudioDevice {
   private var micCallbacks: (onFrame: ([Float]) -> Void, onError: (String) -> Void)?
   private var observers: [NSObjectProtocol] = []
   private let model = NoiseModel()
+  private var recording: RecordingSpeaker?
 
   private lazy var pump = SpeakerPump { [unowned self] block, done in
     guard let buffer = Self.buffer(block) else { return self.queue.async(execute: done) }
@@ -57,6 +59,8 @@ final class AppleAudio: AudioDevice {
       observers = []
       closeMic()
       micCallbacks = nil
+      recording?.stop()
+      recording = nil
       pump.stop()
       haltSpeaker()
       try? session.setActive(false, options: .notifyOthersOnDeactivation)
@@ -151,7 +155,46 @@ final class AppleAudio: AudioDevice {
     }
   }
 
-  private static func buffer(_ samples: [Float]) -> AVAudioPCMBuffer? {
+  // MARK: recorded bursts
+
+  func startRecording(_ source: SpeakerSource) {
+    queue.async { [self] in
+      recording?.stop()
+      recording = nil
+      if online {
+        if !speaker.isRunning { resume(rebuild: false) }
+      } else {
+        // Heard although the phone is switched to silent: the user pressed play.
+        try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+        try? session.setActive(true)
+      }
+      let next = RecordingSpeaker(queue) { [weak self] which in
+        guard let self, self.recording === which else { return }
+        self.recording = nil
+        self.releaseSession()
+      }
+      guard next.start(source) else {
+        source.ended()
+        return releaseSession()
+      }
+      recording = next
+    }
+  }
+
+  func stopRecording() {
+    queue.async { [self] in
+      guard let old = recording else { return }
+      recording = nil
+      old.stop()
+      releaseSession()
+    }
+  }
+
+  private func releaseSession() {
+    if !online { try? session.setActive(false, options: .notifyOthersOnDeactivation) }
+  }
+
+  fileprivate static func buffer(_ samples: [Float]) -> AVAudioPCMBuffer? {
     guard !samples.isEmpty, let b = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)),
       let to = b.floatChannelData?[0]
     else { return nil }
@@ -167,6 +210,8 @@ final class AppleAudio: AudioDevice {
       case .permit: UIImpactFeedbackGenerator(style: .medium).impactOccurred()
       case .busy: UINotificationFeedbackGenerator().notificationOccurred(.warning)
       case .floorLost: UINotificationFeedbackGenerator().notificationOccurred(.error)
+      // The only vibration that also works while another app is in front.
+      case .alarm: AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
       }
     }
   }
@@ -213,6 +258,83 @@ final class AppleAudio: AudioDevice {
   func makeDecoder() -> VoiceDecoder? { AppleOpusDecoder() }
   var noiseModelReady: Bool { model.ready }
   func makeDenoiser() -> Denoiser? { NoiseModel.State() }
+}
+
+/// Plays one recorded burst on an engine of its own, so that it neither disturbs received voice
+/// nor needs the WifiTalkie engine to be online. Everything runs on the audio queue.
+private final class RecordingSpeaker {
+  private final class Tail: SpeakerSource {
+    let source: SpeakerSource
+    let onEnd: () -> Void
+    init(_ source: SpeakerSource, _ onEnd: @escaping () -> Void) {
+      self.source = source
+      self.onEnd = onEnd
+    }
+    func next() -> [Float]? { source.next() }
+    func ended() {
+      source.ended()
+      onEnd()
+    }
+  }
+
+  private let queue: DispatchQueue
+  private let onEnd: (RecordingSpeaker) -> Void
+  private let engine = AVAudioEngine()
+  private let player = AVAudioPlayerNode()
+  private var observers: [NSObjectProtocol] = []
+  private var stopped = false
+
+  private lazy var pump = SpeakerPump { [unowned self] block, done in
+    let queue = self.queue
+    guard let buffer = AppleAudio.buffer(block) else { return queue.async(execute: done) }
+    self.player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { _ in queue.async(execute: done) }
+  }
+
+  init(_ queue: DispatchQueue, onEnd: @escaping (RecordingSpeaker) -> Void) {
+    self.queue = queue
+    self.onEnd = onEnd
+  }
+
+  func start(_ source: SpeakerSource) -> Bool {
+    engine.attach(player)
+    engine.connect(player, to: engine.mainMixerNode, format: AppleAudio.format)
+    engine.prepare()
+    guard (try? engine.start()) != nil else { return false }
+    // A phone call or another route stops the engine. The playback is then over, not resumed.
+    let causes: [(Notification.Name, AnyObject?)] = [
+      (.AVAudioEngineConfigurationChange, engine), (AVAudioSession.interruptionNotification, nil),
+    ]
+    for (name, object) in causes {
+      observers.append(
+        NotificationCenter.default.addObserver(forName: name, object: object, queue: nil) { [weak self] _ in
+          self?.queue.async { self?.finish() }
+        })
+    }
+    player.play()
+    pump.start(
+      Tail(source) { [weak self] in
+        // Later: the pump calls this while it works.
+        self?.queue.async { self?.finish() }
+      })
+    return true
+  }
+
+  private func finish() {
+    if stopped { return }
+    stop()
+    onEnd(self)
+  }
+
+  func stop() {
+    if stopped { return }
+    stopped = true
+    for o in observers { NotificationCenter.default.removeObserver(o) }
+    observers = []
+    pump.stop()
+    pump.reset()
+    player.stop()
+    engine.stop()
+  }
 }
 
 /// One opening of the microphone, on an engine of its own.

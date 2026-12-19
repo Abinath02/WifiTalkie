@@ -47,6 +47,15 @@ export function bandLabel(frequencyMhz: number | undefined): string | null {
 }
 
 export function signalView(info: WifiLike): SignalView {
+  if (info.connected && info.rssi === undefined) {
+    // iOS does not tell apps the signal strength.
+    return {
+      level: 'none',
+      bars: 0,
+      label: 'On Wi-Fi',
+      detail: 'iPhone hides the signal strength',
+    };
+  }
   if (!info.connected || info.rssi === undefined) {
     // A phone that is itself the hotspot is not a Wi-Fi client: there is no RSSI to show.
     return { level: 'none', bars: 0, label: LEVEL_LABEL.none, detail: 'Hotspot or not on Wi-Fi' };

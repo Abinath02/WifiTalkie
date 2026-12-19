@@ -30,6 +30,8 @@ public enum CueHaptic: Equatable, Sendable {
   case permit
   case busy
   case floorLost
+  /// Long vibration with the siren.
+  case alarm
 }
 
 /// Calls may come from any thread and must not block; the work happens on the device's own.
@@ -52,6 +54,10 @@ public protocol AudioDevice: AnyObject {
 
   /// Plays `source` until it ends; the previous one ends at once.
   func startSpeaker(_ source: SpeakerSource)
+  /// The same for a recorded burst, on a speaker of its own that also works while the engine is
+  /// offline.
+  func startRecording(_ source: SpeakerSource)
+  func stopRecording()
   func playTone(_ samples: [Float])
   func vibrate(_ haptic: CueHaptic)
 }

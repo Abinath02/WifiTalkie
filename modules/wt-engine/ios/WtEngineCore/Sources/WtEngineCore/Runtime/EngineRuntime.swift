@@ -1,11 +1,9 @@
 // Swift twin of engine/android/EngineRuntime.kt, without the phone: sockets, Bonjour, the Wi-Fi
 // watcher, audio and storage are the protocols of Ports.swift. All state belongs to the engine
 // queue; public functions may be called from any other thread and answer through `done`.
-//
-// Not here yet: blackbox, man-down, console and the rest (ios-features).
 import Foundation
 
-public final class EngineRuntime: AudioHost {
+public final class EngineRuntime: AudioHost, ConsoleEngine {
   public static let startTimeoutMs: Int64 = 5_000
   public static let statsThrottleMs: Int64 = 500
   public static let peersThrottleMs: Int64 = 250
@@ -13,6 +11,8 @@ public final class EngineRuntime: AudioHost {
   static let syntheticVoiceBytes = 60
   static let devTimedPttMaxMs: Int64 = 60_000
   static let listenRoomKey = "wt.listenRoom"
+  /// A console browser talks on this channel with the phone's identity (ADR-053).
+  static let consoleTalking = "CONSOLE_TALKING"
 
   public typealias Done = (JsMap) -> Void
 
@@ -50,6 +50,9 @@ public final class EngineRuntime: AudioHost {
   private let machine: EngineStateMachine
   /// Set before the engine starts; nil means a phone without sound.
   public var audio: EngineAudio?
+  public let blackbox: BlackboxRecorder
+  public let safety: SafetyCenter
+  public let console: ConsoleHost
 
   private var net: Net?
   private var identity: Identity?
@@ -71,14 +74,21 @@ public final class EngineRuntime: AudioHost {
   private var syntheticCounter: UInt8 = 0
   private var listenRoom: UInt32?
 
-  private let listenerLock = NSLock()
-  private var listeners: [Int: (JsMap) -> Void] = [:]
-  private var nextListener = 0
+  private let listeners = JsListeners()
 
   public init(_ env: EngineEnvironment) {
     self.env = env
     machine = EngineStateMachine(lockSet: env.locks, clockMs: env.wallMs)
     listenRoom = env.settings.int(Self.listenRoomKey).flatMap { UInt32(exactly: $0) }
+    blackbox = BlackboxRecorder(store: env.features.blackbox, settings: env.settings, wallMs: env.wallMs)
+    safety = SafetyCenter(
+      queue: env.queue, clock: env.clock, wallMs: env.wallMs, settings: env.settings, motion: env.features.motion,
+      alerts: env.features.alerts)
+    console = ConsoleHost(
+      queue: env.queue, clock: env.clock, random: env.random, wallMs: env.wallMs, platform: env.features.console)
+    console.engine = self
+    safety.emit = { [weak self] in self?.emit($0) }
+    safety.siren = { [weak self] in self?.audio?.playSiren() }
     env.udp.onDead = { [weak self] in self?.socketDied() }
     env.tcp.onDead = { [weak self] in self?.socketDied() }
     machine.addListener { [weak self] event in
@@ -96,26 +106,9 @@ public final class EngineRuntime: AudioHost {
   // MARK: events and status
 
   /// `onEngineEvent` payloads. Returns the function that removes the listener.
-  public func addListener(_ listener: @escaping (JsMap) -> Void) -> () -> Void {
-    listenerLock.lock()
-    defer { listenerLock.unlock() }
-    let id = nextListener
-    nextListener += 1
-    listeners[id] = listener
-    return { [weak self] in
-      guard let self else { return }
-      self.listenerLock.lock()
-      self.listeners.removeValue(forKey: id)
-      self.listenerLock.unlock()
-    }
-  }
+  public func addListener(_ listener: @escaping (JsMap) -> Void) -> () -> Void { listeners.add(listener) }
 
-  private func emit(_ payload: JsMap) {
-    listenerLock.lock()
-    let current = listeners.sorted { $0.key < $1.key }.map(\.value)
-    listenerLock.unlock()
-    for l in current { l(payload) }
-  }
+  private func emit(_ payload: JsMap) { listeners.emit(payload) }
 
   public func getStatus() -> JsMap {
     let snap = machine.snapshot()
@@ -264,7 +257,9 @@ public final class EngineRuntime: AudioHost {
     // The address may have changed while the listener came up.
     onAddress(env.network.currentIPv4())
     audio?.prewarm()
+    safety.goOnline()
     resolveStart(JsValue.ok)
+    console.resume()
   }
 
   private func failStart(_ message: String) {
@@ -281,6 +276,9 @@ public final class EngineRuntime: AudioHost {
   }
 
   private func closeNetwork() {
+    // First, while a talking console can still give the floor back.
+    console.suspend()
+    safety.goOffline()
     startToken += 1
     startTimer?.cancel()
     startTimer = nil
@@ -296,6 +294,7 @@ public final class EngineRuntime: AudioHost {
       net.tcp.stop()
       net.core.clearKeys()
     }
+    blackbox.offline()
     net = nil
     env.udp.stop()
     boundAddress = nil
@@ -351,6 +350,7 @@ public final class EngineRuntime: AudioHost {
     stopDiscoveryTransport()
     emitPeers()
     emitNetworkChanged(available: false)
+    console.resume() // reports that it waits for Wi-Fi
   }
 
   private func networkAvailable(_ ip: String?) {
@@ -378,6 +378,7 @@ public final class EngineRuntime: AudioHost {
       }
     }
     emitNetworkChanged(available: true)
+    console.resume()
   }
 
   private func emitNetworkChanged(available: Bool) {
@@ -647,6 +648,8 @@ public final class EngineRuntime: AudioHost {
   public func pttUp(roomId: UInt32, _ done: @escaping Done) {
     withNet(done) { [self] net in
       stopSynthetic(net, roomId)
+      // The phone's own release must not end a console's talk (its press was refused).
+      if console.holds(roomId) { return JsValue.err(Self.consoleTalking) }
       release(net, roomId)
       return JsValue.ok
     }
@@ -660,6 +663,7 @@ public final class EngineRuntime: AudioHost {
       level = v
     }
     if needKey && !net.core.hasRoomKey(room) { return JsValue.err("NO_ROOM_KEY") }
+    if console.holds(room) { return JsValue.err(Self.consoleTalking) }
     net.core.pttDown(roomId: room, priority: level)
     afterFloorStep(net, room)
     return JsValue.ok
@@ -701,6 +705,7 @@ public final class EngineRuntime: AudioHost {
     guard let net, audio?.isCapturing(roomId: roomId) == true else { return }
     if net.core.sendVoiceFrame(roomId: roomId, opusBytes: packet) {
       voiceTx.recordSend(nowMs: env.clock.nowMs(), skippedLate: 0)
+      blackbox.sent(roomId, packet)
     }
   }
 
@@ -719,7 +724,65 @@ public final class EngineRuntime: AudioHost {
   }
 
   public func voxRelease(roomId: UInt32) {
-    if let net { release(net, roomId) }
+    if let net, !console.holds(roomId) { release(net, roomId) }
+  }
+
+  // MARK: web console (ADR-053)
+
+  var consoleNetwork: (online: Bool, ip: String?) {
+    (net != nil && machine.snapshot().state == .RUNNING, boundAddress)
+  }
+
+  /// The phone's own talk wins. Without a key nothing is answered, which the console reports as
+  /// "stopped".
+  public func pttDown(room: Int) {
+    guard let net, let id = UInt32(exactly: room), net.core.hasRoomKey(id) else { return }
+    if audio?.isCapturing(roomId: id) == true { return console.onLocal("busy", id, identity?.shortId) }
+    net.core.pttDown(roomId: id, priority: nil)
+    afterFloorStep(net, id)
+  }
+
+  public func pttUp(room: Int) {
+    if let net, let id = UInt32(exactly: room) { release(net, id) }
+  }
+
+  public func sendVoiceFrame(room: Int, opus: [UInt8]) {
+    if let net, let id = UInt32(exactly: room) { net.core.sendVoiceFrame(roomId: id, opusBytes: opus) }
+  }
+
+  // MARK: blackbox (ADR-045)
+
+  public func setBlackboxEnabled(_ enabled: Bool, _ done: @escaping Done) {
+    queue.post { [self] in
+      blackbox.setEnabled(enabled)
+      done(JsValue.ok)
+    }
+  }
+
+  public func playBurst(_ id: String, _ done: @escaping Done) {
+    guard let packets = blackbox.store.read(id), !packets.isEmpty else { return done(JsValue.err("NOT_FOUND")) }
+    queue.post { [self] in
+      done(audio?.playBurst(id, packets) == true ? JsValue.ok : JsValue.err("AUDIO_CODEC_UNAVAILABLE"))
+    }
+  }
+
+  public func stopBurst() { queue.post { [self] in audio?.stopBurst() } }
+
+  public func burstState() -> JsMap {
+    queue.sync { self.audio?.burstState } ?? ["playingId": NSNull(), "positionMs": 0, "durationMs": 0]
+  }
+
+  /// nil deletes every recording.
+  public func deleteBurst(_ id: String?, _ done: @escaping Done) {
+    queue.post { [self] in
+      guard let id else {
+        audio?.stopBurst()
+        return done(["ok": true, "deleted": blackbox.store.deleteAll()])
+      }
+      if audio?.isPlayingBurst(id) == true { audio?.stopBurst() }
+      let ok = blackbox.store.delete(id)
+      done(["ok": ok, "deleted": ok ? 1 : 0])
+    }
   }
 
   public func voiceOptions() -> JsMap {
@@ -771,34 +834,55 @@ public final class EngineRuntime: AudioHost {
         }
       }
     case .startCapture(let room):
-      voiceTx.startNewBurst()
-      audio?.startCapture(roomId: room)
+      if console.holds(room) {
+        // The browser sends the audio; the phone's microphone stays off.
+        console.onLocal("talking", room)
+      } else {
+        voiceTx.startNewBurst()
+        audio?.stopBurst()
+        audio?.startCapture(roomId: room)
+        blackbox.begin(.TX, room, talker: identity?.shortId)
+      }
       emitFloor(room)
     case .stopCapture(let room):
-      stopSynthetic(net, room)
-      audio?.stopCapture(roomId: room)
+      console.onLocal("stopped", room)
+      stopTalking(net, room)
       emitFloor(room)
-    case .startPlayback(let room, _):
+    case .startPlayback(let room, let holder):
+      // Every channel with a key is recorded, heard or not.
+      blackbox.begin(.RX, room, talker: holder)
       if isHeard(room) { audio?.startPlayback(roomId: room) }
       emitFloor(room)
     case .stopPlayback(let room):
       audio?.stopPlayback(roomId: room)
+      blackbox.end(.RX, room)
       emitFloor(room)
-    case .busy(let room, _): emitFloor(room, "busy")
-    case .floorLost(let room, _):
-      stopSynthetic(net, room)
-      audio?.stopCapture(roomId: room)
+    case .busy(let room, let holder):
+      console.onLocal("busy", room, holder)
+      emitFloor(room, "busy")
+    case .floorLost(let room, let winner):
+      console.onLocal("lost", room, winner)
+      stopTalking(net, room)
       emitFloor(room, "floor_lost")
     case .idle(let room):
-      stopSynthetic(net, room)
-      audio?.stopCapture(roomId: room)
+      console.onLocal("stopped", room)
+      stopTalking(net, room)
+      blackbox.end(.RX, room)
       emitFloor(room, "idle")
       emitStats(force: true)
-    case .voicePayload(let room, _, let seq, _, let bytes):
+    case .voicePayload(let room, let holder, let seq, _, let bytes):
+      blackbox.received(room, seq: seq, bytes)
       // Audio never crosses the JS bridge.
       if isHeard(room) { audio?.voicePayload(roomId: room, seq: seq, bytes: bytes) }
+      console.onVoice(room, seq: seq, holder: holder, opus: bytes)
     case .stat: emitStats()
     }
+  }
+
+  private func stopTalking(_ net: Net, _ room: UInt32) {
+    stopSynthetic(net, room)
+    audio?.stopCapture(roomId: room)
+    blackbox.end(.TX, room)
   }
 
   private func emitFloor(_ room: UInt32, _ kind: String = "state") {

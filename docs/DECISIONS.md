@@ -1266,3 +1266,27 @@ Running record of significant architectural, tooling, and platform decisions.
   - Staying reachable in the background and with the screen locked; battery use while online.
   - Phone calls, headphones going in and out, haptics.
   - RNNoise is compiled into the app, but has not processed a sample on iOS.
+
+## ADR-059: iPhone Files, Alarms, Map and Web Console (`ios-features`, roadmap step 17)
+
+- **Context**: After ADR-058 the iPhone could talk. Files, the black box, map files, man-down, SOS alarms, notifications and the phone's web console were missing.
+- **Decision**:
+  - **Same split as before**: the behaviour is platform-free Swift in `WtEngineCore`, with the Kotlin code as the model. CoreMotion, notifications, the share sheet and the sockets sit behind small protocols.
+  - **Web console**: our own small HTTP server on Network.framework, with the rules of ADR-053 (PIN, guess limit, sessions, same-origin checks, the hub's page). It runs on the engine queue, stays wanted across Wi-Fi changes and engine restarts, and keeps its PIN.
+  - **HTTPS**: iOS hands out a TLS identity only from the keychain, so the key and the certificate are stored there, for this device only.
+  - **Certificates last 821 days**, also on Android and the laptop hub. Apple's browsers refuse more than 825, and ours covered 826. Saved ones that are too long are made again, so browsers warn once more after the update.
+  - **Siren**: played through the engine's own audio session, so the silent switch should not mute it. It needs the engine to be online. Apple's "critical alerts" need their approval.
+  - **Maps**: OpenFreeMap allows four requests at a time. MapLibre on iOS has no such limit, so its network session gets a protocol handler that passes requests on four at a time.
+  - **Picked files** are copied by the iOS picker first, since only the picker may read them. The copy is deleted after the import. Photos are scaled and rewritten without metadata, as on Android.
+  - **Signal strength** needs a paid entitlement. The HUD says "On Wi-Fi" instead.
+  - `LATER_ON_IOS` is gone. Two debug checks joined `ANDROID_ONLY`, because the only iPhone build is a release build.
+  - CI starts the app in an iPhone simulator and fails if it ends within 45 seconds.
+- **Tests**:
+  - Windows: `swift test` 151/151, 21 of them new: two phones with a browser made of raw bytes, 400 connections of garbage, recordings, alarms, files. Fifteen deliberate bugs: twelve caught, the other three now have tests.
+  - GitHub Mac: photos (turned upright, GPS position gone), MBTiles, the map limit, the console over real sockets with HTTP and WebSocket, and Apple's own check of the certificate.
+  - iPhone simulator: the app starts and stays running. The console's HTTPS works with a key from the iOS keychain.
+  - Android: Kotlin 157/157. Hub and app: jest 387/387.
+- **Not verified**: nothing here has run on an iPhone.
+  - Notifications and the "I'm OK" button, the siren with the silent switch on, the movement sensor, man-down with a locked screen.
+  - The console while the app is in the background, and from Safari.
+  - The share sheet, the pickers, offline maps on the screen, playing recorded talks.

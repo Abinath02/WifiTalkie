@@ -12,7 +12,9 @@ import { createHash, generateKeyPairSync, randomBytes, sign, X509Certificate } f
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const VALID_DAYS = 825;
+const VALID_DAYS = 820;
+/** Apple's browsers refuse certificates valid for longer, so older ones are made again. */
+const MAX_VALID_MS = 825 * 24 * 3600 * 1000;
 const RENEW_BEFORE_MS = 30 * 24 * 3600 * 1000;
 
 function len(n: number): Buffer {
@@ -80,7 +82,11 @@ export function isDnsName(name: string): boolean {
  * `hosts` are the names the browser may use: IPv4 addresses go in as IP entries, DNS names
  * (a public name or a VPN name such as a Tailscale MagicDNS host) as DNS entries.
  */
-export function makeSelfSignedCert(hosts: string[], now = new Date()): SelfCert {
+export function makeSelfSignedCert(
+  hosts: string[],
+  now = new Date(),
+  validDays = VALID_DAYS
+): SelfCert {
   const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const spki = publicKey.export({ type: 'spki', format: 'der' });
   const serial = randomBytes(16);
@@ -89,7 +95,7 @@ export function makeSelfSignedCert(hosts: string[], now = new Date()): SelfCert 
   const alg = seq(oid(OID_ECDSA_SHA256));
   const name = seq(tlv(0x31, seq(oid(OID_CN), tlv(0x0c, Buffer.from('WifiTalkie Hub', 'utf8')))));
   const notBefore = new Date(now.getTime() - 24 * 3600 * 1000);
-  const notAfter = new Date(now.getTime() + VALID_DAYS * 24 * 3600 * 1000);
+  const notAfter = new Date(now.getTime() + validDays * 24 * 3600 * 1000);
   const altNames: Buffer[] = [tlv(0x82, Buffer.from('localhost', 'ascii'))];
   const seen = new Set<string>(['localhost']);
   for (const host of ['127.0.0.1', ...hosts]) {
@@ -151,7 +157,10 @@ export function loadOrMakeCert(dataDir: string, ip: string, extraHosts: string[]
     try {
       const certPem = readFileSync(certFile, 'utf8');
       const x = new X509Certificate(certPem);
-      const fresh = new Date(x.validTo).getTime() - Date.now() > RENEW_BEFORE_MS;
+      const until = new Date(x.validTo).getTime();
+      const fresh =
+        until - Date.now() > RENEW_BEFORE_MS &&
+        until - new Date(x.validFrom).getTime() <= MAX_VALID_MS;
       if (fresh && hosts.every((h) => covers(x, h))) {
         return {
           keyPem: readFileSync(keyFile, 'utf8'),

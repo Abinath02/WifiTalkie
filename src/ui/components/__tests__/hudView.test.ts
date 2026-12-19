@@ -38,6 +38,7 @@ describe('signal', () => {
     ).toEqual({ level: 'good', bars: 3, label: 'Good', detail: '-62 dBm · 5 GHz · 433 Mbps' });
     expect(signalView({ connected: false }).bars).toBe(0);
     expect(signalView({ connected: false }).label).toBe('No Wi-Fi');
+    expect(signalView({ connected: true }).label).toBe('On Wi-Fi');
   });
 });
 
