@@ -1181,3 +1181,20 @@ Running record of significant architectural, tooling, and platform decisions.
   - The map view and SOS on the phone-served console (same data builder as the laptop, not exercised here).
   - A long run, battery use with the console open, several consoles at once.
   - The phone's own Talk panel shows "talking" while a console talks with its identity; no separate notice yet.
+
+## ADR-054: iOS Engine Core in Swift (`ios-core`, roadmap step 17, first slice)
+
+- **Context**: iOS is the last roadmap step. The user chose full parity, **code only for now** (no Mac, no EAS build, no iPhone test yet), and a Swift toolchain on Windows so the platform-free part can be compiled and tested. Five PRs are planned: `ios-core` (this one), `ios-runtime` (Network.framework, Expo module), `ios-audio`, `ios-features`, and the JS / `app.json` side.
+- **Decision**:
+  - **A Swift package, `modules/wt-engine/ios/WtEngineCore`**, is the twin of the Kotlin `engine/core`: packet codec, HKDF / AES-GCM envelope, replay window, room keyring, session records, floor reducer, jitter buffer and voice gate, discovery record, peer table, TCP frame assembler, `EngineCore`, hub relay, voice scheduler and statistics, engine state machine, man-down, console login guard and voice, blackbox and blob stores, map file probe. It imports Foundation and the crypto library only: no UIKit, AVFoundation or Network.
+  - **CryptoKit on Apple, swift-crypto elsewhere.** Sources use `#if canImport(CryptoKit)`. `apple/swift-crypto` (3.x, pinned in `Package.resolved`) has the same API and is linked only on Windows and Linux.
+  - **Errors are values.** Swift traps on a bad index or an overflow and the app dies, where Kotlin could catch. So decoders return `Result`, counters use wrapping arithmetic, and the tests feed random and mutated input to every parser of network bytes.
+  - **Sockets stay out.** `WsFraming.swift` is only the RFC 6455 framing half of `WsConnection.kt`; its socket half, `SelfCert.kt` and the console server belong to later slices.
+  - The module is **not wired into the app**: `expo-module.config.json` still lists Android only, so this changes nothing in the Android build.
+- **Running the tests on Windows**: Swift 6.4.4 plus the Visual Studio "Desktop development with C++" workload, from a VS x64 environment: `swift test`. VS 2026 (MSVC 14.52) headers refuse Swift's Clang 21, so there it also needs Microsoft's override: `-Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH -Xcc -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH`. It matters only to BoringSSL's C++ files in swift-crypto.
+- **Tests**: XCTest 66/66 on Windows x64 (debug). Against the shared `spec/vectors`: `packets.json` (9 valid, 22 malformed), `crypto.json` packet AEAD, `envelope_random.json` (300 sealed, 100 negative, 40 records), `session.json` records, `floor.json` (11 scenarios), `floor_traces.json` (310 traces). Three engines on a simulated network, 200 seeds each: in-order voice with duplicates, contention with 20% loss (both press orders), every STOP lost; no (subkey, nonce) pair sealed twice. 15,000 random or mutated datagrams, 5,000 junk streams, a 5,000-packet flood against the table caps. Ports of the Kotlin jitter buffer, voice gate, decimator and cue tests; shorter tests for the other parts. jest 379/379 and tsc unchanged.
+- **Not verified**:
+  - **Nothing was built for iOS.** The `CryptoKit` branch has never been compiled, and no code ran on an iPhone, a simulator or a Mac.
+  - No iPhone to Android exchange. The same bytes as the shared vectors is the evidence for compatibility so far.
+  - `EngineSimTest` scenarios 4 to 8 (late joiner, drop reasons, rotation near the limit with old replays, repeat-3) are not ported as simulations; unit tests cover parts of them.
+  - Speed and memory on a phone; HS1/HS2/HS3 handshake vectors (the handshake runs in JS).
