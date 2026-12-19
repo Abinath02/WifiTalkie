@@ -132,7 +132,9 @@ class TcpLinkManager(
     @Volatile var lastPingMs: Long = 0L
     @Volatile var readerThread: Thread? = null
     @Volatile var writerThread: Thread? = null
-    val closeEmitted = AtomicBoolean(false)
+    val closeLock = Any()
+    /** Set once by the first closer, under [closeLock]. */
+    var closeClaimed: Boolean = false
 
     fun wakePhaseWaiter() {
       synchronized(phaseMonitor) {
@@ -425,8 +427,14 @@ class TcpLinkManager(
     closeLinkInternal(link, reason, fatal = false, timeout = false)
   }
 
+  /**
+   * Not `values.toList()`: for a size of 1 Kotlin takes `iterator().next()`, which throws when that
+   * link is removed in between.
+   */
+  private fun snapshotLinks(): List<ActiveLink> = ArrayList(activeLinks.values)
+
   fun closeAllLinks(reason: String) {
-    val snapshot = activeLinks.values.toList()
+    val snapshot = snapshotLinks()
     for (link in snapshot) {
       closeLinkInternal(link, reason, fatal = false, timeout = false)
     }
@@ -443,7 +451,7 @@ class TcpLinkManager(
       boundPort = 0
       acceptToJoin = acceptThread
       acceptThread = null
-      linksSnapshot = activeLinks.values.toList()
+      linksSnapshot = snapshotLinks()
       activeLinks.clear()
       policy.clearActive()
     }
@@ -834,18 +842,25 @@ class TcpLinkManager(
     }
   }
 
+  /**
+   * Closing the socket wakes the link's own reader, which then closes the link too. The first caller
+   * decides the reason and the counters. Any other caller waits until the link is gone and reported,
+   * so a replaced link is always reported closed before its successor is established.
+   */
   private fun closeLinkInternal(
     link: ActiveLink,
     reason: String,
     fatal: Boolean,
     timeout: Boolean
   ) {
-    val wasEstablished = link.established
-    val peerId = link.authenticatedPeerIdHex ?: link.claimedPeerIdHex
-    link.closeResources()
-    activeLinks.remove(link.linkId)
-    policy.removeLink(link.linkId, fatal = fatal, timeout = timeout)
-    if (link.closeEmitted.compareAndSet(false, true)) {
+    synchronized(link.closeLock) {
+      if (link.closeClaimed) return
+      link.closeClaimed = true
+      val wasEstablished = link.established
+      val peerId = link.authenticatedPeerIdHex ?: link.claimedPeerIdHex
+      link.closeResources()
+      activeLinks.remove(link.linkId)
+      policy.removeLink(link.linkId, fatal = fatal, timeout = timeout)
       safeEmit(
         TcpManagerEvent.LinkClosed(
           linkId = link.linkId,
