@@ -11,6 +11,7 @@ import com.abinath.wifitalkie.wtengine.engine.core.net.UdpSendResult
 import com.abinath.wifitalkie.wtengine.engine.core.net.VoiceRxStatsTracker
 import com.abinath.wifitalkie.wtengine.engine.core.protocol.FloorPriority
 import com.abinath.wifitalkie.wtengine.engine.core.protocol.ProtocolHelpers
+import com.abinath.wifitalkie.wtengine.engine.core.session.OpenResult
 import com.abinath.wifitalkie.wtengine.engine.core.session.SealResult
 import com.abinath.wifitalkie.wtengine.engine.core.session.SecureChannel
 import com.abinath.wifitalkie.wtengine.engine.core.session.SessionConstants
@@ -22,7 +23,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.DataInputStream
 import java.net.Socket
+import java.nio.ByteBuffer
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -580,6 +583,162 @@ class TcpLinkRelayAndLivenessTest {
     } finally {
       client.stop()
       server.stop()
+    }
+  }
+
+  @Test
+  fun oneWayTrafficKeepsHealthyLinkAliveBeyondMultipleIntervals() {
+    val wallClock = EngineClock { System.currentTimeMillis() }
+    val serverLinkIdRef = AtomicReference<String?>(null)
+    val clientOpened = CountDownLatch(1)
+    val closedReasons = CopyOnWriteArrayList<String>()
+    val serverMsgs = CopyOnWriteArrayList<ByteArray>()
+    val server = TcpLinkManager(
+      clock = wallClock,
+      onEvent = { ev ->
+        when (ev) {
+          is TcpManagerEvent.LinkOpened -> serverLinkIdRef.set(ev.linkId)
+          is TcpManagerEvent.MessageReceived -> serverMsgs.add(ev.message)
+          is TcpManagerEvent.LinkClosed -> closedReasons.add("server ${ev.reason}")
+          else -> Unit
+        }
+      },
+      socketReadPollMs = 50,
+      keepaliveIdleMs = 400L
+    )
+    val client = TcpLinkManager(
+      clock = wallClock,
+      onEvent = { ev ->
+        when (ev) {
+          is TcpManagerEvent.LinkOpened -> clientOpened.countDown()
+          is TcpManagerEvent.LinkClosed -> closedReasons.add("client ${ev.reason}")
+          else -> Unit
+        }
+      },
+      socketReadPollMs = 50,
+      keepaliveIdleMs = 400L
+    )
+
+    val port = server.start(0)
+    client.start(0)
+    try {
+      val peerA = makePeerIdHex(91)
+      val peerB = makePeerIdHex(92)
+      val cRes = client.connectLink("127.0.0.1", port, peerB) as TcpConnectResult.Ok
+      assertTrue(clientOpened.await(2, TimeUnit.SECONDS))
+      awaitCondition { serverLinkIdRef.get() != null }
+      val k1 = ByteArray(32) { i -> ((i * 73 + 11) and 0xFF).toByte() }
+      val k2 = ByteArray(32) { i -> ((i * 41 + 29) and 0xFF).toByte() }
+      assertEquals(TcpLinkActionResult.Ok, client.setSessionKeys(cRes.linkId, "initiator", k1, k2, peerB))
+      assertEquals(
+        TcpLinkActionResult.Ok,
+        server.setSessionKeys(serverLinkIdRef.get()!!, "responder", k2, k1, peerA)
+      )
+
+      // Far more than one message per idle period, for five periods; the server never sends one.
+      for (i in 0 until 20) {
+        client.sendMessage(cRes.linkId, byteArrayOf(i.toByte()))
+        Thread.sleep(100)
+      }
+      assertEquals(emptyList<String>(), closedReasons.toList())
+      awaitCondition { serverMsgs.size == 20 }
+    } finally {
+      client.stop()
+      server.stop()
+    }
+  }
+
+  /**
+   * Runs a manager against a bare socket that counts the pings it gets. `body` gets the manager, the
+   * link id and the two counters (pings, application messages).
+   */
+  private fun withRawPeer(
+    idleMs: Long,
+    answerPings: Boolean,
+    closedReason: AtomicReference<String?>,
+    body: (TcpLinkManager, String, AtomicLong, AtomicLong) -> Unit
+  ) {
+    val kC2S = ByteArray(32) { i -> (0x10 + i).toByte() }
+    val kS2C = ByteArray(32) { i -> (0x90 + i).toByte() }
+    val linkIdRef = AtomicReference<String?>(null)
+    val pings = AtomicLong()
+    val messages = AtomicLong()
+    val server = TcpLinkManager(
+      clock = EngineClock { System.currentTimeMillis() },
+      onEvent = { ev ->
+        when (ev) {
+          is TcpManagerEvent.LinkOpened -> linkIdRef.set(ev.linkId)
+          is TcpManagerEvent.LinkClosed -> closedReason.set(ev.reason)
+          else -> Unit
+        }
+      },
+      socketReadPollMs = 50,
+      keepaliveIdleMs = idleMs
+    )
+    val port = server.start(0)
+    try {
+      Socket("127.0.0.1", port).use { sock ->
+        sock.tcpNoDelay = true
+        awaitCondition { linkIdRef.get() != null }
+        val chan = SecureChannel(sendKey = kC2S, recvKey = kS2C)
+        val reader = Thread {
+          runCatching {
+            val input = DataInputStream(sock.getInputStream())
+            while (true) {
+              val header = ByteArray(SessionConstants.SESSION_FRAME_HEADER_SIZE)
+              input.readFully(header)
+              val record = ByteArray(ByteBuffer.wrap(header, 2, 4).int)
+              input.readFully(record)
+              val inner = (chan.open(header + record) as OpenResult.Opened).message
+              if (inner[0] == 0x01.toByte()) messages.incrementAndGet()
+              if (inner[0] == 0x00.toByte()) {
+                pings.incrementAndGet()
+                if (answerPings) {
+                  val pong = chan.seal(byteArrayOf(0x02)) as SealResult.Ok
+                  pong.frames.forEach { sock.getOutputStream().write(it) }
+                }
+              }
+            }
+          }
+        }
+        reader.isDaemon = true
+        reader.start()
+        assertEquals(
+          TcpLinkActionResult.Ok,
+          server.setSessionKeys(linkIdRef.get()!!, "responder", kS2C, kC2S, makePeerIdHex(7))
+        )
+        body(server, linkIdRef.get()!!, pings, messages)
+      }
+    } finally {
+      server.stop()
+    }
+  }
+
+  @Test
+  fun silentPeerIsPingedOnceWhileSendingThenClosed() {
+    val closedReason = AtomicReference<String?>(null)
+    withRawPeer(idleMs = 400L, answerPings = false, closedReason = closedReason) { server, linkId, pings, messages ->
+      val deadline = System.currentTimeMillis() + 5_000L
+      while (closedReason.get() == null && System.currentTimeMillis() < deadline) {
+        server.sendMessage(linkId, byteArrayOf(0x41))
+        Thread.sleep(50)
+      }
+      assertEquals(TcpLinkManager.REASON_KEEPALIVE_TIMEOUT, closedReason.get())
+      assertTrue(messages.get() > 0L)
+      assertEquals(1L, pings.get())
+    }
+  }
+
+  @Test
+  fun idleLinkIsPingedAtMostOncePerIdlePeriod() {
+    val closedReason = AtomicReference<String?>(null)
+    val t0 = System.currentTimeMillis()
+    withRawPeer(idleMs = 200L, answerPings = true, closedReason = closedReason) { _, _, pings, _ ->
+      Thread.sleep(1_500)
+      val seen = pings.get()
+      assertEquals(null, closedReason.get())
+      assertTrue("pings=$seen", seen > 1L)
+      assertTrue("pings=$seen", seen <= (System.currentTimeMillis() - t0) / 200L)
     }
   }
 }

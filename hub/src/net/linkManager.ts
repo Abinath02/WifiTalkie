@@ -6,7 +6,8 @@
  *   RECORD frames that arrive before keys are installed wait in a queue (the Kotlin responder pauses
  *   its socket reads instead; the effect is the same).
  * - ESTABLISHED: SecureChannel records; inner tag 0x00 = keepalive ping, 0x02 = pong,
- *   0x01 || payload = app message. Idle 60 s -> ping, 120 s without rx -> close.
+ *   0x01 || payload = app message. 60 s without rx -> one ping, 120 s without rx -> close. What
+ *   this side sends does not count: it says nothing about the peer (ADR-056).
  * - One established link per peer: a newer authenticated link replaces the older one (ADR-027).
  */
 import { createServer, Socket, type Server } from 'node:net';
@@ -61,7 +62,7 @@ interface Link {
   pendingRecords: Uint8Array[];
   rx: Buffer;
   lastRxMs: number;
-  lastTxMs: number;
+  lastPingMs: number;
   openedMs: number;
   closed: boolean;
 }
@@ -192,7 +193,6 @@ export class LinkManager {
     link.channel = new SecureChannel({ sendKey, recvKey });
     link.peerIdHex = resolved;
     link.lastRxMs = this.nowMs();
-    link.lastTxMs = this.nowMs();
     this.emit({ type: 'linkEstablished', linkId, peerIdHex: resolved });
     const queued = link.pendingRecords.splice(0);
     for (const rec of queued) {
@@ -256,7 +256,7 @@ export class LinkManager {
       pendingRecords: [],
       rx: Buffer.alloc(0),
       lastRxMs: now,
-      lastTxMs: now,
+      lastPingMs: now,
       openedMs: now,
       closed: false,
     };
@@ -354,7 +354,6 @@ export class LinkManager {
 
   private write(link: Link, bytes: Uint8Array): void {
     if (link.closed) return;
-    link.lastTxMs = this.nowMs();
     link.socket.write(bytes);
   }
 
@@ -369,7 +368,8 @@ export class LinkManager {
       }
       if (now - link.lastRxMs >= this.keepaliveIdleMs * KEEPALIVE_MAX_MISSED) {
         this.close(link, 'KEEPALIVE_TIMEOUT');
-      } else if (now - Math.max(link.lastRxMs, link.lastTxMs) >= this.keepaliveIdleMs) {
+      } else if (now - Math.max(link.lastRxMs, link.lastPingMs) >= this.keepaliveIdleMs) {
+        link.lastPingMs = now;
         this.sealAndWrite(link, Uint8Array.of(TAG_PING));
       }
     }

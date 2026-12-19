@@ -1,5 +1,7 @@
 import { connect as tcpConnect } from 'node:net';
 
+import { SecureChannel } from '../../../src/core/session/channel';
+import { SESSION_FRAME_HEADER_SIZE } from '../../../src/core/session/types';
 import { LinkManager, type LinkEvent } from '../net/linkManager';
 
 function waitFor<T>(fn: () => T | undefined | null | false, ms = 4000): Promise<T> {
@@ -46,6 +48,34 @@ async function establish(a: ReturnType<typeof rig>, b: ReturnType<typeof rig>, p
   return { aLinkId: res.linkId, bLinkId };
 }
 
+/** A bare socket on the other end of an established link; counts the keepalive pings it gets. */
+async function rawPeer(a: ReturnType<typeof rig>, port: number, answerPings: boolean) {
+  const chan = new SecureChannel({ sendKey: K2, recvKey: K1 });
+  const got = { pings: 0, messages: 0 };
+  const sock = tcpConnect(port, '127.0.0.1');
+  sock.on('error', () => undefined);
+  let rx = Buffer.alloc(0);
+  sock.on('data', (chunk: Buffer) => {
+    rx = Buffer.concat([rx, chunk]);
+    while (rx.length >= SESSION_FRAME_HEADER_SIZE) {
+      const total = SESSION_FRAME_HEADER_SIZE + rx.readUInt32BE(2);
+      if (rx.length < total) return;
+      const res = chan.open(new Uint8Array(rx.subarray(0, total)));
+      rx = rx.subarray(total);
+      if (!res.ok || !res.message) throw new Error('raw peer could not open a record');
+      if (res.message[0] === 0x01) got.messages += 1;
+      if (res.message[0] !== 0x00) continue;
+      got.pings += 1;
+      if (!answerPings) continue;
+      const pong = chan.seal(Uint8Array.of(0x02));
+      if (pong.ok) for (const f of pong.frames) sock.write(f);
+    }
+  });
+  const opened = await waitFor(() => a.events.find((e) => e.type === 'linkOpened'));
+  expect(a.mgr.setSessionKeys(opened.linkId, 'responder', K1, K2, PEER_B)).toEqual({ ok: true });
+  return { linkId: opened.linkId, got, sock };
+}
+
 describe('hub TCP link manager', () => {
   const rigs: ReturnType<typeof rig>[] = [];
   afterEach(() => {
@@ -87,6 +117,49 @@ describe('hub TCP link manager', () => {
     expect(a.events.some((e) => e.type === 'linkClosed')).toBe(false);
     b.mgr.stop();
     await waitFor(() => a.events.find((e) => e.type === 'linkClosed'), 4000);
+  });
+
+  it('keeps a healthy link up when only this side sends', async () => {
+    const a = rig(400);
+    const b = rig(400);
+    rigs.push(a, b);
+    await a.mgr.start(0, '127.0.0.1');
+    const port = await b.mgr.start(0, '127.0.0.1');
+    const { aLinkId } = await establish(a, b, port);
+    // Far more than one message per idle period, for five periods; b never sends a message.
+    for (let i = 0; i < 20; i++) {
+      a.mgr.sendMessage(aLinkId, Uint8Array.of(2, i));
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    expect([...a.events, ...b.events].filter((e) => e.type === 'linkClosed')).toEqual([]);
+    await waitFor(() => b.events.filter((e) => e.type === 'linkMessage').length === 20);
+  });
+
+  it('pings a silent peer once while sending, then closes the link', async () => {
+    const a = rig(400);
+    rigs.push(a);
+    const port = await a.mgr.start(0, '127.0.0.1');
+    const peer = await rawPeer(a, port, false);
+    const sender = setInterval(() => a.mgr.sendMessage(peer.linkId, Uint8Array.of(2)), 50);
+    const closed = await waitFor(() => a.events.find((e) => e.type === 'linkClosed'));
+    clearInterval(sender);
+    expect(closed.type === 'linkClosed' && closed.reason).toBe('KEEPALIVE_TIMEOUT');
+    await waitFor(() => peer.sock.destroyed);
+    expect(peer.got.messages).toBeGreaterThan(0);
+    expect(peer.got.pings).toBe(1);
+  });
+
+  it('pings an idle link at most once per idle period', async () => {
+    const a = rig(200);
+    rigs.push(a);
+    const port = await a.mgr.start(0, '127.0.0.1');
+    const t0 = Date.now();
+    const peer = await rawPeer(a, port, true);
+    await new Promise((r) => setTimeout(r, 1_500));
+    const pings = peer.got.pings;
+    expect(pings).toBeGreaterThan(1);
+    expect(pings).toBeLessThanOrEqual((Date.now() - t0) / 200);
+    peer.sock.destroy();
   });
 
   it('a newer established link for the same peer replaces the older one', async () => {
