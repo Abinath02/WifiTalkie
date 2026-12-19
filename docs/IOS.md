@@ -20,7 +20,7 @@ You need an iPhone with iOS 16.4 or newer, a USB cable, and an Apple ID. A separ
 4. On the iPhone: **Settings → General → VPN & Device Management →** your Apple ID **→ Trust**.
 5. On the iPhone: **Settings → Privacy & Security → Developer Mode → On**, then restart it. The entry appears only after the first install.
 
-With a free Apple ID the app stops opening after **7 days**; install it again the same way (Sideloadly can also refresh it by itself). The team data on the phone stays if you do not delete the app.
+With a free Apple ID the app stops opening after **7 days**; install it again the same way (Sideloadly can also refresh it by itself). Installing over the old app keeps everything.
 
 ## 3. First start
 
@@ -36,4 +36,5 @@ Allow **Local Network** when iOS asks, or the phone finds nobody. If you tapped 
 - **Web console**: the browser must be on the same Wi-Fi. It warns about the certificate the first time, as with an Android phone.
 - **Signal strength** is not shown; iOS keeps it from apps.
 - **Recorded talks, files and map files** stay out of iCloud backups. Deleting the app deletes them.
+- **If you delete the app**, messages and files are gone, but iOS keeps the team keys. After a new install the phone is still in the team. Connect to a teammate once before you write in the chat.
 - There is no Battery saver switch; it controls a Wi-Fi setting only Android has.
