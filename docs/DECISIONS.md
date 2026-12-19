@@ -1248,9 +1248,9 @@ Running record of significant architectural, tooling, and platform decisions.
   - A burst whose speaker is lost (phone call) is given up after 2 s, so VOX and the statistics do not wait for it.
   - The Battery saver switch is hidden on iOS: it controls Android's Wi-Fi lock. It and the battery settings button are listed as `ANDROID_ONLY` in `iosBridgeParity.test.ts`.
 - **Tests**: On Windows, `swift test` 130/130; 24 of them are new and run the voice path on simulated sound hardware, two whole phones included. Ten deliberate bugs: eight caught, two harmless. On the GitHub Mac:
-    - The app compiles and links for iPhone, with the noise weights and the background mode in the `.ipa`.
-    - **Apple's Opus and libopus understand each other.** iOS decodes packets made by libopus (both SILK and CELT; kept as a test). Packets made by Apple's encoder on the Mac were decoded once by hand with libopus in Chromium: right pitch, level and length.
-    - jest 384/384 and tsc on the PC.
+  - The app compiles and links for iPhone, with the noise weights and the background mode in the `.ipa`.
+  - **Apple's Opus and libopus understand each other.** iOS decodes packets made by libopus (both SILK and CELT; kept as a test). Packets made by Apple's encoder on the Mac were decoded once by hand with libopus in Chromium: right pitch, level and length.
+  - jest 384/384 and tsc on the PC.
 - **Not verified**: everything that needs a phone.
   - The microphone and the speaker have never been opened by this code. Start delay, loudness and voice quality are unknown.
   - Staying reachable in the background and with the screen locked; battery use while online.
