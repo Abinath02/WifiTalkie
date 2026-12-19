@@ -82,8 +82,6 @@
       XCTAssertEqual(mean, 60, accuracy: 30, "about 24 kbit/s")
       let pcm = try packets.map { try XCTUnwrap(decoder.decode($0)) }
       expectTone(Array(pcm.dropFirst(3).joined()), 440, "own packets")
-      // PROBE: printed once to check these packets with libopus by hand.
-      print("::notice title=opus::" + packets.prefix(30).map { toHex($0) }.joined(separator: " "))
     }
 
     func testBrokenPacketsDoNotEndTheBurst() throws {

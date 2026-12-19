@@ -34,6 +34,9 @@ Pod::Spec.new do |s|
   s.pod_target_xcconfig = {
     'DEFINES_MODULE' => 'YES',
     'SWIFT_COMPILATION_MODE' => 'wholemodule',
+    # RNNoise writes #include "stdlib.h". Xcode's header map ignores case and would answer with
+    # folly's Stdlib.h from another pod.
+    'USE_HEADERMAP' => 'NO',
     # As in android/src/main/cpp/CMakeLists.txt.
     'GCC_PREPROCESSOR_DEFINITIONS' => '$(inherited) USE_WEIGHTS_FILE=1 DISABLE_DEBUG_FLOAT=1 RNNOISE_BUILD=1',
     'HEADER_SEARCH_PATHS' => '$(inherited) "$(PODS_TARGET_SRCROOT)/Rnnoise/include" "$(PODS_TARGET_SRCROOT)/Rnnoise/src"'
