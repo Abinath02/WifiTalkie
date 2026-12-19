@@ -159,7 +159,7 @@
       var identity: sec_identity_t?
       if let cert {
         identity = TlsIdentity.make(cert)
-        guard identity != nil else { throw XCTSkip("this Mac's keychain does not take the key") }
+        guard identity != nil else { throw XCTSkip("no identity on a Mac: \(TlsIdentity.lastStatus)") }
       }
       let q = RealQueue()
       let server = ConsoleServer(

@@ -12,7 +12,8 @@ import Foundation
 
 public struct SelfCert {
   private static let dayMs: Int64 = 24 * 3_600 * 1_000
-  private static let validDays: Int64 = 825
+  /// Apple's browsers refuse certificates valid for more than 825 days in all.
+  private static let validDays: Int64 = 820
   private static let renewBeforeMs = 30 * dayMs
 
   /// ANSI X9.63, what SecKeyCreateWithData takes.

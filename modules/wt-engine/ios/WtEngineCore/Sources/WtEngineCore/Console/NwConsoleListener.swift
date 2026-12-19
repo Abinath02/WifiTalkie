@@ -103,6 +103,8 @@
 
   public enum TlsIdentity {
     private static let label = "WifiTalkie console"
+    /// Of the last keychain call, for diagnosis.
+    static private(set) var lastStatus = errSecSuccess
 
     /// iOS hands out identities only from the keychain, so key and certificate are put there.
     public static func make(_ cert: SelfCert) -> sec_identity_t? {
@@ -124,16 +126,15 @@
         ],
       ]
       for item in items {
-        let status = SecItemAdd(item as CFDictionary, nil)
-        guard status == errSecSuccess || status == errSecDuplicateItem else { return nil }
+        lastStatus = SecItemAdd(item as CFDictionary, nil)
+        guard lastStatus == errSecSuccess || lastStatus == errSecDuplicateItem else { return nil }
       }
       let query: [CFString: Any] = [
         kSecClass: kSecClassIdentity, kSecMatchLimit: kSecMatchLimitAll, kSecReturnRef: true,
       ]
       var found: CFTypeRef?
-      guard SecItemCopyMatching(query as CFDictionary, &found) == errSecSuccess, let all = found as? [SecIdentity] else {
-        return nil
-      }
+      lastStatus = SecItemCopyMatching(query as CFDictionary, &found)
+      guard lastStatus == errSecSuccess, let all = found as? [SecIdentity] else { return nil }
       for identity in all {
         var own: SecCertificate?
         if SecIdentityCopyCertificate(identity, &own) == errSecSuccess, let own,

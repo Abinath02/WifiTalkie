@@ -4,6 +4,7 @@ import com.abinath.wifitalkie.wtengine.engine.core.console.LoginGuard
 import com.abinath.wifitalkie.wtengine.engine.core.console.SelfCert
 import com.abinath.wifitalkie.wtengine.engine.core.console.WsConnection
 import java.io.BufferedReader
+import java.io.File
 import java.io.InputStream
 import java.io.InputStreamReader
 import java.net.InetAddress
@@ -278,6 +279,13 @@ class ConsoleServerTest {
       assertFalse(a.fingerprint == c.fingerprint)
       a.x509.verify(a.x509.publicKey)
       assertEquals(95, a.fingerprint.length)
+      // Apple's browsers refuse more than 825 days; a certificate saved by an older app is replaced.
+      val day = 24L * 3600 * 1000
+      assertTrue(a.x509.notAfter.time - a.x509.notBefore.time <= 825 * day)
+      val old = SelfCert.make(listOf("10.0.0.9"), validDays = 825)
+      File(dir, "console-tls.key").writeBytes(old.keyPkcs8)
+      File(dir, "console-tls.crt").writeBytes(old.certDer)
+      assertFalse(old.fingerprint == SelfCert.loadOrMake(dir, "10.0.0.9").fingerprint)
     } finally {
       dir.deleteRecursively()
     }
