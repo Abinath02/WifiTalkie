@@ -9,7 +9,7 @@ import { startMembersAutoRefresh, useMembersStore } from '../../state/useMembers
 import { useVoiceStore } from '../../state/useVoiceStore';
 import { colors, radii, spacing, typography } from '../theme';
 import { deriveChannelChips } from './channelsView';
-import { deriveTalkView, FLOOR_NOTICE_MS, type TalkTone } from './talkView';
+import { deriveTalkView, FLOOR_NOTICE_MS, onlineErrorText, type TalkTone } from './talkView';
 
 const TONE_COLORS: Record<TalkTone, { fill: string; ring: string; text: string }> = {
   offline: { fill: colors.surfaceElevated, ring: colors.border, text: colors.textMuted },
@@ -24,11 +24,13 @@ const TONE_COLORS: Record<TalkTone, { fill: string; ring: string; text: string }
 };
 
 /**
- * User-facing push-to-talk: press and hold to talk, release to stop. With more than one
+ * User-facing push-to-talk: press and hold to talk, release to stop. `onHoldChange` lets the screen
+ * stop scrolling meanwhile: a scroll would take the touch away and end the talk. With more than one
  * channel the phone listens and talks on the selected one (ADR-038). Only press/release and the
  * channel choice cross the bridge; audio stays native (ADR-028).
  */
-export function TalkPanel() {
+export function TalkPanel(props: { onHoldChange?: (holding: boolean) => void }) {
+  const { onHoldChange } = props;
   const publicState = useIdentityStore((s) => s.publicState);
   const refreshIdentity = useIdentityStore((s) => s.refresh);
   const engineState = useEngineStore((s) => s.state);
@@ -119,9 +121,15 @@ export function TalkPanel() {
     void selectChannel(next);
   };
 
+  // The button can be switched off while it is held; then no release arrives.
+  useEffect(() => {
+    if (!view.canPress) onHoldChange?.(false);
+  }, [view.canPress, onHoldChange]);
+
   const handlePressIn = () => {
     if (roomId === null || !view.canPress) return;
     pressedRef.current = true;
+    onHoldChange?.(true);
     setNowMs(Date.now());
     void pttDown(roomId).then((res) => {
       setLastPressError(res.ok ? null : res.reason);
@@ -129,6 +137,7 @@ export function TalkPanel() {
   };
 
   const handlePressOut = () => {
+    onHoldChange?.(false);
     if (roomId === null || !pressedRef.current) return;
     pressedRef.current = false;
     void pttUp(roomId);
@@ -148,7 +157,7 @@ export function TalkPanel() {
     await requestLocalNetwork();
     const res = await start();
     if (!res.ok) {
-      setOnlineError(`Could not go online (${res.reason})`);
+      setOnlineError(onlineErrorText(res.reason));
       return;
     }
     const disc = await startDiscovery();

@@ -16,7 +16,7 @@ import { roleLabel } from '../../services/link';
 import { keyDistService } from '../../services/linkSyncInstance';
 import { useIdentityStore } from '../../state/useIdentityStore';
 import { useMembersStore } from '../../state/useMembersStore';
-import { theme } from '../theme';
+import { monoFont, theme } from '../theme';
 import { describeChannelEpochs } from './channelsView';
 import { QrCode } from './QrCode';
 import { QrScanner } from './QrScanner';
@@ -723,9 +723,9 @@ const styles = StyleSheet.create({
   muted: { ...typography.body, color: colors.textSecondary },
   hint: { ...typography.body, fontSize: 13, color: colors.textMuted, marginTop: spacing.xs },
   error: { ...typography.body, fontSize: 13, color: colors.dangerSos, marginTop: spacing.xs },
-  mono: { fontFamily: 'monospace', fontSize: 14, color: colors.accentCyan, marginTop: spacing.xxs },
+  mono: { fontFamily: monoFont, fontSize: 14, color: colors.accentCyan, marginTop: spacing.xxs },
   code: {
-    fontFamily: 'monospace',
+    fontFamily: monoFont,
     fontSize: 12,
     color: colors.textSecondary,
     marginTop: spacing.xxs,
@@ -737,7 +737,7 @@ const styles = StyleSheet.create({
     marginTop: spacing.sm,
   },
   recovery: {
-    fontFamily: 'monospace',
+    fontFamily: monoFont,
     fontSize: 20,
     letterSpacing: 1,
     color: colors.textPrimary,

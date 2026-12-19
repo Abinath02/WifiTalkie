@@ -12,6 +12,10 @@
       "bundleIdentifier": "com.abinath.wifitalkie",
       "infoPlist": {
         "UIBackgroundModes": ["audio"],
+        "NSAppTransportSecurity": {
+          "NSAllowsArbitraryLoads": false,
+          "NSAllowsLocalNetworking": true
+        },
         "NSLocalNetworkUsageDescription": "WifiTalkie finds teammates on the same Wi-Fi and talks to them directly, without the internet.",
         "NSBonjourServices": ["_wifitalkie._tcp"],
         "NSLocationWhenInUseUsageDescription": "WifiTalkie shows your position on the team map, and shares it with your team only if you turn that on.",
@@ -42,15 +46,15 @@
       "predictiveBackGestureEnabled": false
     },
     "plugins": [
-      "expo-secure-store",
+      ["expo-secure-store", { "faceIDPermission": false }],
       "expo-sqlite",
       "expo-asset",
       "./plugins/withReleaseSigning",
       [
         "expo-camera",
         {
-          "cameraPermission": "WifiTalkie uses the camera to scan team QR codes.",
-          "microphonePermission": "WifiTalkie uses the microphone when you hold the talk button.",
+          "cameraPermission": "WifiTalkie uses the camera to scan team QR codes and to take photos you send.",
+          "microphonePermission": "WifiTalkie uses the microphone to send your voice to your team while you talk.",
           "recordAudioAndroid": false
         }
       ],

@@ -10,6 +10,14 @@ function fullKey(key: string): string {
 }
 
 /**
+ * iOS: the app works in the background with the screen locked, where the default class cannot be
+ * read. The keys stay on this phone and out of backups. Android ignores this.
+ */
+const OPTIONS: SecureStore.SecureStoreOptions = {
+  keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY,
+};
+
+/**
  * SecretStore implementation over expo-secure-store.
  * Stores raw binary blobs as unpadded base64url strings under key prefix "wt1.".
  * No biometric gating in v1 (see docs/DECISIONS.md ADR-012).
@@ -29,7 +37,7 @@ export const expoSecureStore: SecretStore = {
   },
 
   async set(key: string, value: Uint8Array): Promise<void> {
-    await SecureStore.setItemAsync(fullKey(key), base64UrlEncode(value));
+    await SecureStore.setItemAsync(fullKey(key), base64UrlEncode(value), OPTIONS);
   },
 
   async delete(key: string): Promise<void> {

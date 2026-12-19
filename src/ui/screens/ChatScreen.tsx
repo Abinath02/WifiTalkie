@@ -31,6 +31,7 @@ import { authorLabel, formatMessageTime, sendableText } from '../components/chat
 import { EmptyState } from '../components/EmptyState';
 import { FileBubble } from '../components/FileBubble';
 import { pickFile, type PickSource } from '../components/filePicker';
+import { useAfterSheet } from '../components/useAfterSheet';
 import type { RootTabParamList } from '../navigation/AppNavigator';
 import { theme } from '../theme';
 
@@ -70,6 +71,7 @@ export function ChatScreen() {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [keyboardHeight, setKeyboardHeight] = useState(0);
   const [attachOpen, setAttachOpen] = useState(false);
+  const attachSheet = useAfterSheet();
   const preparing = useFilesStore((s) => s.preparing);
   const fileError = useFilesStore((s) => s.lastError);
   const setPreparing = useFilesStore((s) => s.setPreparing);
@@ -151,11 +153,13 @@ export function ChatScreen() {
 
   // The draft becomes the caption; keep room for the file marker in the entry.
   const onAttach = async (source: PickSource) => {
-    setAttachOpen(false);
     const picked = await pickFile(source);
     if (!picked.ok) {
       if (picked.reason === 'denied') {
-        setPreparing(false, 'Camera permission is needed to take a photo.');
+        setPreparing(
+          false,
+          'Camera access is off for WifiTalkie. Turn it on in the phone settings.'
+        );
       } else if (picked.reason === 'error') {
         setPreparing(false, 'Could not open the picker.');
       }
@@ -224,6 +228,8 @@ export function ChatScreen() {
           contentContainerStyle={styles.listContent}
           data={messages}
           inverted
+          // An iPhone keyboard has no key to close it.
+          keyboardDismissMode={Platform.OS === 'ios' ? 'on-drag' : 'none'}
           keyExtractor={(m) => `${m.authorPeerId}:${m.seq}`}
           renderItem={renderItem}
           onEndReached={() => void loadOlder()}
@@ -261,7 +267,7 @@ export function ChatScreen() {
             size={24}
             color={theme.colors.accentCyan}
           />
-        </Pressable>{' '}
+        </Pressable>
         <TextInput
           style={styles.input}
           value={draft}
@@ -291,6 +297,7 @@ export function ChatScreen() {
         transparent
         animationType="slide"
         onRequestClose={() => setAttachOpen(false)}
+        onDismiss={attachSheet.onDismiss}
       >
         <Pressable style={styles.sheetBackdrop} onPress={() => setAttachOpen(false)}>
           <View
@@ -301,7 +308,10 @@ export function ChatScreen() {
               <Pressable
                 key={o.source}
                 accessibilityRole="button"
-                onPress={() => void onAttach(o.source)}
+                onPress={() => {
+                  setAttachOpen(false);
+                  attachSheet.afterClose(() => void onAttach(o.source));
+                }}
                 style={({ pressed }) => [styles.sheetRow, pressed && styles.pressed]}
                 testID={`chat-attach-${o.source}`}
               >

@@ -456,7 +456,7 @@ export class ChatService {
     if (!ownOk) {
       return chatErr(
         'OWN_HEAD_UNKNOWN',
-        'Local database was reset while identity keys survived. Sync with a peer or explicitly override before sending.'
+        'The app was reinstalled, so your earlier messages are missing here. Connect to a teammate once, then send again.'
       );
     }
 

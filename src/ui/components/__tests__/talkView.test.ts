@@ -1,4 +1,10 @@
-import { deriveTalkView, FLOOR_NOTICE_MS, holderLabel, type TalkViewInput } from '../talkView';
+import {
+  deriveTalkView,
+  FLOOR_NOTICE_MS,
+  holderLabel,
+  onlineErrorText,
+  type TalkViewInput,
+} from '../talkView';
 
 const base: TalkViewInput = {
   engineState: 'RUNNING',
@@ -89,6 +95,11 @@ describe('deriveTalkView', () => {
     expect(
       deriveTalkView({ ...base, notice: { roomId: 1, kind: 'floor_lost', atMs: 9_500 } }).title
     ).toBe('Interrupted');
+  });
+
+  it('says how to turn the microphone on', () => {
+    expect(onlineErrorText('PERMISSION_RECORD_AUDIO_DENIED')).toContain('phone settings');
+    expect(onlineErrorText('NO_WIFI')).toBe('Could not go online (NO_WIFI)');
   });
 
   it('explains a missing room key', () => {

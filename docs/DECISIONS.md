@@ -1290,3 +1290,22 @@ Running record of significant architectural, tooling, and platform decisions.
   - Notifications and the "I'm OK" button, the siren with the silent switch on, the movement sensor, man-down with a locked screen.
   - The console while the app is in the background, and from Safari.
   - The share sheet, the pickers, offline maps on the screen, playing recorded talks.
+
+## ADR-060: Last iPhone Differences in the App (`ios-finish`, roadmap step 17)
+
+- **Context**: The iPhone engine is complete (ADR-059), but the screens and settings were written for Android. Reading them against the iOS behaviour of React Native and Expo showed several places that would fail on an iPhone.
+- **Decision**:
+  - **Keys on a locked phone**: the default keychain class cannot be read while the screen is locked, and the app works in the background. Keys now use "after first unlock, this device only". They stay out of backups.
+  - **Deleting the app**: iOS deletes the app's data but keeps the keychain, so a new install is the same member of the same team. We keep that, because a free Apple ID makes reinstalling common, and an admin would lose the team's root key otherwise. Two things follow:
+    - The floorSeq counters (ADR-037) moved to the keychain. Without them teammates would take the first talks after a reinstall for old ones and stay silent.
+    - Chat already refuses to write until it has synced with a teammate once. The message now says so in plain words.
+  - **Pickers**: iOS cannot open a picker while a sheet is still closing. Choosing a photo, a file or a map file now waits for the sheet (`useAfterSheet`).
+  - **Keyboard**: Settings and the pin dialog move out of its way, and dragging the chat closes it.
+  - **Holding the talk button** stops the page from scrolling, so a moving finger does not end the talk. This is on Android too.
+  - **Texts**: what to do when the microphone or the camera is switched off; the reasons iOS shows when it asks; a font for codes that iOS has. The Face ID reason is gone, because nothing uses it.
+  - **Plain http** is allowed only on the local network.
+  - CI checks the finished app's settings file (`scripts/ci/ios-plist.py`), because a missing reason text ends the app without a warning.
+- **Tests**:
+  - Windows: `swift test` 152/152; a reinstalled phone is heard, and is not when the counters are put back in the deleted part. jest 393/393.
+  - iPhone simulator: the counters survive in the keychain. The app starts.
+- **Not verified**: nothing here has run on an iPhone. The scroll, keyboard and Settings changes have not run on an Android phone either.

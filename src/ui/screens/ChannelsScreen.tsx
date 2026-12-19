@@ -88,6 +88,7 @@ export function ChannelsScreen() {
   const requestPostNotifications = useEngineStore((s) => s.requestPostNotifications);
   const requestNearbyWifiDevices = useEngineStore((s) => s.requestNearbyWifiDevices);
   const openBatterySettings = useEngineStore((s) => s.openBatterySettings);
+  const [talkHeld, setTalkHeld] = useState(false);
 
   const [cycleReport, setCycleReport] = useState<string | null>(null);
   const [batchReport, setBatchReport] = useState<string | null>(null);
@@ -348,10 +349,11 @@ export function ChannelsScreen() {
       style={styles.screen}
       contentContainerStyle={[styles.content, hasTeam && styles.contentTop]}
       showsVerticalScrollIndicator={false}
+      scrollEnabled={!talkHeld}
     >
       {hasTeam ? <SosPanel /> : null}
       {hasTeam ? <LinkHud /> : null}
-      <TalkPanel />
+      <TalkPanel onHoldChange={setTalkHeld} />
       {hasTeam ? <TeamRadar /> : null}
       {hasTeam && !__DEV__ ? null : (
         <EmptyState

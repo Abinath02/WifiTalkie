@@ -35,7 +35,7 @@ final class EngineHost {
       EngineEnvironment(
         queue: queue, clock: clock, random: SystemRandom(), udp: BsdUdpSocket(queue.raw),
         tcp: NwTcpTransport(queue.raw), discovery: BonjourDiscovery(queue.raw), network: LanWatch(queue.raw),
-        settings: settings, locks: NoLocks(),
+        settings: settings, counters: KeychainSettings(service: "wt.counters"), locks: NoLocks(),
         features: EngineFeatures(
           blackbox: BlackboxStore(dir: DataFolder.url("wt_blackbox")), motion: AppleMotion(queue.raw), alerts: alerts,
           console: AppleConsole(queue.raw, dir: DataFolder.url("wt_console"))),
