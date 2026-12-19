@@ -47,7 +47,10 @@ private let server = ConsoleServer(
 private let listener = queue.raw.sync {
   NwConsoleListener(
     ip: "127.0.0.1", port: port, identity: identity, queue: queue.raw,
-    onReady: { ok in ok ? print("listening") : fail("the listener did not open") },
+    onReady: { ok in
+      if !ok { fail("the listener did not open") }
+      print("listening")
+    },
     onAccept: { server.accept($0, address: $1, secure: true) })
 }
 dispatchMain()

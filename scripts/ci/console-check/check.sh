@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs main.swift in the booted simulator and opens its page from the Mac with curl.
+# Runs main.swift in an iPhone simulator and opens its page from the Mac with curl.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 core="$here/../../../modules/wt-engine/ios/WtEngineCore/Sources/WtEngineCore"
@@ -16,7 +16,10 @@ PLIST
 find "$core" -name '*.swift' -print0 | xargs -0 xcrun --sdk iphonesimulator swiftc \
   -target arm64-apple-ios16.4-simulator -module-name ConsoleCheck -o "$out/check" "$here/main.swift" \
   -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __entitlements -Xlinker "$out/entitlements.plist"
-xcrun simctl spawn booted "$out/check" "$port" "$out/cert.der" > "$out/log" 2>&1 &
+device="$(xcrun simctl list devices available | grep -E '^ +iPhone' | grep -oE '[0-9A-F-]{36}' | tail -n 1)"
+xcrun simctl boot "$device"
+xcrun simctl bootstatus "$device" >/dev/null
+xcrun simctl spawn "$device" "$out/check" "$port" "$out/cert.der" > "$out/log" 2>&1 &
 for _ in $(seq 1 30); do
   grep -qE 'listening|error:' "$out/log" && break
   sleep 1

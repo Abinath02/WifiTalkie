@@ -28,6 +28,8 @@ jobs:
       - uses: actions/checkout@v7
       - name: swift test
         run: scripts/ci/annotate.sh "swift test" swift test --package-path modules/wt-engine/ios/WtEngineCore
+      - name: HTTPS with a key from the iOS keychain
+        run: scripts/ci/annotate.sh "console check" scripts/ci/console-check/check.sh
 
   app:
     name: iPhone app
@@ -99,9 +101,6 @@ jobs:
           scripts/ci/annotate.sh "simulator"
           scripts/ci/ios-start.sh build/sim/Build/Products/Release-iphonesimulator/WifiTalkie.app
           com.abinath.wifitalkie build/start.png
-      - name: HTTPS from the iOS keychain
-        if: always()
-        run: scripts/ci/annotate.sh "console check" scripts/ci/console-check/check.sh
       - uses: actions/upload-artifact@v7
         if: always()
         with:
