@@ -1218,3 +1218,13 @@ Running record of significant architectural, tooling, and platform decisions.
   - Everything the adapters do at run time: Bonjour between iPhone and Android, the Local Network prompt, how sockets really die on suspension, the listener port being free at once after a stop.
   - No sound: there is no audio on iOS before `ios-audio`.
   - As on Android, a link that closes marks the teammate as gone from Bonjour; if the teammate's record never changes and no redial succeeds within the peer timeout, they come back only with a new announcement.
+
+## ADR-056: Keepalive Pings Follow What the Peer Sends (`keepalive-one-way`)
+
+- **Context**: An encrypted TCP link sent its idle ping only when nothing was sent **or** received for 60 s, but closed when nothing was **received** for 120 s. If one side kept sending at least once a minute and the other had nothing to say, no ping went out, nobody answered, and a healthy link was closed with `KEEPALIVE_TIMEOUT` and redialled. Found by reading the code while porting to iOS (ADR-055); reproduced on Android's `TcpLinkManager.kt` and the hub's `linkManager.ts` by tests with a short idle time.
+- **Decision**:
+  - A ping goes out when nothing was heard from the peer for 60 s and no ping was sent in that time. What this side sends no longer counts, because it says nothing about the peer. This amends point 2 of ADR-024. The iPhone link manager already works this way, so the second difference listed in ADR-055 is gone.
+  - The close rule is unchanged: 120 s without hearing the peer. A dead peer gets one ping before that.
+  - **Cost**: an idle link still has one exchange of 48 B per 60 s. A link with one-way traffic now has the same exchange on top. The wire format is unchanged, so old and new versions work together; the side that sends needs the fix.
+- **Tests**: on both sides, a link with messages in one direction only stays up for five idle periods (before: closed); a peer that never answers gets exactly one ping while messages are being sent, then `KEEPALIVE_TIMEOUT` (before: no ping); an idle link is pinged at most once per idle period (same before and after). Kotlin 152/152, jest 386/386, tsc, lint and prettier clean.
+- **Not verified**: nothing was run on a phone, and the hub was not run against one. The tests use idle times of 0.2 to 0.4 s on the PC, not the real 60 s. Battery use with one-way traffic was not measured.

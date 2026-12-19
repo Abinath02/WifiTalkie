@@ -74,7 +74,8 @@ sealed class TcpConnectResult {
  *   0x01 || payload = application message (0..4,096 B, preserving 0-byte app messages).
  * - Enforces 16 total links, 4 concurrent HANDSHAKE/CONNECTING links, 5s connect timeout,
  *   10s handshake deadline, 1 established link per authenticated peer (keeps existing, closes newer),
- *   60s idle encrypted keepalive, and deterministic cleanup on every stop path.
+ *   one encrypted ping after 60s without hearing the peer (what this side sends does not count,
+ *   ADR-056), and deterministic cleanup on every stop path.
  */
 class TcpLinkManager(
   private val clock: EngineClock,
@@ -128,7 +129,7 @@ class TcpLinkManager(
     @Volatile var channel: SecureChannel? = null
     @Volatile var closed: Boolean = false
     @Volatile var lastRxMs: Long = 0L
-    @Volatile var lastTxMs: Long = 0L
+    @Volatile var lastPingMs: Long = 0L
     @Volatile var readerThread: Thread? = null
     @Volatile var writerThread: Thread? = null
     val closeEmitted = AtomicBoolean(false)
@@ -268,7 +269,6 @@ class TcpLinkManager(
     if (!queued) {
       return TcpLinkActionResult.Err(REASON_WRITE_QUEUE_FULL)
     }
-    link.lastTxMs = clock.nowMs()
     return TcpLinkActionResult.Ok
   }
 
@@ -343,7 +343,6 @@ class TcpLinkManager(
       link.channel = ch
       link.authenticatedPeerIdHex = resolvedPeerId
       link.lastRxMs = now
-      link.lastTxMs = now
       link.established = true
       link.phaseMonitor.notifyAll()
     }
@@ -395,7 +394,6 @@ class TcpLinkManager(
             for (recFrame in sealed.frames) {
               link.writeQueue.offer(recFrame)
             }
-            link.lastTxMs = clock.nowMs()
             policy.recordMessageSent()
             TcpLinkActionResult.Ok
           }
@@ -484,7 +482,7 @@ class TcpLinkManager(
         for (f in sealed.frames) {
           link.writeQueue.offer(f)
         }
-        link.lastTxMs = clock.nowMs()
+        if (tag == INNER_TAG_KEEPALIVE_PING) link.lastPingMs = clock.nowMs()
         true
       } else {
         false
@@ -665,7 +663,7 @@ class TcpLinkManager(
               closedTimeout = true
               break
             }
-            if (now - maxOf(link.lastTxMs, link.lastRxMs) >= keepaliveIdleMs) {
+            if (now - maxOf(link.lastRxMs, link.lastPingMs) >= keepaliveIdleMs) {
               sendKeepaliveInternal(link)
             }
           }
