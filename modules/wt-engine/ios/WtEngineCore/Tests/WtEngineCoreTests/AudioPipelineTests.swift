@@ -82,6 +82,8 @@ private final class FakeDevice: AudioDevice {
   }
   func stopMic() { onFrame = nil }
   func startSpeaker(_ source: SpeakerSource) { pump.start(source) }
+  func startRecording(_ source: SpeakerSource) { pump.start(source) }
+  func stopRecording() { pump.stop() }
   func playTone(_ samples: [Float]) { tones.append(samples.count) }
   func vibrate(_ haptic: CueHaptic) { haptics.append(haptic) }
 

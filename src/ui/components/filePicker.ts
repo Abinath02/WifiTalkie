@@ -1,5 +1,6 @@
 import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
+import { Platform } from 'react-native';
 
 import type { PickedFile } from '../../services/linkSyncInstance';
 
@@ -17,7 +18,8 @@ export async function pickFile(source: PickSource): Promise<PickOutcome> {
   try {
     if (source === 'document') {
       const res = await DocumentPicker.getDocumentAsync({
-        copyToCacheDirectory: false,
+        // iOS lets only the picker read a file outside the app; the import deletes the copy.
+        copyToCacheDirectory: Platform.OS === 'ios',
         multiple: false,
       });
       if (res.canceled || res.assets.length === 0) return { ok: false, reason: 'cancelled' };

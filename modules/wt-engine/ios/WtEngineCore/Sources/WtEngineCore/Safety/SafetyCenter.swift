@@ -1,0 +1,175 @@
+// Man-down monitor, SOS alarms and message alerts (Kotlin twins: ManDownMonitor.kt,
+// SafetyNotifications.kt, NotificationHelper.kt; ADR-041, ADR-042). Public functions may be called
+// from any thread, the rest runs on the engine queue.
+//
+//   idle -> (no movement, or a fall) prealarm: alert with "I'm OK" for `countdownMs`
+//        -> (no answer) triggered: JS sends the SOS
+//   "I'm OK" returns to idle at any point.
+import Foundation
+
+/// The accelerometer in m/s², about 50 times a second on the engine queue.
+public protocol MotionSensor: AnyObject {
+  /// False when the phone has none.
+  func start(_ onSample: @escaping (_ x: Double, _ y: Double, _ z: Double) -> Void) -> Bool
+  func stop()
+}
+
+public enum AlertKind: Equatable, Sendable {
+  /// Chat. Not shown while the app is in front.
+  case message
+  /// The man-down countdown, with an "I'm OK" button.
+  case prealarm
+  case alarm
+}
+
+public protocol AlertPoster: AnyObject {
+  /// Shows or replaces the alert `id`. False when the user switched notifications off.
+  func post(id: String, kind: AlertKind, title: String, text: String) -> Bool
+  func remove(_ ids: [String])
+}
+
+public final class SafetyCenter: @unchecked Sendable {
+  public static let countdownMs: Int64 = 30_000
+  private static let manDownKey = "wt.manDown"
+  private static let prealarmId = "wt.prealarm"
+  private static let sosIds: Int64 = 100
+  private static let messageIds: Int64 = 1_000
+
+  private enum State { case idle, prealarm, triggered }
+
+  private let queue: EngineQueue
+  private let clock: EngineClock
+  private let wallMs: () -> Int64
+  private let settings: SettingsStore
+  private let motion: MotionSensor
+  private let alerts: AlertPoster
+  private let logic = ManDownLogic()
+
+  /// Set by the runtime.
+  var emit: (JsMap) -> Void = { _ in }
+  /// Heard although the phone is switched to silent, but only while the engine is online.
+  var siren: () -> Void = {}
+
+  private var online = false
+  private var running = false
+  private var state = State.idle
+  private var reason = ManDownLogic.reasonManDown
+  private var deadlineMs: Int64 = 0
+  private var countdown: EngineTimer?
+
+  init(
+    queue: EngineQueue, clock: EngineClock, wallMs: @escaping () -> Int64, settings: SettingsStore,
+    motion: MotionSensor, alerts: AlertPoster
+  ) {
+    self.queue = queue
+    self.clock = clock
+    self.wallMs = wallMs
+    self.settings = settings
+    self.motion = motion
+    self.alerts = alerts
+  }
+
+  // MARK: man-down
+
+  public var manDownEnabled: Bool { settings.int(Self.manDownKey) == 1 }
+
+  public func setManDownEnabled(_ enabled: Bool) {
+    settings.setInt(Self.manDownKey, enabled ? 1 : 0)
+    queue.post { [self] in if enabled && online { watch() } else if !enabled { unwatch() } }
+  }
+
+  public func imOk() {
+    queue.post { [self] in
+      countdown?.cancel()
+      alerts.remove([Self.prealarmId])
+      let was = state
+      state = .idle
+      logic.reset(nowMs: clock.nowMs())
+      if was != .idle { emitState("ok") }
+    }
+  }
+
+  func goOnline() {
+    online = true
+    if manDownEnabled { watch() }
+  }
+
+  func goOffline() {
+    online = false
+    unwatch()
+  }
+
+  private func watch() {
+    if running { return }
+    logic.reset(nowMs: clock.nowMs())
+    state = .idle
+    running = motion.start { [weak self] x, y, z in self?.onSample(x, y, z) }
+  }
+
+  private func unwatch() {
+    guard running else { return }
+    running = false
+    motion.stop()
+    countdown?.cancel()
+    if state == .prealarm {
+      alerts.remove([Self.prealarmId])
+      emitState("ok")
+    }
+    state = .idle
+  }
+
+  private func onSample(_ x: Double, _ y: Double, _ z: Double) {
+    guard running, state == .idle, let fired = logic.onSample(nowMs: clock.nowMs(), x: x, y: y, z: z) else { return }
+    state = .prealarm
+    reason = fired
+    deadlineMs = wallMs() + Self.countdownMs
+    _ = alerts.post(
+      id: Self.prealarmId, kind: .prealarm, title: "Are you OK?",
+      text: "\(reasonText) SOS will be sent in \(Self.countdownMs / 1_000) s.")
+    siren()
+    emitState("prealarm")
+    countdown = queue.after(Self.countdownMs) { [weak self] in self?.expired() }
+  }
+
+  private func expired() {
+    guard running, state == .prealarm else { return }
+    state = .triggered
+    _ = alerts.post(
+      id: Self.prealarmId, kind: .alarm, title: "SOS sent",
+      text: "\(reasonText) Your team was alerted. Open WifiTalkie to cancel.")
+    emitState("trigger")
+  }
+
+  private var reasonText: String {
+    reason == ManDownLogic.reasonFall ? "A fall was detected." : "No movement detected."
+  }
+
+  private func emitState(_ s: String) {
+    emit(["type": "safety", "state": s, "reason": reason, "deadlineMs": deadlineMs, "tsMs": wallMs()])
+  }
+
+  // MARK: alerts JS asks for. Their text is chat content or public SOS data, never keys.
+
+  public func postSos(key: Int64, title: String, text: String) -> JsMap {
+    queue.post { [self] in siren() }
+    let ok = alerts.post(
+      id: Self.id("sos", key, Self.sosIds), kind: .alarm, title: String(title.prefix(80)), text: String(text.prefix(300)))
+    return ok ? JsValue.ok : JsValue.err("NOTIFICATIONS_OFF")
+  }
+
+  public func cancelSos(key: Int64) { alerts.remove([Self.id("sos", key, Self.sosIds)]) }
+
+  public func postMessage(key: Int64, title: String, text: String) -> JsMap {
+    let ok = alerts.post(
+      id: Self.id("msg", key, Self.messageIds), kind: .message, title: String(title.prefix(80)),
+      text: String(text.prefix(400)))
+    return ok ? JsValue.ok : JsValue.err("NOTIFICATIONS_OFF")
+  }
+
+  public func cancelMessages() { alerts.remove((0..<Self.messageIds).map { Self.id("msg", $0, Self.messageIds) }) }
+
+  private static func id(_ kind: String, _ key: Int64, _ span: Int64) -> String {
+    let r = key % span
+    return "wt.\(kind).\(r < 0 ? r + span : r)"
+  }
+}

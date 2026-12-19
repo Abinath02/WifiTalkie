@@ -87,7 +87,7 @@ public final class BlobStore: @unchecked Sendable {
     defer { lock.unlock() }
     guard isHash(hash) else { return false }
     let p = partFile(hash)
-    guard let total = size(p), offset >= 0, offset + Int64(bytes.count) <= total, let h = try? FileHandle(forWritingTo: p)
+    guard let total = size(p), offset >= 0, offset <= total - Int64(bytes.count), let h = try? FileHandle(forWritingTo: p)
     else { return false }
     defer { try? h.close() }
     do {

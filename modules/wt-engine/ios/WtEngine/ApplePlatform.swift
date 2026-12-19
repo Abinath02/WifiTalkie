@@ -44,6 +44,10 @@ final class SystemRandom: EngineRandom {
 
 final class DefaultsStore: SettingsStore {
   private let defaults = UserDefaults.standard
+  func string(_ key: String) -> String? { defaults.string(forKey: key) }
+  func setString(_ key: String, _ value: String?) {
+    if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
+  }
   func int(_ key: String) -> Int64? { (defaults.object(forKey: key) as? NSNumber)?.int64Value }
   func setInt(_ key: String, _ value: Int64?) {
     if let value { defaults.set(NSNumber(value: value), forKey: key) } else { defaults.removeObject(forKey: key) }
@@ -82,6 +86,13 @@ final class ApplePermissions {
   static var microphoneGranted: Bool {
     if #available(iOS 17.0, *) { return AVAudioApplication.shared.recordPermission == .granted }
     return AVAudioSession.sharedInstance().recordPermission == .granted
+  }
+
+  /// For chat and SOS alerts. Asked once by the system; the engine does not wait for the answer.
+  func askForNotifications() {
+    UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { [weak self] _, _ in
+      self?.refresh()
+    }
   }
 
   /// Shows the system question the first time; afterwards it answers at once.

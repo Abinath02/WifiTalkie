@@ -9,6 +9,14 @@ FileUtils.mkdir_p(rnnoise)
 FileUtils.cp_r(File.join(android, 'cpp', 'rnnoise', '.'), rnnoise)
 FileUtils.cp(Dir[File.join(android, 'assets', 'rnnoise', '*.bin')], rnnoise)
 
+# The web console's page, shared with the laptop hub, as android/build.gradle copies it.
+web = File.join(__dir__, 'ConsoleWeb')
+root = File.join(__dir__, '..', '..', '..')
+FileUtils.rm_rf(web)
+FileUtils.mkdir_p(File.join(web, 'vendor'))
+FileUtils.cp_r(File.join(root, 'hub', 'web', '.'), web)
+FileUtils.cp(File.join(root, 'node_modules', 'qrcode-generator', 'qrcode.js'), File.join(web, 'vendor'))
+
 Pod::Spec.new do |s|
   s.name           = 'WtEngine'
   s.version        = '1.0.0'
@@ -29,7 +37,7 @@ Pod::Spec.new do |s|
   s.source_files = 'WtEngine/**/*.{swift,h,c}', 'WtEngineCore/Sources/**/*.swift',
                    'Rnnoise/include/*.h', 'Rnnoise/src/*.{h,c}'
   s.public_header_files = 'WtEngine/Audio/WtRnnoise.h'
-  s.resources = 'Rnnoise/*.bin'
+  s.resources = 'Rnnoise/*.bin', 'ConsoleWeb'
 
   s.pod_target_xcconfig = {
     'DEFINES_MODULE' => 'YES',

@@ -86,6 +86,8 @@ public protocol NetworkWatch: AnyObject {
 public protocol SettingsStore: AnyObject {
   func int(_ key: String) -> Int64?
   func setInt(_ key: String, _ value: Int64?)
+  func string(_ key: String) -> String?
+  func setString(_ key: String, _ value: String?)
 }
 
 /// Mic, speaker and cues: `AudioPipeline`.
@@ -102,6 +104,12 @@ public protocol EngineAudio: AnyObject {
   func setVoiceOptions(_ change: (inout VoiceOptions) -> Void)
   var feedbackOptions: JsMap { get }
   func setFeedbackOptions(_ change: (inout PttFeedbackOptions) -> Void)
+  func playSiren()
+  /// Plays a recorded burst; the previous one ends. False when it cannot be decoded.
+  func playBurst(_ id: String, _ packets: [BurstPacket]) -> Bool
+  func stopBurst()
+  func isPlayingBurst(_ id: String) -> Bool
+  var burstState: JsMap { get }
   func statsMap() -> JsMap
   func clearStats()
   func stopAll()
@@ -117,6 +125,21 @@ public struct EnginePermissions: Equatable, Sendable {
   }
 }
 
+/// What the features around voice need from the phone.
+public struct EngineFeatures {
+  public var blackbox: BlackboxStore
+  public var motion: MotionSensor
+  public var alerts: AlertPoster
+  public var console: ConsolePlatform
+
+  public init(blackbox: BlackboxStore, motion: MotionSensor, alerts: AlertPoster, console: ConsolePlatform) {
+    self.blackbox = blackbox
+    self.motion = motion
+    self.alerts = alerts
+    self.console = console
+  }
+}
+
 public struct EngineEnvironment {
   public var queue: EngineQueue
   public var clock: EngineClock
@@ -127,6 +150,7 @@ public struct EngineEnvironment {
   public var network: NetworkWatch
   public var settings: SettingsStore
   public var locks: LockSet
+  public var features: EngineFeatures
   /// May be read from any thread.
   public var permissions: () -> EnginePermissions
   public var wallMs: () -> Int64
@@ -136,7 +160,7 @@ public struct EngineEnvironment {
   public init(
     queue: EngineQueue, clock: EngineClock, random: EngineRandom, udp: UdpTransport, tcp: TcpTransport,
     discovery: DiscoveryTransport, network: NetworkWatch, settings: SettingsStore, locks: LockSet,
-    permissions: @escaping () -> EnginePermissions, osVersion: Int,
+    features: EngineFeatures, permissions: @escaping () -> EnginePermissions, osVersion: Int,
     wallMs: @escaping () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) }
   ) {
     self.queue = queue
@@ -148,6 +172,7 @@ public struct EngineEnvironment {
     self.network = network
     self.settings = settings
     self.locks = locks
+    self.features = features
     self.permissions = permissions
     self.osVersion = osVersion
     self.wallMs = wallMs
