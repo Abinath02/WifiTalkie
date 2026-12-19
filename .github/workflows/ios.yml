@@ -58,6 +58,8 @@ jobs:
           mkdir -p build/Payload
           cp -R build/ios/Build/Products/Release-iphoneos/WifiTalkie.app build/Payload/
           test -s build/Payload/WifiTalkie.app/main.jsbundle
+          test -s build/Payload/WifiTalkie.app/rnnoise_0b50c45.bin
+          plutil -extract UIBackgroundModes json -o - build/Payload/WifiTalkie.app/Info.plist | grep -q audio
           (cd build && zip -qry WifiTalkie-unsigned.ipa Payload)
           ls -l build/WifiTalkie-unsigned.ipa
       - uses: actions/upload-artifact@v7

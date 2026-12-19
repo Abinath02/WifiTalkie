@@ -51,7 +51,7 @@ final class DefaultsStore: SettingsStore {
 }
 
 /// iOS has no wake lock or multicast lock. What keeps the engine alive in the background is the
-/// audio session, which comes with the ios-audio slice.
+/// running audio session (AppleAudio).
 final class NoLocks: LockSet {
   func acquire() throws {}
   func release() throws {}
@@ -76,10 +76,10 @@ final class ApplePermissions {
   func current() -> EnginePermissions {
     lock.lock()
     defer { lock.unlock() }
-    return EnginePermissions(recordAudio: microphoneGranted, postNotifications: notifications)
+    return EnginePermissions(recordAudio: Self.microphoneGranted, postNotifications: notifications)
   }
 
-  private var microphoneGranted: Bool {
+  static var microphoneGranted: Bool {
     if #available(iOS 17.0, *) { return AVAudioApplication.shared.recordPermission == .granted }
     return AVAudioSession.sharedInstance().recordPermission == .granted
   }

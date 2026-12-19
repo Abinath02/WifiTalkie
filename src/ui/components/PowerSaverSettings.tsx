@@ -1,12 +1,15 @@
 import React, { useState } from 'react';
-import { StyleSheet, Switch, Text, View } from 'react-native';
+import { Platform, StyleSheet, Switch, Text, View } from 'react-native';
 
 import { getPowerSaver, setPowerSaver } from '../../services/engine';
 import { theme } from '../theme';
 
 const { colors, spacing, radii, typography } = theme;
 
-/** Battery saver switch (ADR-041). Stored natively; applies at once when online. */
+/**
+ * Battery saver switch (ADR-041). Stored natively; applies at once when online. It controls
+ * Android's Wi-Fi lock; iOS manages Wi-Fi itself and gets no switch.
+ */
 export function PowerSaverSettings() {
   const [enabled, setEnabled] = useState(() => getPowerSaver());
   const [error, setError] = useState<string | null>(null);
@@ -21,6 +24,8 @@ export function PowerSaverSettings() {
       }
     });
   };
+
+  if (Platform.OS !== 'android') return null;
 
   return (
     <View style={styles.card} testID="power-saver-settings">

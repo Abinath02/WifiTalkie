@@ -88,7 +88,7 @@ public protocol SettingsStore: AnyObject {
   func setInt(_ key: String, _ value: Int64?)
 }
 
-/// Mic, speaker and cues. Comes with the ios-audio slice; nil until then.
+/// Mic, speaker and cues: `AudioPipeline`.
 public protocol EngineAudio: AnyObject {
   func prewarm()
   func startCapture(roomId: UInt32)
@@ -98,6 +98,10 @@ public protocol EngineAudio: AnyObject {
   func stopPlayback(roomId: UInt32)
   func voicePayload(roomId: UInt32, seq: UInt32, bytes: [UInt8])
   func playCue(_ cue: FloorCue)
+  var voiceOptions: JsMap { get }
+  func setVoiceOptions(_ change: (inout VoiceOptions) -> Void)
+  var feedbackOptions: JsMap { get }
+  func setFeedbackOptions(_ change: (inout PttFeedbackOptions) -> Void)
   func statsMap() -> JsMap
   func clearStats()
   func stopAll()

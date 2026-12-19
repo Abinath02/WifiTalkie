@@ -2,10 +2,10 @@
 // watcher, audio and storage are the protocols of Ports.swift. All state belongs to the engine
 // queue; public functions may be called from any other thread and answer through `done`.
 //
-// Not here yet: audio (ios-audio), and blackbox, man-down, console and the rest (ios-features).
+// Not here yet: blackbox, man-down, console and the rest (ios-features).
 import Foundation
 
-public final class EngineRuntime {
+public final class EngineRuntime: AudioHost {
   public static let startTimeoutMs: Int64 = 5_000
   public static let statsThrottleMs: Int64 = 500
   public static let peersThrottleMs: Int64 = 250
@@ -48,7 +48,7 @@ public final class EngineRuntime {
   private let env: EngineEnvironment
   private var queue: EngineQueue { env.queue }
   private let machine: EngineStateMachine
-  /// Set before the engine starts (ios-audio); nil means a phone without sound.
+  /// Set before the engine starts; nil means a phone without sound.
   public var audio: EngineAudio?
 
   private var net: Net?
@@ -707,6 +707,49 @@ public final class EngineRuntime {
   /// A received burst has played out: the "over" beep, unless somebody talks again.
   public func onRxPlayedOut(roomId: UInt32) {
     if net?.core.getRoomFloorState(roomId)?.status == .IDLE { audio?.playCue(.RX_OVER) }
+  }
+
+  // Hands-free talk (ADR-047) works on the chosen channel, and only with a key for it.
+  public func voxRoom() -> UInt32? { listenRoom.flatMap { net?.core.hasRoomKey($0) == true ? $0 : nil } }
+
+  public func channelFree(roomId: UInt32) -> Bool { net?.core.getRoomFloorState(roomId)?.status == .IDLE }
+
+  public func voxPress(roomId: UInt32) {
+    if let net { _ = press(net, roomId, nil, needKey: true) }
+  }
+
+  public func voxRelease(roomId: UInt32) {
+    if let net { release(net, roomId) }
+  }
+
+  public func voiceOptions() -> JsMap {
+    queue.sync { self.audio?.voiceOptions } ?? VoiceOptions(env.settings).map(mlAvailable: false)
+  }
+
+  public func setVoiceOptions(noiseSuppression: Bool?, silenceTrim: Bool?, vox: Bool?, _ done: @escaping Done) {
+    queue.post { [self] in
+      audio?.setVoiceOptions {
+        $0.noiseSuppression = noiseSuppression ?? $0.noiseSuppression
+        $0.silenceTrim = silenceTrim ?? $0.silenceTrim
+        $0.vox = vox ?? $0.vox
+      }
+      done(audio?.voiceOptions ?? VoiceOptions(env.settings).map(mlAvailable: false))
+    }
+  }
+
+  public func feedbackOptions() -> JsMap {
+    queue.sync { self.audio?.feedbackOptions } ?? PttFeedbackOptions(env.settings).map()
+  }
+
+  public func setFeedbackOptions(tones: Bool?, haptics: Bool?, overBeep: Bool?, _ done: @escaping Done) {
+    queue.post { [self] in
+      audio?.setFeedbackOptions {
+        $0.tones = tones ?? $0.tones
+        $0.haptics = haptics ?? $0.haptics
+        $0.overBeep = overBeep ?? $0.overBeep
+      }
+      done(audio?.feedbackOptions ?? PttFeedbackOptions(env.settings).map())
+    }
   }
 
   fileprivate func onSink(_ event: EngineSinkEvent) {
