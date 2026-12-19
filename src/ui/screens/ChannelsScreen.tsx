@@ -118,7 +118,7 @@ export function ChannelsScreen() {
     const result = pingEngine();
     if (result === null) {
       const message =
-        'WtEngine native module is not available. Build and run with a development build on Android.';
+        'WtEngine native module is not available. Build and run the app itself, not Expo Go.';
       log.error('Test engine failed', { message });
       setLastError(message);
       return;
