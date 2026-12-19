@@ -1218,3 +1218,19 @@ Running record of significant architectural, tooling, and platform decisions.
   - Everything the adapters do at run time: Bonjour between iPhone and Android, the Local Network prompt, how sockets really die on suspension, the listener port being free at once after a stop.
   - No sound: there is no audio on iOS before `ios-audio`.
   - As on Android, a link that closes marks the teammate as gone from Bonjour; if the teammate's record never changes and no redial succeeds within the peer timeout, they come back only with a new announcement.
+
+## ADR-057: iPhone Test Builds Without a Mac (`ios-build`, roadmap step 17)
+
+- **Context**: The user has an iPhone and wants to test on it now, before audio exists ("build first"), with a free Apple ID. There is no Mac. ADR-055 kept iOS unwired until every function existed.
+- **Decision**:
+  - **A GitHub Mac builds the app.** `.github/workflows/ios.yml` runs on `ios-**` branches and by hand: the Swift tests on macOS, then `expo prebuild`, `pod install` and a Release `xcodebuild`, packed as an **unsigned** `.ipa` (kept 14 days). The repository is public, so the minutes are free. The workflow has read access only and holds no secrets; nobody's Apple ID is ever given to it.
+  - **Signing happens on the user's PC** with their own Apple ID (Sideloadly, `docs/IOS.md`). A free Apple ID means 7 days per install.
+  - **iOS is wired in early**: `expo-module.config.json` lists the iOS module, `app.json` has the Bonjour service and the permission texts. This replaces the ADR-055 rule. Functions still missing on iOS stay listed in `iosBridgeParity.test.ts`, and the same test now calls every wrapper in `engine.ts` against a module that has only the iOS functions: none may throw.
+  - The camera plugin now sets the microphone text, because iOS ends an app that asks for the microphone without one. Android still gets no extra permission from that plugin.
+  - `scripts/ci/annotate.sh` puts the error lines of a failed step on the run page, readable without signing in.
+- **Tests**: On the GitHub Mac (macOS 26): `swift test` passed, so the **CryptoKit** branch now compiles and matches the shared vectors. The app, with the Apple adapters, the Expo module and the podspec, compiled and linked for iPhone against the real SDKs at the first try. jest 384/384 and tsc on the PC.
+- **Not verified**:
+  - The app has not been started on an iPhone yet; installing it with a free Apple ID has not been tried.
+  - Bonjour, the Local Network prompt, links and chat between an iPhone and an Android phone.
+  - No sound on iOS: pressing talk there takes the channel but sends nothing until `ios-audio`.
+  - The simulator and App Store builds.

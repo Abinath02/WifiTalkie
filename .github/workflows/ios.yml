@@ -1,4 +1,4 @@
-# Builds the iPhone app on a GitHub Mac (ADR-056): nobody on the team has one.
+# Builds the iPhone app on a GitHub Mac (ADR-057): nobody on the team has one.
 # The result is an UNSIGNED .ipa. It runs on a phone only after it is signed with an Apple ID
 # (docs/IOS.md). No secrets are used here, and none may be added to this workflow.
 name: iOS
