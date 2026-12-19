@@ -2,7 +2,7 @@
 // unpacks arguments; everything else happens in EngineRuntime (WtEngineCore).
 //
 // Missing here until their slices land (listed in src/services/__tests__/iosBridgeParity.test.ts):
-// audio options, files, black box, map, SOS and man-down, notifications, the phone console.
+// files, black box, map, SOS and man-down, notifications, the phone console.
 import ExpoModulesCore
 import Foundation
 
@@ -16,17 +16,23 @@ final class EngineHost {
 
   let permissions = ApplePermissions()
   let runtime: EngineRuntime
+  private let audio: AudioPipeline
 
   private init() {
     let queue = DispatchEngineQueue()
     let permissions = self.permissions
+    let clock = MonotonicClock()
+    let settings = DefaultsStore()
     runtime = EngineRuntime(
       EngineEnvironment(
-        queue: queue, clock: MonotonicClock(), random: SystemRandom(), udp: BsdUdpSocket(queue.raw),
+        queue: queue, clock: clock, random: SystemRandom(), udp: BsdUdpSocket(queue.raw),
         tcp: NwTcpTransport(queue.raw), discovery: BonjourDiscovery(queue.raw), network: LanWatch(queue.raw),
-        settings: DefaultsStore(), locks: NoLocks(), permissions: { permissions.current() },
+        settings: settings, locks: NoLocks(), permissions: { permissions.current() },
         osVersion: ProcessInfo.processInfo.operatingSystemVersion.majorVersion,
         wallMs: { Int64(Date().timeIntervalSince1970 * 1_000) }))
+    audio = AudioPipeline(queue: queue, clock: clock, settings: settings, device: AppleAudio())
+    audio.host = runtime
+    runtime.audio = audio
   }
 }
 
@@ -200,6 +206,28 @@ public final class WtEngineModule: Module {
       let room = p.room()
       if room == nil && !p.isNull("roomId") { return promise.resolve(Self.invalidParams) }
       self.engine.setListenRoom(room) { promise.resolve($0) }
+    }
+
+    Function("getPttFeedbackOptions") { () -> [String: Any] in
+      self.engine.feedbackOptions()
+    }
+
+    AsyncFunction("setPttFeedbackOptions") { (params: [String: Any], promise: Promise) in
+      let p = JsArgs(params)
+      self.engine.setFeedbackOptions(
+        tones: p.bool("tones"), haptics: p.bool("haptics"), overBeep: p.bool("overBeep")
+      ) { promise.resolve($0) }
+    }
+
+    Function("getVoiceOptions") { () -> [String: Any] in
+      self.engine.voiceOptions()
+    }
+
+    AsyncFunction("setVoiceOptions") { (params: [String: Any], promise: Promise) in
+      let p = JsArgs(params)
+      self.engine.setVoiceOptions(
+        noiseSuppression: p.bool("noiseSuppression"), silenceTrim: p.bool("silenceTrim"), vox: p.bool("vox")
+      ) { promise.resolve($0) }
     }
 
     // Only press and release cross the bridge, never audio.

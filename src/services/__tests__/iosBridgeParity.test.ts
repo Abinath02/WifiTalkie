@@ -1,7 +1,7 @@
 // Compares the three sides of the native bridge as text, so a gap shows without an iOS build: every
 // function the JS facade declares must exist, with the same kind (sync or
-// async), in the Kotlin module and in the Swift one. What iOS still lacks is listed below and the
-// list must shrink to nothing.
+// async), in the Kotlin module and in the Swift one. What iOS still lacks is listed below, and
+// LATER_ON_IOS must shrink to nothing.
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
@@ -11,13 +11,6 @@ const MODULE_DIR = path.join(__dirname, '..', '..', '..', 'modules', 'wt-engine'
 
 /** Functions whose iOS slice has not landed yet (ADR-055). The JS side copes without them. */
 const LATER_ON_IOS = [
-  // ios-audio
-  'getPttFeedbackOptions',
-  'setPttFeedbackOptions',
-  'getVoiceOptions',
-  'setVoiceOptions',
-  'getPowerSaver',
-  'setPowerSaver',
   // ios-features
   'startConsole',
   'stopConsole',
@@ -56,9 +49,11 @@ const LATER_ON_IOS = [
   'postMessageNotification',
   'cancelMessageNotifications',
   'devResourceSnapshot',
-  'openBatterySettings',
   'devRunCryptoCases',
 ];
+
+/** Android settings iOS has no counterpart for: its Wi-Fi lock and its battery optimisation. */
+const ANDROID_ONLY = ['getPowerSaver', 'setPowerSaver', 'openBatterySettings'];
 
 type Kind = 'sync' | 'async';
 
@@ -107,9 +102,9 @@ describe('native bridge', () => {
     expect(sorted(kotlin)).toEqual(sorted(js));
   });
 
-  it('has every function on iOS, except the ones listed as later', () => {
+  it('has every function on iOS, except the ones listed', () => {
     const missing = [...js.keys()].filter((n) => !swift.has(n));
-    expect(missing.sort()).toEqual([...LATER_ON_IOS].sort());
+    expect(missing.sort()).toEqual([...LATER_ON_IOS, ...ANDROID_ONLY].sort());
     for (const [name, kind] of swift) {
       expect([name, kind]).toEqual([name, js.get(name)]);
     }
