@@ -1285,7 +1285,7 @@ Running record of significant architectural, tooling, and platform decisions.
   - Windows: `swift test` 151/151, 21 of them new: two phones with a browser made of raw bytes, 400 connections of garbage, recordings, alarms, files. Fifteen deliberate bugs: twelve caught, the other three now have tests.
   - GitHub Mac: photos (turned upright, GPS position gone), MBTiles, the map limit, the console over real sockets with HTTP and WebSocket, and Apple's own check of the certificate.
   - iPhone simulator: the app starts and stays running. The console's HTTPS works with a key from the iOS keychain.
-  - Android: Kotlin 157/157. Hub and app: jest.
+  - Android: Kotlin 157/157. Hub and app: jest 387/387.
 - **Not verified**: nothing here has run on an iPhone.
   - Notifications and the "I'm OK" button, the siren with the silent switch on, the movement sensor, man-down with a locked screen.
   - The console while the app is in the background, and from Safari.
