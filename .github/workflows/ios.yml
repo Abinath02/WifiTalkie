@@ -70,3 +70,38 @@ jobs:
           path: build/WifiTalkie-unsigned.ipa
           if-no-files-found: error
           retention-days: 14
+
+  start:
+    name: Starts in the simulator
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install packages
+        run: scripts/ci/annotate.sh "npm ci" npm ci
+      - name: Generate the Xcode project
+        run: scripts/ci/annotate.sh "prebuild" npx --no-install expo prebuild --platform ios --no-install
+      - name: Install pods
+        run: scripts/ci/annotate.sh "pod install" pod install --project-directory=ios
+      # Signed locally, without an account: an unsigned app cannot use the simulator's keychain.
+      - name: Build
+        run: >
+          scripts/ci/annotate.sh "xcodebuild"
+          xcodebuild -workspace ios/WifiTalkie.xcworkspace -scheme WifiTalkie
+          -configuration Release -sdk iphonesimulator -destination 'generic/platform=iOS Simulator'
+          -derivedDataPath build/sim ARCHS=arm64 build
+      - name: Start the app
+        run: >
+          scripts/ci/annotate.sh "simulator"
+          scripts/ci/ios-start.sh build/sim/Build/Products/Release-iphonesimulator/WifiTalkie.app
+          com.abinath.wifitalkie build/start.png
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: start-screen
+          path: build/start.png
+          retention-days: 14

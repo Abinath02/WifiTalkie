@@ -290,6 +290,7 @@ extension RuntimeTests {
 
     _ = call { self.a.runtime.stop($0) }
     XCTAssertTrue(a.console.open.isEmpty)
+    XCTAssertEqual(a.consoleEvents.last?["running"] as? Bool, false)
     XCTAssertEqual(reason(call { self.a.runtime.start($0) }), "ok")
     lan.queue.run(100)
     XCTAssertEqual(pin(a), first)
@@ -341,6 +342,29 @@ extension RuntimeTests {
       seen.formUnion(pin)
     }
     XCTAssertEqual(seen, Set("0123456789"))
+
+    // 250 to 255 would make the digits 0 to 5 more likely.
+    final class High: EngineRandom {
+      var left: [UInt8] = [250, 255, 13, 254, 249, 0, 7, 8, 251, 6, 1, 1]
+      func bytes(_ n: Int) -> [UInt8] {
+        defer { left.removeFirst(n) }
+        return Array(left.prefix(n))
+      }
+    }
+    XCTAssertEqual(ConsoleServer.makePin(High()), "390786")
+  }
+
+  func testRequestHeadersAreLimited() {
+    let line = "GET / HTTP/1.1\r\nX: "
+    func step(_ size: Int, end: String) -> HttpRequestReader.Step {
+      HttpRequestReader().push(Array((line + String(repeating: "x", count: size - line.utf8.count - 4) + end).utf8))
+    }
+    let most = HttpRequestReader.maxHeaderBytes
+    guard case .request(let r, rest: []) = step(most, end: "\r\n\r\n") else { return XCTFail("refused") }
+    XCTAssertEqual(r.path, "/")
+    XCTAssertEqual(step(most + 1, end: "\r\n\r\n"), .bad)
+    XCTAssertEqual(step(most + 1, end: "xxxx"), .bad, "no end in sight")
+    XCTAssertEqual(step(most, end: "xxxx"), .more)
   }
 
   /// Random bytes must never trap: a trap would end the app.

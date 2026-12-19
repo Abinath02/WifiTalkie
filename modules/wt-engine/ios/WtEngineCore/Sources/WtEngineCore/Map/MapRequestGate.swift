@@ -26,7 +26,7 @@
     private static var running = 0
     private static var waiting: [MapRequestGate] = []
 
-    private var task: URLSessionDataTask?
+    private var transfer: URLSessionDataTask?
     private var stopped = false
     private var holdsSlot = false
     /// The loading system expects every answer on the thread that called `startLoading`.
@@ -51,7 +51,7 @@
       Self.lock.lock()
       stopped = true
       Self.waiting.removeAll { $0 === self }
-      let t = task
+      let t = transfer
       Self.lock.unlock()
       t?.cancel()
       release()
@@ -94,7 +94,7 @@
       }
       Self.lock.lock()
       let cancelled = stopped
-      task = t
+      transfer = t
       Self.lock.unlock()
       if cancelled { release() } else { t.resume() }
     }
