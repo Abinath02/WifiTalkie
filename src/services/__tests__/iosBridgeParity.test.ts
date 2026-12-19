@@ -1,7 +1,7 @@
-// Nobody can build the iOS module on this machine, so this compares the three sides of the native
-// bridge as text: every function the JS facade declares must exist, with the same kind (sync or
-// async), in the Kotlin module and in the Swift one. What iOS still lacks is listed below and the
-// list must shrink to nothing.
+// Compares the three sides of the native bridge as text, so a gap shows without an iOS build: every
+// function the JS facade declares must exist, with the same kind (sync or
+// async), in the Kotlin module and in the Swift one. What iOS still lacks is listed below, and
+// LATER_ON_IOS must shrink to nothing.
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
@@ -9,15 +9,8 @@ declare const __dirname: string;
 
 const MODULE_DIR = path.join(__dirname, '..', '..', '..', 'modules', 'wt-engine');
 
-/** Functions whose iOS slice has not landed yet (ADR-055). */
+/** Functions whose iOS slice has not landed yet (ADR-055). The JS side copes without them. */
 const LATER_ON_IOS = [
-  // ios-audio
-  'getPttFeedbackOptions',
-  'setPttFeedbackOptions',
-  'getVoiceOptions',
-  'setVoiceOptions',
-  'getPowerSaver',
-  'setPowerSaver',
   // ios-features
   'startConsole',
   'stopConsole',
@@ -56,9 +49,11 @@ const LATER_ON_IOS = [
   'postMessageNotification',
   'cancelMessageNotifications',
   'devResourceSnapshot',
-  'openBatterySettings',
   'devRunCryptoCases',
 ];
+
+/** Android settings iOS has no counterpart for: its Wi-Fi lock and its battery optimisation. */
+const ANDROID_ONLY = ['getPowerSaver', 'setPowerSaver', 'openBatterySettings'];
 
 type Kind = 'sync' | 'async';
 
@@ -107,16 +102,51 @@ describe('native bridge', () => {
     expect(sorted(kotlin)).toEqual(sorted(js));
   });
 
-  it('has every function on iOS, except the ones listed as later', () => {
+  it('has every function on iOS, except the ones listed', () => {
     const missing = [...js.keys()].filter((n) => !swift.has(n));
-    expect(missing.sort()).toEqual([...LATER_ON_IOS].sort());
+    expect(missing.sort()).toEqual([...LATER_ON_IOS, ...ANDROID_ONLY].sort());
     for (const [name, kind] of swift) {
       expect([name, kind]).toEqual([name, js.get(name)]);
     }
   });
 
-  it('keeps iOS unwired until the last slice', () => {
-    const config = JSON.parse(read('expo-module.config.json')) as { platforms: string[] };
-    expect(config.platforms.includes('ios')).toBe(LATER_ON_IOS.length === 0);
+  it('is wired in on both platforms', () => {
+    const config = JSON.parse(read('expo-module.config.json')) as {
+      platforms: string[];
+      apple: { modules: string[] };
+    };
+    expect(config.platforms).toEqual(['android', 'apple']);
+    expect(config.apple.modules).toEqual(['WtEngineModule']);
+  });
+
+  it('never throws in JS when a function is missing on iOS', async () => {
+    const iosModule: Record<string, unknown> = { addListener: () => ({ remove() {} }) };
+    for (const [name, kind] of swift) {
+      iosModule[name] = () => (kind === 'async' ? Promise.resolve({ ok: true }) : null);
+    }
+    jest.doMock('../../../modules/wt-engine', () => ({ __esModule: true, default: iosModule }));
+    let engine: Record<string, unknown> = {};
+    jest.isolateModules(() => {
+      engine = jest.requireActual('../engine');
+    });
+    const calls: [string, (...args: unknown[]) => unknown][] = [];
+    for (const [name, value] of Object.entries(engine)) {
+      if (typeof value === 'function') calls.push([name, value as () => unknown]);
+      else if (typeof value === 'object' && value !== null) {
+        for (const [inner, fn] of Object.entries(value)) {
+          if (typeof fn === 'function') calls.push([`${name}.${inner}`, fn as () => unknown]);
+        }
+      }
+    }
+    expect(calls.length).toBeGreaterThan(60);
+    const failed: string[] = [];
+    for (const [name, fn] of calls) {
+      try {
+        await fn({}, 0, '');
+      } catch (err) {
+        failed.push(`${name}: ${String(err)}`);
+      }
+    }
+    expect(failed).toEqual([]);
   });
 });

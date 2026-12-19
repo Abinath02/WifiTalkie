@@ -1,0 +1,70 @@
+# Builds the iPhone app on a GitHub Mac (ADR-057): nobody on the team has one.
+# The result is an UNSIGNED .ipa. It runs on a phone only after it is signed with an Apple ID
+# (docs/IOS.md). No secrets are used here, and none may be added to this workflow.
+name: iOS
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['ios-**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  core:
+    name: Swift tests (CryptoKit)
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: swift test
+        run: scripts/ci/annotate.sh "swift test" swift test --package-path modules/wt-engine/ios/WtEngineCore
+
+  app:
+    name: iPhone app
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - name: Versions
+        run: xcodebuild -version; swift --version; pod --version
+      - name: Install packages
+        run: scripts/ci/annotate.sh "npm ci" npm ci
+      - name: Generate the Xcode project
+        run: scripts/ci/annotate.sh "prebuild" npx --no-install expo prebuild --platform ios --no-install
+      - name: Install pods
+        run: scripts/ci/annotate.sh "pod install" pod install --project-directory=ios
+      - name: Build
+        run: >
+          scripts/ci/annotate.sh "xcodebuild"
+          xcodebuild -workspace ios/WifiTalkie.xcworkspace -scheme WifiTalkie
+          -configuration Release -sdk iphoneos -destination generic/platform=iOS
+          -derivedDataPath build/ios CODE_SIGNING_ALLOWED=NO build
+      - name: Pack the .ipa
+        run: |
+          mkdir -p build/Payload
+          cp -R build/ios/Build/Products/Release-iphoneos/WifiTalkie.app build/Payload/
+          test -s build/Payload/WifiTalkie.app/main.jsbundle
+          test -s build/Payload/WifiTalkie.app/rnnoise_0b50c45.bin
+          plutil -extract UIBackgroundModes json -o - build/Payload/WifiTalkie.app/Info.plist | grep -q audio
+          (cd build && zip -qry WifiTalkie-unsigned.ipa Payload)
+          ls -l build/WifiTalkie-unsigned.ipa
+      - uses: actions/upload-artifact@v7
+        with:
+          name: WifiTalkie-unsigned
+          path: build/WifiTalkie-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14

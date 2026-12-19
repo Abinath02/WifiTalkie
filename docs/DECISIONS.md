@@ -1228,3 +1228,41 @@ Running record of significant architectural, tooling, and platform decisions.
   - **Cost**: an idle link still has one exchange of 48 B per 60 s. A link with one-way traffic now has the same exchange on top. The wire format is unchanged, so old and new versions work together; the side that sends needs the fix.
 - **Tests**: on both sides, a link with messages in one direction only stays up for five idle periods (before: closed); a peer that never answers gets exactly one ping while messages are being sent, then `KEEPALIVE_TIMEOUT` (before: no ping); an idle link is pinged at most once per idle period (same before and after). Kotlin 152/152, jest 386/386, tsc, lint and prettier clean.
 - **Not verified**: nothing was run on a phone, and the hub was not run against one. The tests use idle times of 0.2 to 0.4 s on the PC, not the real 60 s. Battery use with one-way traffic was not measured.
+
+## ADR-057: iPhone Test Builds Without a Mac (`ios-build`, roadmap step 17)
+
+- **Context**: The user has an iPhone and wants to test on it now, before audio exists ("build first"), with a free Apple ID. There is no Mac. ADR-055 kept iOS unwired until every function existed.
+- **Decision**:
+  - **A GitHub Mac builds the app.** `.github/workflows/ios.yml` runs on `ios-**` branches and by hand: the Swift tests on macOS, then `expo prebuild`, `pod install` and a Release `xcodebuild`, packed as an **unsigned** `.ipa` (kept 14 days). The repository is public, so the minutes are free. The workflow has read access only and holds no secrets; nobody's Apple ID is ever given to it.
+  - **Signing happens on the user's PC** with their own Apple ID (Sideloadly, `docs/IOS.md`). A free Apple ID means 7 days per install.
+  - **iOS is wired in early**: `expo-module.config.json` lists the iOS module, `app.json` has the Bonjour service and the permission texts. This replaces the ADR-055 rule. Functions still missing on iOS stay listed in `iosBridgeParity.test.ts`, and the same test now calls every wrapper in `engine.ts` against a module that has only the iOS functions: none may throw.
+  - The camera plugin now sets the microphone text, because iOS ends an app that asks for the microphone without one. Android still gets no extra permission from that plugin.
+  - `scripts/ci/annotate.sh` puts the error lines of a failed step on the run page, readable without signing in.
+- **Tests**: On the GitHub Mac (macOS 26): `swift test` passed, so the **CryptoKit** branch now compiles and matches the shared vectors. The app, with the Apple adapters, the Expo module and the podspec, compiled and linked for iPhone against the real SDKs at the first try. jest 384/384 and tsc on the PC.
+- **Not verified**:
+  - The app has not been started on an iPhone yet; installing it with a free Apple ID has not been tried.
+  - Bonjour, the Local Network prompt, links and chat between an iPhone and an Android phone.
+  - No sound on iOS: pressing talk there takes the channel but sends nothing until `ios-audio`.
+  - The simulator and App Store builds.
+
+## ADR-058: iPhone Voice (`ios-audio`, roadmap step 17)
+
+- **Context**: The iPhone app could take the channel but neither send nor play sound. The Android pipeline (ADR-028 to ADR-033, ADR-047) is the reference.
+- **Decision**:
+  - **The logic is platform-free Swift** in `WtEngineCore/Audio`: `AudioPipeline` (bursts, skip silence, VOX, cues, statistics), `CaptureChain` and `PlaybackChain` (one burst each way), `SpeakerPump` (keeps three 20 ms blocks queued), `MicFramer` (any microphone rate to 48 kHz) and `CueTones`. The phone sits behind one protocol, `AudioDevice`, which `AppleAudio.swift` implements.
+  - **Opus comes from iOS** (`AVAudioConverter`), with the same settings as Android: 16 kHz, mono, 20 ms, 24 kbit/s. No library is added.
+  - **RNNoise is the same C code and the same weights** as on Android. The podspec copies them from the Android folder on every `pod install`, so there is one copy in git.
+  - **Audio session**: `playAndRecord`, loud speaker, mixes with other apps. Bluetooth is output only, as on Android; the headset microphone would lower all other sound to call quality while online.
+  - **Background**: the session and a silent speaker engine stay on while the engine is online, with the `audio` background mode. Apple's PushToTalk framework needs a paid account and their approval. The microphone has an engine of its own and is open only during a talk, or always with VOX.
+  - **VOX stays off without the noise model.** Every sound would count as speech and key the channel. Android does not check this.
+  - A burst whose speaker is lost (phone call) is given up after 2 s, so VOX and the statistics do not wait for it.
+  - The Battery saver switch is hidden on iOS: it controls Android's Wi-Fi lock. It and the battery settings button are listed as `ANDROID_ONLY` in `iosBridgeParity.test.ts`.
+- **Tests**: On Windows, `swift test` 130/130; 24 of them are new and run the voice path on simulated sound hardware, two whole phones included. Ten deliberate bugs: eight caught, two harmless. On the GitHub Mac:
+  - The app compiles and links for iPhone, with the noise weights and the background mode in the `.ipa`.
+  - **Apple's Opus and libopus understand each other.** iOS decodes packets made by libopus (both SILK and CELT; kept as a test). Packets made by Apple's encoder on the Mac were decoded once by hand with libopus in Chromium: right pitch, level and length.
+  - jest 384/384 and tsc on the PC.
+- **Not verified**: everything that needs a phone.
+  - The microphone and the speaker have never been opened by this code. Start delay, loudness and voice quality are unknown.
+  - Staying reachable in the background and with the screen locked; battery use while online.
+  - Phone calls, headphones going in and out, haptics.
+  - RNNoise is compiled into the app, but has not processed a sample on iOS.

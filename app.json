@@ -9,7 +9,14 @@
     "backgroundColor": "#0B0F14",
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.abinath.wifitalkie"
+      "bundleIdentifier": "com.abinath.wifitalkie",
+      "infoPlist": {
+        "UIBackgroundModes": ["audio"],
+        "NSLocalNetworkUsageDescription": "WifiTalkie finds teammates on the same Wi-Fi and talks to them directly, without the internet.",
+        "NSBonjourServices": ["_wifitalkie._tcp"],
+        "NSLocationWhenInUseUsageDescription": "WifiTalkie shows your position on the team map, and shares it with your team only if you turn that on.",
+        "NSPhotoLibraryUsageDescription": "WifiTalkie sends the photos you pick to your team."
+      }
     },
     "android": {
       "package": "com.abinath.wifitalkie",
@@ -43,7 +50,7 @@
         "expo-camera",
         {
           "cameraPermission": "WifiTalkie uses the camera to scan team QR codes.",
-          "microphonePermission": false,
+          "microphonePermission": "WifiTalkie uses the microphone when you hold the talk button.",
           "recordAudioAndroid": false
         }
       ],

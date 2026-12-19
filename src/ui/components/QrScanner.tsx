@@ -77,7 +77,7 @@ export function QrScanner(props: {
           <View style={styles.center}>
             <Text style={styles.text}>
               {permission !== null && !permission.canAskAgain
-                ? 'Camera access is off for WifiTalkie. Turn it on in Android settings, or paste the code instead.'
+                ? 'Camera access is off for WifiTalkie. Turn it on in the phone settings, or paste the code instead.'
                 : 'WifiTalkie needs the camera to scan the code.'}
             </Text>
             {permission === null || permission.canAskAgain ? (

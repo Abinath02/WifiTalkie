@@ -45,6 +45,9 @@ modules/*/android/build/
 modules/*/android/.cxx/
 modules/*/android/.gradle/
 
+# copied by WtEngine.podspec on pod install
+modules/wt-engine/ios/Rnnoise/
+
 # IDE
 .idea/
 .vscode/

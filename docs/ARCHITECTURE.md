@@ -14,7 +14,7 @@ src/
   data/       Local persistence / database access layer (added in later milestones)
   ui/         React Native screens, components, navigation, and tactical theme
 modules/
-  wt-engine/  Local Expo native module (Kotlin on Android; Swift on iOS, not wired in yet)
+  wt-engine/  Local Expo native module (Kotlin on Android; Swift on iOS, not complete yet; see IOS.md)
 ```
 
 ### Dependency Direction

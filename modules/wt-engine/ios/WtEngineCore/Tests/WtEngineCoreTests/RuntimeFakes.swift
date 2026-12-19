@@ -362,6 +362,10 @@ final class FakeAudio: EngineAudio {
   func stopPlayback(roomId: UInt32) { playing.remove(roomId) }
   func voicePayload(roomId: UInt32, seq: UInt32, bytes: [UInt8]) { heard.append(bytes) }
   func playCue(_ cue: FloorCue) { cues.append(cue) }
+  var voiceOptions: JsMap { [:] }
+  func setVoiceOptions(_ change: (inout VoiceOptions) -> Void) {}
+  var feedbackOptions: JsMap { [:] }
+  func setFeedbackOptions(_ change: (inout PttFeedbackOptions) -> Void) {}
   func statsMap() -> JsMap { ["supported": true] }
   func clearStats() { heard = [] }
   func stopAll() {
