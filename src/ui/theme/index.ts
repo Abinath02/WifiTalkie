@@ -1,3 +1,5 @@
+import { Platform } from 'react-native';
+
 export const colors = {
   background: '#0B0F14',
   surface: '#121820',
@@ -38,6 +40,9 @@ export const radii = {
   lg: 14,
   pill: 999,
 } as const;
+
+/** Fixed-width font for codes. iOS has no font called "monospace". */
+export const monoFont = Platform.OS === 'ios' ? 'Menlo' : 'monospace';
 
 export const typography = {
   title: {

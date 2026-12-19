@@ -12,6 +12,7 @@ import {
 } from '@maplibre/maplibre-react-native';
 import {
   Alert,
+  KeyboardAvoidingView,
   Modal,
   Platform,
   Pressable,
@@ -53,6 +54,7 @@ import {
 import { useSelectedChannel } from '../../state/useChannelStore';
 import { useMapStore } from '../../state/useMapStore';
 import { useMembersStore } from '../../state/useMembersStore';
+import { useAfterSheet } from '../components/useAfterSheet';
 import type { RootTabParamList } from '../navigation/AppNavigator';
 import { theme } from '../theme';
 
@@ -65,6 +67,7 @@ const PIN_HISTORY = 200;
 export function MapScreen() {
   const route = useRoute<RouteProp<RootTabParamList, 'Map'>>();
   const insets = useSafeAreaInsets();
+  const mapSheet = useAfterSheet();
   const { roomId } = useSelectedChannel();
   const shareLocation = useMapStore((s) => s.shareLocation);
   const baseMap = useMapStore((s) => s.baseMap);
@@ -314,7 +317,10 @@ export function MapScreen() {
         animationType="fade"
         onRequestClose={() => setDraftPin(null)}
       >
-        <View style={styles.backdrop}>
+        <KeyboardAvoidingView
+          style={styles.backdrop}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
           <View style={styles.dialog}>
             <Text style={styles.heading}>Drop a pin</Text>
             <Text style={styles.muted}>
@@ -345,7 +351,7 @@ export function MapScreen() {
               </Pressable>
             </View>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
 
       <Modal
@@ -353,6 +359,7 @@ export function MapScreen() {
         transparent
         animationType="slide"
         onRequestClose={() => setSheetOpen(false)}
+        onDismiss={mapSheet.onDismiss}
       >
         <Pressable style={styles.backdropSheet} onPress={() => setSheetOpen(false)}>
           <Pressable
@@ -416,7 +423,7 @@ export function MapScreen() {
                 style={styles.sheetAction}
                 onPress={() => {
                   setSheetOpen(false);
-                  void onImport();
+                  mapSheet.afterClose(() => void onImport());
                 }}
                 testID="map-import-file"
               >

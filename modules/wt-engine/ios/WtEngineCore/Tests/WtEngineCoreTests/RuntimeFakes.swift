@@ -309,6 +309,8 @@ final class FakePhone {
   private(set) var bonjour: FakeBonjour!
   private(set) var watch: FakeWatch!
   let settings = FakeSettings()
+  /// The part of the keychain that iOS keeps when the app is deleted.
+  let counters: FakeSettings
   let locks = FakeLocks()
   let audio = FakeAudio()
   let motion = FakeMotion()
@@ -320,7 +322,8 @@ final class FakePhone {
   var events: [JsMap] = []
   var consoleEvents: [JsMap] = []
 
-  init(_ lan: FakeLan, ip: String?, seed: UInt8) {
+  init(_ lan: FakeLan, ip: String?, seed: UInt8, counters: FakeSettings = FakeSettings(), install: UInt64 = 0) {
+    self.counters = counters
     self.lan = lan
     self.ip = ip
     peerId = (0..<32).map { seed &+ UInt8($0) &* 3 }
@@ -332,8 +335,8 @@ final class FakePhone {
     lan.phones.append(self)
     runtime = EngineRuntime(
       EngineEnvironment(
-        queue: lan.queue, clock: lan.queue, random: Prng(UInt64(seed)), udp: udp, tcp: tcp, discovery: bonjour,
-        network: watch, settings: settings, locks: locks,
+        queue: lan.queue, clock: lan.queue, random: Prng(UInt64(seed) + install << 8), udp: udp, tcp: tcp, discovery: bonjour,
+        network: watch, settings: settings, counters: counters, locks: locks,
         features: EngineFeatures(
           blackbox: BlackboxStore(dir: files.appendingPathComponent("blackbox")), motion: motion, alerts: alerts,
           console: console),

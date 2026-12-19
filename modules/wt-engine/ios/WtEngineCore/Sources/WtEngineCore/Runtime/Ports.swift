@@ -149,6 +149,8 @@ public struct EngineEnvironment {
   public var discovery: DiscoveryTransport
   public var network: NetworkWatch
   public var settings: SettingsStore
+  /// Counters that must live as long as the identity; `settings` unless told otherwise.
+  public var counters: SettingsStore
   public var locks: LockSet
   public var features: EngineFeatures
   /// May be read from any thread.
@@ -159,7 +161,8 @@ public struct EngineEnvironment {
 
   public init(
     queue: EngineQueue, clock: EngineClock, random: EngineRandom, udp: UdpTransport, tcp: TcpTransport,
-    discovery: DiscoveryTransport, network: NetworkWatch, settings: SettingsStore, locks: LockSet,
+    discovery: DiscoveryTransport, network: NetworkWatch, settings: SettingsStore,
+    counters: SettingsStore? = nil, locks: LockSet,
     features: EngineFeatures, permissions: @escaping () -> EnginePermissions, osVersion: Int,
     wallMs: @escaping () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) }
   ) {
@@ -171,6 +174,7 @@ public struct EngineEnvironment {
     self.discovery = discovery
     self.network = network
     self.settings = settings
+    self.counters = counters ?? settings
     self.locks = locks
     self.features = features
     self.permissions = permissions

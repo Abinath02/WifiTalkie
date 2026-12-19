@@ -63,7 +63,7 @@ jobs:
           test -s build/Payload/WifiTalkie.app/rnnoise_0b50c45.bin
           test -s build/Payload/WifiTalkie.app/ConsoleWeb/index.html
           test -s build/Payload/WifiTalkie.app/ConsoleWeb/vendor/qrcode.js
-          plutil -extract UIBackgroundModes json -o - build/Payload/WifiTalkie.app/Info.plist | grep -q audio
+          scripts/ci/annotate.sh "Info.plist" python3 scripts/ci/ios-plist.py build/Payload/WifiTalkie.app/Info.plist
           (cd build && zip -qry WifiTalkie-unsigned.ipa Payload)
           ls -l build/WifiTalkie-unsigned.ipa
       - uses: actions/upload-artifact@v7

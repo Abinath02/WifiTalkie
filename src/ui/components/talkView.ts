@@ -115,3 +115,10 @@ export function deriveTalkView(input: TalkViewInput): TalkView {
     canPress: true,
   };
 }
+
+/** Why the engine did not start, in words. */
+export function onlineErrorText(reason: string): string {
+  return reason === 'PERMISSION_RECORD_AUDIO_DENIED'
+    ? 'Microphone access is off for WifiTalkie. Turn it on in the phone settings, then go online.'
+    : `Could not go online (${reason})`;
+}

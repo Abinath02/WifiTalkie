@@ -212,7 +212,7 @@ public final class EngineRuntime: AudioHost, ConsoleEngine {
     sink.runtime = self
     let core = EngineCore(
       udpOut: env.udp, clock: env.clock, random: env.random, sink: sink,
-      floorSeqStore: SettingsFloorSeqStore(env.settings))
+      floorSeqStore: SettingsFloorSeqStore(env.counters))
     if let id = identity {
       core.setLocalIdentity(peerId: id.peerId, shortId: id.shortId, defaultPriority: id.priority, teamId: id.teamId)
     }

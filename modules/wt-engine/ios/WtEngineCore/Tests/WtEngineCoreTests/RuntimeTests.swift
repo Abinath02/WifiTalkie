@@ -290,6 +290,24 @@ final class RuntimeTests: XCTestCase {
     XCTAssertEqual(lan.queue.pendingTimers, 0, "an idle engine has no timers")
   }
 
+  /// Deleting the app leaves the team keys in the keychain: the new install is the same member.
+  func testAReinstalledPhoneIsStillHeard() {
+    bringUp(a, b)
+    for _ in 0..<3 {
+      _ = call { self.a.runtime.pttDown(roomId: room, priority: nil, $0) }
+      _ = call { self.a.runtime.pttUp(roomId: room, $0) }
+    }
+    _ = call { self.a.runtime.stop($0) }
+    lan.phones.removeAll { $0 === a }
+    let again = FakePhone(lan, ip: "10.0.0.1", seed: 0x11, counters: a.counters, install: 1)
+    bringUp(again)
+    XCTAssertEqual(reason(call { again.runtime.pttDown(roomId: room, priority: nil, $0) }), "ok")
+    again.runtime.sendCapturedVoice(roomId: room, packet: [77])
+    lan.queue.run(20)
+    XCTAssertEqual(b.audio.heard, [[77]])
+    XCTAssertTrue(a.settings.stored.isEmpty, "nothing that matters is in the part iOS deletes")
+  }
+
   func testListenRoomIsRememberedAndFiltersPlayback() {
     bringUp(a, b)
     XCTAssertEqual(reason(call { self.b.runtime.setRoomKey(roomId: 8, keyEpoch: 0, keyHex: roomKey, $0) }), "ok")
