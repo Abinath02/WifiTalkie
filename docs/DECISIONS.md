@@ -1391,7 +1391,10 @@ Running record of significant architectural, tooling, and platform decisions.
   - jest 506/506: forged and broken markers, wrong clocks, messages in another order, late sync, 600 newer messages; the NWS examples; sunrise in Greenwich, Sydney and Tromsø; both screens.
   - Kotlin 164/164 and Swift 157/157: each reminder once, removed when the trip ends.
   - Galaxy A21s, release build: the tools, starting a trip, and the reminder with the app in the background and the screen off. It came within 10 seconds of the time.
-  - GitHub Mac: the iPhone app compiles and starts in the simulator.
+  - Galaxy A21s and A16 on one Wi-Fi: a trip shows on both boards, "30 min more" and "I'm up" work, a leader ends a member's late trip with two taps, and the leader's notice disappears with it. Sunrise and sunset with a real position.
+  - `smoke-2phones.ps1`: chat passed in all 4 runs. The talk check failed in 3 of them with 14 frames instead of 15. In the last run the log shows that all 20 frames arrived and that the phone dropped 4 to 6 of them to catch up. The room was silent, and this branch changes no audio code.
+  - GitHub Mac: the iPhone app compiles and starts in the simulator. The Swift tests did not run there, because GitHub had no Mac free; they ran on Windows.
 - **Not verified**:
-  - On a phone: "I'm up" and "30 min more", the reminder after the app was closed, the board on a second phone, the notice for leaders, daylight with a real position.
+  - The reminder after the app was closed. Android had both alarms planned when the process was gone, but the laptop that watched the phones went to sleep before the time.
+  - The leader's notice at its planned time. It was seen for a trip that was already late when the phones linked.
   - An iPhone. No team has used it at work.
