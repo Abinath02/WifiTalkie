@@ -17,6 +17,8 @@ export const DOMAIN_LABELS = {
   KEYWRAP: 'WT1/keywrap',
   BACKUP: 'WT1/backup',
   ENTRY: 'WT1/entry',
+  ACCOUNT: 'WT1/account',
+  LOGIN: 'WT1/login',
 } as const;
 
 export const AES_256_KEY_SIZE = 32;

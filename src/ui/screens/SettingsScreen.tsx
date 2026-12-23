@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { AccountCard } from '../components/AccountCard';
 import { BlackboxSettings } from '../components/BlackboxSettings';
 import { EtiquetteGuide } from '../components/EtiquetteGuide';
 import { HubBridgeSettings } from '../components/HubBridgeSettings';
@@ -31,6 +32,7 @@ export function SettingsScreen() {
         keyboardShouldPersistTaps="handled"
         automaticallyAdjustKeyboardInsets
       >
+        <AccountCard />
         <TeamSetupCard />
         <VoiceSettings />
         <PttSoundSettings />

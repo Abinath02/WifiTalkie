@@ -1337,3 +1337,31 @@ Running record of significant architectural, tooling, and platform decisions.
   - jest 430/430: content of all fields, forged and broken markers, headcount, stored answers, the questions and the guide as screens.
   - Galaxy A21s and A16, release build: the questions, a roll call and its answer over Wi-Fi, site info that reached the other phone after it had been offline, a first aid card, quick messages, the SOS light (it opens and stops; its flashing was not measured). `smoke-2phones.ps1` passes (talk both ways, chat). Moving the finger while talking does not end the talk (open from ADR-060); a finger that slides at once still scrolls the page.
 - **Not verified**: nothing here has run on an iPhone. The tap-to-call link was not used. No team has used it at work.
+
+## ADR-062: Login Page, and Accounts Made by the Admin (`ios-accounts`)
+
+- **Context**: Joining a team took three codes in both directions. Users asked for a login page, where only the admin can create accounts. There is no server and no internet that could check a login.
+- **Decision**:
+  - **An account is a login card**: the member's private keys, certificate and room keys, encrypted with the username and password (`docs/CRYPTO.md` 9.5). It is shown as a QR code or sent as text, and works for 7 days.
+  - **Only the admin can make one**, and not just because the button is hidden: a certificate needs the team's root key, which only that phone has.
+  - **Login page** at the first start: log in with a card, create a team as admin, or look around without a team. First aid is there too. Phones that already have a team never see it.
+  - **Admin dashboard**, from Settings and Members: name, username, field, role and password for a new account; who is online, whose card is unused or too old, who needs help. It also lists members who joined with codes. The card and password are shown once and not kept.
+  - **The field of the account** starts the first-time questions at the job, and sets the guide even when they are skipped.
+  - **"New login card"** is the answer to a new phone, a forgotten password and another role. It removes the old member first, which also changes the room key, and then makes a new one.
+  - **"Log out" locks the phone and goes offline.** Messages and keys stay. SOS and first aid work on the locked page. After five wrong passwords every try waits 30 seconds. If the password check cannot be read, the phone opens: a damaged setting must not keep someone from the SOS button.
+  - **A login never deletes a team's root key**: the admin's phone refuses login cards.
+  - **scrypt runs natively** (Kotlin, Swift), because JavaScript needs 11 to 24 seconds for it on a Galaxy A16 (ADR-013).
+  - The three codes stay, behind a link in Settings. The laptop hub joins with them, and they keep the private key on the phone that made it.
+- **Drawbacks**, also in `docs/THREAT_MODEL.md`: the admin's phone has seen the member's private key; one card used on two phones clones one member; the time limit is only enforced by the app; after a first login the member can write only after one sync with a teammate.
+- **Found on the phones and fixed**:
+  - Native events reached the app only while the Channels screen existed. An SOS from the login page would have gone nowhere. `startEngineEvents` now runs for the whole app.
+  - On Android 13 and older, a teammate whose app was killed could stop the search for everyone else: Android never answered the request for the vanished phone. It is now given up after 8 seconds, or as soon as the service disappears, and the next request uses a new `NsdManager`.
+- **Tests**:
+  - jest 468/468. Cards with wrong passwords, changed bytes, mixed keys and bad parameters; the admin's phone; replacing and removing; the lock.
+  - Kotlin 161/161 and Swift 156/156: scrypt with the RFC 7914 vectors and one from Node.
+  - Galaxy A21s and A16, a separate test copy of the release build: create a team, make an account, log in with a wrong and the right password, link, chat, a supervisor replacing a member, removing, log out, an SOS while logged out, changing the password, looking around. Then the real app over the installed one: both phones kept their team and saw no login page; `smoke-2phones.ps1` passes (talk both ways, chat).
+- **Not verified**:
+  - Scanning the QR code with a camera. The card was copied as text between the phones.
+  - The give-up after 8 seconds: the vanished phone was not in the way again when the fix was tested. The queue has a unit test.
+  - Once, right after an update, one phone showed a link and the other did not. Six further tries were fine; the cause is unknown.
+  - An iPhone. Screen readers.

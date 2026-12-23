@@ -48,6 +48,12 @@ This document defines the security boundaries, assets, guarantees, and explicit 
   - Compromise of the team root private key allows issuing arbitrary certificates, revocations, and KeyGrants.
   - A weak or guessable backup passphrase (even meeting the 10-character minimum) can be brute-forced offline if a `kdfId = 1` backup file is stolen.
   - Anyone who obtains both a `kdfId = 2` backup file and its written-down recovery code can restore the team root key. The recovery code must be stored like the key itself (offline, separate from the file).
+- **Login cards and passwords (ADR-062)**:
+  - Whoever has a login card and its password can become that member, for as long as an honest app accepts the card, and longer with a changed app. Only removing the account ends it.
+  - A stolen card can be attacked offline. The generated password has 60 random bits; one that a person chooses may be guessed. Card and password must travel separate ways.
+  - The admin's phone makes the member's private keys, so an admin could keep them and act as that member. An admin can already add and remove anyone. The three-code join (ADR-034) does not have this weakness and stays available.
+  - One card used on two phones gives two phones one identity. The app cannot see this without a server. New messages from the two then conflict (section 4), and the admin should make a new card.
+  - "Log out" protects against someone who picks up the phone, not against someone who can read its storage. The keys stay on the phone, and restarting the app resets the wait after wrong passwords.
 - **Compromised endpoint device**:
   - Malware or physical root access on a member's phone can extract keys, audio, or messages directly from memory/storage.
 - **RF jamming, Wi-Fi deauthentication, or UDP flooding (Denial of Service)**:

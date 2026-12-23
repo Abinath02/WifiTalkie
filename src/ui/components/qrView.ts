@@ -1,11 +1,12 @@
 import qrcode from 'qrcode-generator';
 
-/** Onboarding code kinds and their text prefixes (core/identity/onboarding). */
+/** Code kinds and their text prefixes (core/identity/onboarding, core/account/card). */
 export const QR_CODE_PREFIXES = {
   invite: 'WTINV1:',
   joinRequest: 'WTREQ1:',
   welcome: 'WTWEL1:',
   backup: 'WTB1:',
+  loginCard: 'WTACC1:',
 } as const;
 
 export type QrCodeKind = keyof typeof QR_CODE_PREFIXES;
@@ -80,4 +81,5 @@ const KIND_LABEL: Record<QrCodeKind, string> = {
   joinRequest: 'a join request',
   welcome: 'a welcome code',
   backup: 'an admin key backup',
+  loginCard: 'a login card',
 };

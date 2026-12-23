@@ -33,6 +33,9 @@ class NsdResolveQueue<T>(
 
   fun activeKey(): String? = inFlight?.key
 
+  /** This very attempt is still waiting for its answer. */
+  fun isActive(task: ResolveTask<T>): Boolean = inFlight === task
+
   fun pendingSize(): Int = pending.size
 
   fun enqueue(item: T): ResolveTask<T>? {
@@ -91,11 +94,13 @@ class NsdResolveQueue<T>(
     return null
   }
 
-  fun remove(key: String) {
+  /** Forgets a service that is gone or never answers. Returns the task to start instead, if any. */
+  fun remove(key: String): ResolveTask<T>? {
     pending.remove(key)
     if (inFlight?.key == key) {
       inFlight = null
     }
+    return pollNext()
   }
 
   fun clear() {

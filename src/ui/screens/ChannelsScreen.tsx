@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { AppState, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import React, { useState } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { createLogger } from '../../core/logger';
 import {
@@ -7,7 +7,7 @@ import {
   runDevStartStopCycles,
   setupDevEngineIdentity,
 } from '../../services/devNetHelpers';
-import { pingEngine, subscribeToEngineEvents } from '../../services/engine';
+import { pingEngine } from '../../services/engine';
 import { linkService, roleLabel } from '../../services/link';
 import { useEngineStore } from '../../state/useEngineStore';
 import { useIdentityStore } from '../../state/useIdentityStore';
@@ -65,8 +65,6 @@ export function ChannelsScreen() {
   const setLastError = useEngineStore((s) => s.setLastError);
   const setDevIdentity = useEngineStore((s) => s.setDevIdentity);
   const setDevKeyInfo = useEngineStore((s) => s.setDevKeyInfo);
-  const setLinkState = useEngineStore((s) => s.setLinkState);
-  const handleEngineEvent = useEngineStore((s) => s.handleEngineEvent);
   const refreshStatus = useEngineStore((s) => s.refreshStatus);
   const refreshNetSnapshot = useEngineStore((s) => s.refreshNetSnapshot);
   const refreshResourceSnapshot = useEngineStore((s) => s.refreshResourceSnapshot);
@@ -94,27 +92,6 @@ export function ChannelsScreen() {
   const [cycleReport, setCycleReport] = useState<string | null>(null);
   const [batchReport, setBatchReport] = useState<string | null>(null);
   const [priorityOverride, setPriorityOverride] = useState<number | null>(null);
-
-  useEffect(() => {
-    refreshStatus();
-    const unsubLink = linkService.subscribeState((next) => {
-      setLinkState(next);
-    });
-    const subscription = subscribeToEngineEvents((event) => {
-      handleEngineEvent(event);
-    });
-    const appStateSub = AppState.addEventListener('change', (nextState) => {
-      if (nextState === 'active') {
-        refreshStatus();
-      }
-    });
-
-    return () => {
-      unsubLink();
-      subscription.remove();
-      appStateSub.remove();
-    };
-  }, [handleEngineEvent, refreshStatus, setLinkState]);
 
   const handleTestEngine = () => {
     const result = pingEngine();

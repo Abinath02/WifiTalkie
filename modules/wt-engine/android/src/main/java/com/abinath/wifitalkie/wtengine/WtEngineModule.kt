@@ -9,6 +9,7 @@ import com.abinath.wifitalkie.wtengine.engine.android.EngineRuntime
 import com.abinath.wifitalkie.wtengine.engine.android.NotificationHelper
 import com.abinath.wifitalkie.wtengine.engine.android.WifiInfoReader
 import com.abinath.wifitalkie.wtengine.engine.android.files.BlobImporter
+import com.abinath.wifitalkie.wtengine.engine.core.crypto.Scrypt
 import com.abinath.wifitalkie.wtengine.engine.android.safety.SafetyNotifications
 import com.abinath.wifitalkie.wtengine.engine.android.audio.BlackboxPlayer
 import com.abinath.wifitalkie.wtengine.engine.android.audio.PttFeedbackOptions
@@ -727,6 +728,20 @@ class WtEngineModule : Module() {
     }
 
     // Battery saver (ADR-041): stored natively, applied at once when online.
+    // Runs on Expo's background queue. Its arguments and result are secret: never log them.
+    AsyncFunction("derivePasswordKey") { params: Map<String, Any?> ->
+      val password = (params["passwordHex"] as? String)
+        ?.let { runCatching { ProtocolHelpers.hexToBytes(it) }.getOrNull() }
+        ?: return@AsyncFunction null
+      val salt = (params["saltHex"] as? String)
+        ?.let { runCatching { ProtocolHelpers.hexToBytes(it) }.getOrNull() }
+        ?: return@AsyncFunction null
+      val log2N = (params["log2N"] as? Number)?.toInt() ?: return@AsyncFunction null
+      val r = (params["r"] as? Number)?.toInt() ?: return@AsyncFunction null
+      val p = (params["p"] as? Number)?.toInt() ?: return@AsyncFunction null
+      Scrypt.derive(password, salt, log2N, r, p, 32)?.let { ProtocolHelpers.bytesToHex(it) }
+    }
+
     Function("getPowerSaver") {
       val context = appContext.reactContext ?: return@Function false
       EngineRuntime.getPowerSaver(context)

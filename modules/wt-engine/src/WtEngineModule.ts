@@ -118,6 +118,17 @@ declare class WtEngineNativeModule extends NativeModule<WtEngineModuleEvents> {
     text: string;
   }): Promise<EngineNetActionResult>;
   cancelSosAlarm(key: number): boolean;
+  /**
+   * scrypt (ADR-062): seconds in JavaScript, well under one natively. The parameters and the
+   * result are SECRET. Resolves null for parameters out of range.
+   */
+  derivePasswordKey(params: {
+    passwordHex: string;
+    saltHex: string;
+    log2N: number;
+    r: number;
+    p: number;
+  }): Promise<string | null>;
   getPowerSaver(): boolean;
   setPowerSaver(params: {
     enabled: boolean;

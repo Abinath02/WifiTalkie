@@ -20,7 +20,9 @@ import java.util.concurrent.Executor
  * - API 34+: uses NsdManager.registerServiceInfoCallback + NsdServiceInfo.getHostAddresses()
  *   and tracks every callback so stop() unregisters all of them without leaks.
  * - API 24-33: uses legacy resolveService behind NsdResolveQueue (1 active resolve at a time,
- *   bounded backoff retries on FAILURE_ALREADY_ACTIVE).
+ *   bounded backoff retries on FAILURE_ALREADY_ACTIVE). Android never answers a resolve for a
+ *   phone that vanished (killed app, empty battery) and refuses every other one meanwhile, so
+ *   such a resolve is given up and the next one gets a new NsdManager.
  * - All state mutations and peer callbacks execute on `engineHandler`.
  */
 class NsdAdapter(
@@ -32,10 +34,15 @@ class NsdAdapter(
 ) {
   companion object {
     const val MAX_ACTIVE_INFO_CALLBACKS: Int = 64
+    const val RESOLVE_TIMEOUT_MS: Long = 8_000L
   }
 
+  private val appContext = context.applicationContext
   private val nsdManager: NsdManager? =
-    context.applicationContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
+    appContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
+
+  /** Only for legacy resolves; replaced when one is stuck. */
+  private var resolver: NsdManager? = nsdManager
   private val engineExecutor = Executor { runnable -> engineHandler.post(runnable) }
 
   private var active = false
@@ -207,7 +214,10 @@ class NsdAdapter(
 
   private fun handleServiceLostOnEngineThread(mgr: NsdManager, serviceName: String?) {
     if (serviceName == null) return
-    resolveQueue.remove(serviceName)
+    val stuck = resolveQueue.activeKey() == serviceName
+    val next = resolveQueue.remove(serviceName)
+    if (stuck) renewResolver()
+    if (next != null) startLegacyResolve(mgr, next)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
       unregisterSingleInfoCallbackApi34(mgr, serviceName)
     }
@@ -276,9 +286,31 @@ class NsdAdapter(
     }
   }
 
+  /** A new context brings its own NsdManager, which the system treats as another client. */
+  private fun renewResolver() {
+    resolver = runCatching {
+      appContext.createConfigurationContext(appContext.resources.configuration)
+        .getSystemService(Context.NSD_SERVICE) as? NsdManager
+    }.getOrNull() ?: nsdManager
+  }
+
+  private fun giveUpLater(mgr: NsdManager, task: NsdResolveQueue.ResolveTask<NsdServiceInfo>) {
+    lateinit var giveUp: Runnable
+    giveUp = Runnable {
+      pendingRetryRunnables.remove(giveUp)
+      if (!active || !resolveQueue.isActive(task)) return@Runnable
+      val next = resolveQueue.remove(task.key)
+      renewResolver()
+      if (next != null) startLegacyResolve(mgr, next)
+    }
+    pendingRetryRunnables.add(giveUp)
+    engineHandler.postDelayed(giveUp, RESOLVE_TIMEOUT_MS)
+  }
+
   @Suppress("DEPRECATION")
   private fun startLegacyResolve(mgr: NsdManager, task: NsdResolveQueue.ResolveTask<NsdServiceInfo>) {
     if (!active) return
+    giveUpLater(mgr, task)
     val listener = object : NsdManager.ResolveListener {
       override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
         engineHandler.post {
@@ -321,7 +353,7 @@ class NsdAdapter(
     }
 
     runCatching {
-      mgr.resolveService(task.item, listener)
+      (resolver ?: mgr).resolveService(task.item, listener)
     }.onFailure {
       val (_, nextTask) = resolveQueue.onFailed(task.key, retryable = false)
       if (nextTask != null) {

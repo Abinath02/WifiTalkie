@@ -73,7 +73,9 @@ import WtEngineModule, {
   type SetRoomKeyParams,
   type SetSessionKeysParams,
 } from '../../modules/wt-engine';
+import { jsPasswordKdf, type PasswordKdf } from '../core/account';
 import { createLogger } from '../core/logger';
+import { bytesToHex, hexToBytes } from '../core/protocol';
 
 export type {
   CloseLinkParams,
@@ -1081,6 +1083,28 @@ export function getPowerSaver(): boolean {
     return false;
   }
 }
+
+/**
+ * scrypt for the login (ADR-062). JavaScript needs over 10 s for it on a phone; it is only the
+ * fallback when the native module is missing. Its input and output are secret: never logged.
+ */
+export const nativePasswordKdf: PasswordKdf = async (password, salt, params) => {
+  if (!WtEngineModule || typeof WtEngineModule.derivePasswordKey !== 'function') {
+    return jsPasswordKdf(password, salt, params);
+  }
+  let hex: string | null;
+  try {
+    hex = await WtEngineModule.derivePasswordKey({
+      passwordHex: bytesToHex(password),
+      saltHex: bytesToHex(salt),
+      ...params,
+    });
+  } catch {
+    hex = null;
+  }
+  if (hex === null || !/^[0-9a-f]{64}$/.test(hex)) throw new Error('Password check failed');
+  return hexToBytes(hex);
+};
 
 /** Stores battery saver natively; applies at once while online (ADR-041). */
 export async function setPowerSaver(enabled: boolean): Promise<EngineNetActionResult> {

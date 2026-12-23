@@ -172,3 +172,11 @@ Measured on **Samsung Galaxy A16 (`SM-A165F`, arm64-v8a)** running an **Expo dev
 ## 7. Screen Settings (`wifitalkie_prefs.db`)
 
 A second small database holds the answers to the first-time questions and today's checklist (ADR-061): one table `prefs(key TEXT PRIMARY KEY, value TEXT NOT NULL)`, values are JSON. It is separate because leaving a team deletes the chat database. It never holds keys, PINs or messages. If it cannot be read, the app starts without the questions.
+
+Login and accounts (ADR-062) added three keys:
+
+| Key                | Value                                                                                                                                                                                                |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `login_entered_v1` | `1` once the login page was passed. Without it, and without a team, the app opens on the login page                                                                                                  |
+| `login_locked_v1`  | `1` after "Log out", removed by the right password. If the password check is missing or unreadable, the app opens                                                                                    |
+| `accounts_v1`      | Admin's phone only: `{ teamId, accounts: [{ peerIdHex, username, name, field, role, createdAt, expiresAt, seenAt }] }`. No password, key or card. Lost with the phone: a restored admin starts empty |

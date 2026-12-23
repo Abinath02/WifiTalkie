@@ -450,6 +450,11 @@ public final class WtEngineModule: Module {
       return ["ok": self.host.maps.delete(id)]
     }
 
+    // Runs on Expo's background queue. Its arguments and result are secret: never log them.
+    AsyncFunction("derivePasswordKey") { (params: [String: Any]) -> String? in
+      Scrypt.derivePasswordKey(JsArgs(params))
+    }
+
     // Man-down, SOS and message alerts (ADR-041, ADR-042).
     Function("getManDownEnabled") { () -> Bool in
       self.engine.safety.manDownEnabled

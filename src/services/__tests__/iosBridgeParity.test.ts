@@ -90,6 +90,8 @@ describe('native bridge', () => {
     for (const [name, kind] of swift) {
       iosModule[name] = () => (kind === 'async' ? Promise.resolve({ ok: true }) : null);
     }
+    // A password check may only succeed with a real key.
+    iosModule.derivePasswordKey = () => Promise.resolve('00'.repeat(32));
     jest.doMock('../../../modules/wt-engine', () => ({ __esModule: true, default: iosModule }));
     let engine: Record<string, unknown> = {};
     jest.isolateModules(() => {
