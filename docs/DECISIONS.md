@@ -1365,3 +1365,33 @@ Running record of significant architectural, tooling, and platform decisions.
   - The give-up after 8 seconds: the vanished phone was not in the way again when the fix was tested. The queue has a unit test.
   - Once, right after an update, one phone showed a link and the other did not. Six further tries were fine; the cause is unknown.
   - An iPhone. Screen readers.
+
+## ADR-063: In/Out Board and Field Tools (`ios-field-tools`)
+
+- **Context**: The guide (ADR-061) tells people to use a tag board, a float plan or a trip plan, and to be back before dark. The app could not do any of that. A headcount shows who answers now, not who should have been back an hour ago.
+- **Decision**:
+  - **One board for all fields**, with the field's own words: "Who is below", "Who is out at sea", "Teams inside". A person says where they go, how many people go with them, and when they will be back. People without a phone are counted too.
+  - **Trips are chat entries**, like the roll call: `trip:<id>:<back time>:<base64url JSON [place, people]>`, `back:<id>` from the person, `closed:<id>` from a leader. Signed, encrypted and synced with no protocol change. A person has one open trip. The same id with a new time means more time.
+  - **Only the person or a leader can end a trip.** Every phone checks that itself. Coming back counts as a check-in; a leader's word for someone else does not.
+  - **The order of one person's entries comes from their number**, not from the clock, because a wrong clock must not bring an old trip back.
+  - **Reminders come from the system, not from JavaScript**, whose timers stop in the background. The person gets one at the return time, leaders 10 minutes later. JS sends the whole list on every change; the phone shows each one once and removes it when the trip ends.
+    - Android: a timer in the app, exact while the engine is online, and system alarms that still come after the app was closed. An exact alarm needs a permission that this kind of app does not get. So after closing the app a reminder can be 10 minutes late, or up to an hour while the phone sleeps deeply.
+    - iOS: planned local notifications.
+    - The lock screen does not show names or places.
+  - **Open trips are kept** when newer messages push them out of the 200 that are read. Up to 2000 older messages are searched at the start and every 10 minutes, because a late sync adds messages in the middle.
+  - **Tools tab** in the guide: lightning distance and the 30 minute wait, daylight with the time to turn round, heat, cold and wind. Pure arithmetic in `src/core/fields/weather.ts`, sources in `docs/FIELDS.md`. Every field has all four, its own first. Buttons instead of a keyboard, for gloves.
+- **Limits**:
+  - A trip reaches the others only while there is a link. Whoever leaves the Wi-Fi range first is not on the board. The card says so.
+  - "Late" means that this phone has not heard "back". The person may be back without Wi-Fi.
+  - A late trip starts no SOS and no siren.
+  - After a phone restart, Android reminders come only once the app was opened.
+  - A trip leaves the board a week after its return time.
+  - An older app shows a trip as readable text without the board.
+- **Tests**:
+  - jest 506/506: forged and broken markers, wrong clocks, messages in another order, late sync, 600 newer messages; the NWS examples; sunrise in Greenwich, Sydney and Tromsø; both screens.
+  - Kotlin 164/164 and Swift 157/157: each reminder once, removed when the trip ends.
+  - Galaxy A21s, release build: the tools, starting a trip, and the reminder with the app in the background and the screen off. It came within 10 seconds of the time.
+  - GitHub Mac: the iPhone app compiles and starts in the simulator.
+- **Not verified**:
+  - On a phone: "I'm up" and "30 min more", the reminder after the app was closed, the board on a second phone, the notice for leaders, daylight with a real position.
+  - An iPhone. No team has used it at work.
