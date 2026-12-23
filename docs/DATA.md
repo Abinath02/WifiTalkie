@@ -168,3 +168,7 @@ Measured on **Samsung Galaxy A16 (`SM-A165F`, arm64-v8a)** running an **Expo dev
 | **6c)** Single `sendText` (Ed25519 sign + SQLite insert)        |                    `145.28 ms` |                   **`107.84 ms`** |                      **`97.34 ms`** |
 | **6c)** 50 sequential sends total (avg/send)                    |      `6054.6 ms` (`121.09 ms`) |      **`4287.2 ms` (`85.74 ms`)** |        **`2860.5 ms` (`57.21 ms`)** |
 | Temp DB cleanup (`files/SQLite` verified)                       |                          `YES` |                             `YES` |                               `YES` |
+
+## 7. Screen Settings (`wifitalkie_prefs.db`)
+
+A second small database holds the answers to the first-time questions and today's checklist (ADR-061): one table `prefs(key TEXT PRIMARY KEY, value TEXT NOT NULL)`, values are JSON. It is separate because leaving a team deletes the chat database. It never holds keys, PINs or messages. If it cannot be read, the app starts without the questions.

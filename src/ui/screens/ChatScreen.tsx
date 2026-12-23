@@ -10,6 +10,7 @@ import {
   Modal,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -17,6 +18,7 @@ import {
 } from 'react-native';
 
 import { ENTRY_MAX_PAYLOAD } from '../../core/log';
+import { fieldDisplayText } from '../../core/fields';
 import { parseFileText } from '../../core/files';
 import { formatLatLon, parsePinText, pinDisplayText } from '../../core/geo';
 import { parseSosText, sosDisplayText } from '../../core/sos';
@@ -24,6 +26,7 @@ import { chatService, type PublicTimelineMessage } from '../../services/chat';
 import { useSelectedChannel } from '../../state/useChannelStore';
 import { useChatStore } from '../../state/useChatStore';
 import { useEngineStore } from '../../state/useEngineStore';
+import { useFieldProfile } from '../../state/useFieldStore';
 import { useFilesStore } from '../../state/useFilesStore';
 import { sendPickedFile } from '../../services/linkSyncInstance';
 import { useIdentityStore } from '../../state/useIdentityStore';
@@ -67,6 +70,7 @@ export function ChatScreen() {
   const linkCount = useEngineStore(
     (s) => s.linkState.links.filter((l) => l.state === 'ESTABLISHED').length
   );
+  const quickMessages = useFieldProfile().quickMessages;
   const [draft, setDraft] = useState('');
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [keyboardHeight, setKeyboardHeight] = useState(0);
@@ -196,7 +200,7 @@ export function ChatScreen() {
           </Pressable>
         ) : (
           <Text style={[styles.body, sos?.kind === 'sos' ? styles.bodySos : null]} selectable>
-            {sos === null ? item.text : sosDisplayText(item.text)}
+            {sos === null ? fieldDisplayText(item.text) : sosDisplayText(item.text)}
           </Text>
         )}
         <Text style={styles.time}>{formatMessageTime(item.claimedAt, nowMs)}</Text>
@@ -247,6 +251,29 @@ export function ChatScreen() {
         <Text style={styles.error} testID="chat-file-error">
           {fileError}
         </Text>
+      ) : null}
+
+      {/* Tapping only fills the field: a sent message cannot be taken back. */}
+      {draft.length === 0 ? (
+        <ScrollView
+          horizontal
+          style={styles.quick}
+          contentContainerStyle={styles.quickContent}
+          keyboardShouldPersistTaps="handled"
+          showsHorizontalScrollIndicator={false}
+          testID="chat-quick"
+        >
+          {quickMessages.map((q) => (
+            <Pressable
+              key={q}
+              accessibilityRole="button"
+              onPress={() => setDraft(q)}
+              style={({ pressed }) => [styles.quickChip, pressed && styles.pressed]}
+            >
+              <Text style={styles.quickText}>{q}</Text>
+            </Pressable>
+          ))}
+        </ScrollView>
       ) : null}
 
       <View style={styles.composer}>
@@ -415,6 +442,23 @@ const styles = StyleSheet.create({
     color: theme.colors.dangerSos,
     paddingHorizontal: theme.spacing.md,
   },
+  quick: {
+    flexGrow: 0,
+    borderTopColor: theme.colors.border,
+    borderTopWidth: 1,
+    backgroundColor: theme.colors.surface,
+  },
+  quickContent: { paddingHorizontal: theme.spacing.sm, paddingVertical: theme.spacing.xs, gap: 8 },
+  quickChip: {
+    justifyContent: 'center',
+    minHeight: 40,
+    paddingHorizontal: theme.spacing.sm,
+    borderRadius: theme.radii.pill,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    backgroundColor: theme.colors.surfaceElevated,
+  },
+  quickText: { ...theme.typography.caption, color: theme.colors.textPrimary },
   composer: {
     flexDirection: 'row',
     alignItems: 'flex-end',

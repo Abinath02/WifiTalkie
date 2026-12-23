@@ -1,3 +1,4 @@
+import { fieldDisplayText } from '../core/fields';
 import { fileDisplayText } from '../core/files';
 import { pinDisplayText } from '../core/geo';
 import { parseSosText } from '../core/sos';
@@ -37,7 +38,9 @@ export function buildMessageAlert(
   last: PublicTimelineMessage
 ): MessageAlert {
   // File and pin messages show their headline, never the marker line (ADR-044, ADR-046).
-  const raw = pinDisplayText(fileDisplayText(last.text)).replace(/\s+/g, ' ').trim();
+  const raw = fieldDisplayText(pinDisplayText(fileDisplayText(last.text)))
+    .replace(/\s+/g, ' ')
+    .trim();
   const snippet = raw.length > SNIPPET_MAX ? `${raw.slice(0, SNIPPET_MAX - 1)}…` : raw;
   return {
     key: roomId,

@@ -2,7 +2,7 @@
 
 Offline, serverless Wi-Fi walkie-talkie (push-to-talk voice, chat, and file transfer) for teams over local Wi-Fi or mobile hotspots. No central server. Android first (`com.abinath.wifitalkie`), with a platform-neutral core for future iOS parity.
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for system layers, JS vs. native split, bridge rules, and threading rules, and [docs/DECISIONS.md](docs/DECISIONS.md) for the decision log.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for system layers, JS vs. native split, bridge rules, and threading rules, and [docs/DECISIONS.md](docs/DECISIONS.md) for the decision log. [docs/FIELDS.md](docs/FIELDS.md) lists where the app is used, by whom, and the sources of its first aid and survival texts.
 
 ---
 

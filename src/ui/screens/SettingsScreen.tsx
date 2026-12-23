@@ -5,24 +5,27 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { BlackboxSettings } from '../components/BlackboxSettings';
 import { EtiquetteGuide } from '../components/EtiquetteGuide';
 import { HubBridgeSettings } from '../components/HubBridgeSettings';
+import { KeyboardSpace } from '../components/KeyboardSpace';
 import { PhoneConsoleSettings } from '../components/PhoneConsoleSettings';
 import { PowerSaverSettings } from '../components/PowerSaverSettings';
 import { PttSoundSettings } from '../components/PttSoundSettings';
 import { VoiceSettings } from '../components/VoiceSettings';
 import { SafetySettings } from '../components/SafetySettings';
 import { TeamSetupCard } from '../components/TeamSetupCard';
+import { useFieldStore } from '../../state/useFieldStore';
 import { theme } from '../theme';
 import { ChatDebugScreen } from './ChatDebugScreen';
 import { IdentityDebugScreen } from './IdentityDebugScreen';
 import { SelfTestPanel } from './SelfTestPanel';
 
 export function SettingsScreen() {
+  const applied = useFieldStore((s) => s.applied);
   const [debugOpen, setDebugOpen] = useState(false);
   const [chatDebugOpen, setChatDebugOpen] = useState(false);
   const [releaseSelfTestOpen, setReleaseSelfTestOpen] = useState(false);
 
   return (
-    <View style={styles.screen}>
+    <KeyboardSpace style={styles.screen}>
       <ScrollView
         contentContainerStyle={styles.scrollContent}
         keyboardShouldPersistTaps="handled"
@@ -31,9 +34,9 @@ export function SettingsScreen() {
         <TeamSetupCard />
         <VoiceSettings />
         <PttSoundSettings />
-        <SafetySettings />
+        <SafetySettings key={`safety-${applied}`} />
         <BlackboxSettings />
-        <PowerSaverSettings />
+        <PowerSaverSettings key={`power-${applied}`} />
         <HubBridgeSettings />
         <PhoneConsoleSettings />
         <EtiquetteGuide />
@@ -122,7 +125,7 @@ export function SettingsScreen() {
           </SafeAreaView>
         </Modal>
       )}
-    </View>
+    </KeyboardSpace>
   );
 }
 
