@@ -18,6 +18,7 @@ import {
   nativeBlobs,
   postMessageNotification,
   postSosAlarm,
+  setReminders,
   safetyImOk,
   setEngineHubLinks,
   setEngineStaticPeers,
@@ -194,7 +195,9 @@ export const fieldWatcher = new FieldWatcher({
     let state = useIdentityStore.getState().publicState;
     if (state === null) {
       const res = await identityService.getPublicState();
-      state = res.ok ? res.value : null;
+      // Not "no team": that would clear the board and the reminders.
+      if (!res.ok) throw new Error('Identity could not be read');
+      state = res.value;
     }
     if (state === null || state.status === 'none' || state.teamId === null) return null;
     const roomIds = state.rooms.map((r) => r.roomId);
@@ -209,6 +212,7 @@ export const fieldWatcher = new FieldWatcher({
   nowSec: () => Math.floor(Date.now() / 1000),
   randomId: () => bytesToHex(expoRandomSource.bytes(4)),
   onStatus: (status, members) => useFieldStore.getState().setStatus(status, members),
+  onReminders: (reminders) => void setReminders(reminders),
 });
 
 function startField(): void {

@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
-import { deriveHeadcount, type Headcount } from '../../core/fields';
+import {
+  deriveHeadcount,
+  isLate,
+  tripBoard,
+  type Headcount,
+  type Trip,
+  type TripBoard,
+} from '../../core/fields';
 import { fieldWatcher } from '../../services/linkSyncInstance';
 import { useEngineStore } from '../../state/useEngineStore';
 import { useFieldStore } from '../../state/useFieldStore';
@@ -11,6 +18,8 @@ export interface FieldActions {
   hasTeam: boolean;
   canLead: boolean;
   headcount: Headcount;
+  board: TripBoard;
+  ownTrip: Trip | null;
   prompt: FieldPrompt;
   nowSec: number;
   busy: boolean;
@@ -43,6 +52,8 @@ export function useFieldActions(): FieldActions {
     () => deriveHeadcount(status, members, checkInMin, nowSec),
     [status, members, checkInMin, nowSec]
   );
+  const board = useMemo(() => tripBoard(status.trips, nowSec), [status.trips, nowSec]);
+  const ownTrip = status.trips.find((t) => t.isSelf) ?? null;
   const self = members.find((m) => m.isSelf);
   const selfKey = self?.peerIdHex.toLowerCase() ?? '';
   const last = status.lastCheckIn.get(selfKey);
@@ -53,6 +64,7 @@ export function useFieldActions(): FieldActions {
           status.roll === null
             ? null
             : { startedBy: status.roll.startedBy, answered: status.roll.answers.has(selfKey) },
+        lateTrip: ownTrip !== null && isLate(ownTrip, nowSec) ? ownTrip : null,
         sinceCheckInSec: last === undefined ? null : nowSec - last.at,
         checkInMin,
         online,
@@ -77,6 +89,8 @@ export function useFieldActions(): FieldActions {
     hasTeam,
     canLead: self?.leads === true,
     headcount,
+    board,
+    ownTrip,
     prompt,
     nowSec,
     busy,

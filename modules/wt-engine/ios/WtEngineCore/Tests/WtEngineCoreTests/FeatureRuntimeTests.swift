@@ -126,6 +126,30 @@ extension RuntimeTests {
     XCTAssertNil(a.motion.onSample)
   }
 
+  func testRemindersAreScheduledOnceAndRemoved() {
+    let s = a.runtime.safety
+    func item(_ id: String, _ at: Double) -> JsMap { ["id": id, "atMs": at, "title": "Late", "text": "x"] }
+    func set(_ items: [JsMap]) -> String? { reason(s.setReminders(JsArgs(["items": items]))) }
+    XCTAssertEqual(set([item("a", 0), item("b", 9e15), item("a", 1), ["id": "broken"]]), "ok")
+    XCTAssertEqual(a.alerts.planned["wt.rem.a"], 0)
+    XCTAssertEqual(a.alerts.planned.count, 2)
+    // The same list again, as after every chat message.
+    _ = set([item("a", 0), item("b", 9e15)])
+    XCTAssertEqual(a.alerts.schedules, 2)
+    _ = set([item("b", 9e15)])
+    XCTAssertEqual(Array(a.alerts.planned.keys), ["wt.rem.b"])
+    // Notifications off: tried again later.
+    a.alerts.allowed = false
+    _ = set([item("c", 0)])
+    XCTAssertTrue(a.alerts.planned.isEmpty)
+    a.alerts.allowed = true
+    _ = set([item("c", 0)])
+    XCTAssertEqual(Array(a.alerts.planned.keys), ["wt.rem.c"])
+    _ = set([])
+    XCTAssertTrue(a.alerts.planned.isEmpty)
+    XCTAssertEqual(reason(s.setReminders(JsArgs(nil))), "INVALID_PARAMS")
+  }
+
   func testAlerts() {
     let s = a.runtime.safety
     XCTAssertEqual(reason(s.postSos(key: -3, title: String(repeating: "t", count: 200), text: "x")), "ok")

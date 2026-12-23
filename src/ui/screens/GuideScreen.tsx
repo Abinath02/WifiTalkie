@@ -17,19 +17,22 @@ import {
 import { useChatStore } from '../../state/useChatStore';
 import { useFieldProfile, useFieldStore } from '../../state/useFieldStore';
 import { useIdentityStore } from '../../state/useIdentityStore';
+import { FieldTools } from '../components/FieldTools';
 import { HeadcountCard } from '../components/HeadcountCard';
 import { KeyboardSpace } from '../components/KeyboardSpace';
 import { SiteInfoCard } from '../components/SiteInfoCard';
 import { SosLight } from '../components/SosLight';
+import { TripBoardCard } from '../components/TripBoardCard';
 import { theme } from '../theme';
 
 const { colors, spacing, radii, typography } = theme;
 
 type IoniconName = React.ComponentProps<typeof Ionicons>['name'];
-type Section = 'today' | 'aid' | 'survive' | 'notes';
+type Section = 'today' | 'tools' | 'aid' | 'survive' | 'notes';
 
 const SECTIONS: { id: Section; label: string }[] = [
   { id: 'today', label: 'Today' },
+  { id: 'tools', label: 'Tools' },
   { id: 'aid', label: 'First aid' },
   { id: 'survive', label: 'Survive' },
   { id: 'notes', label: 'Notes' },
@@ -73,7 +76,13 @@ export function GuideScreen() {
               style={[styles.segment, on && { backgroundColor: fg }]}
               testID={`guide-tab-${s.id}`}
             >
-              <Text style={[styles.segmentText, on && styles.segmentTextOn]}>{s.label}</Text>
+              <Text
+                style={[styles.segmentText, on && styles.segmentTextOn]}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+              >
+                {s.label}
+              </Text>
             </Pressable>
           );
         })}
@@ -95,10 +104,13 @@ export function GuideScreen() {
               </Pressable>
             ) : null}
             <HeadcountCard />
+            <TripBoardCard />
             <SiteInfoCard />
             <Checklist profile={profile} />
           </>
         ) : null}
+
+        {section === 'tools' ? <FieldTools /> : null}
 
         {section === 'aid' ? <FirstAidList /> : null}
 

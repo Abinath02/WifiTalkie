@@ -25,6 +25,8 @@ public enum AlertKind: Equatable, Sendable {
 public protocol AlertPoster: AnyObject {
   /// Shows or replaces the alert `id`. False when the user switched notifications off.
   func post(id: String, kind: AlertKind, title: String, text: String) -> Bool
+  /// Shows it after `inMs`, also when the app was closed. False when notifications are off.
+  func schedule(id: String, inMs: Int64, title: String, text: String) -> Bool
   func remove(_ ids: [String])
 }
 
@@ -34,6 +36,8 @@ public final class SafetyCenter: @unchecked Sendable {
   private static let prealarmId = "wt.prealarm"
   private static let sosIds: Int64 = 100
   private static let messageIds: Int64 = 1_000
+  private static let remindersKey = "wt.reminders"
+  private static let remindersMax = 32
 
   private enum State { case idle, prealarm, triggered }
 
@@ -50,6 +54,7 @@ public final class SafetyCenter: @unchecked Sendable {
   /// Heard although the phone is switched to silent, but only while the engine is online.
   var siren: () -> Void = {}
 
+  private let remindersLock = NSLock()
   private var online = false
   private var running = false
   private var state = State.idle
@@ -167,6 +172,35 @@ public final class SafetyCenter: @unchecked Sendable {
   }
 
   public func cancelMessages() { alerts.remove((0..<Self.messageIds).map { Self.id("msg", $0, Self.messageIds) }) }
+
+  /// Due-back reminders (ADR-063, Kotlin twin: ReminderScheduler.kt). `items` is the whole list.
+  /// iOS keeps the ones handed over, so only new ones are scheduled, and each is shown once.
+  public func setReminders(_ args: JsArgs) -> JsMap {
+    guard !args.isNull("items") else { return JsValue.err("INVALID_PARAMS") }
+    remindersLock.lock()
+    defer { remindersLock.unlock() }
+    let known = Set((settings.string(Self.remindersKey) ?? "").split(separator: "\n").map(String.init))
+    var kept: [String] = []
+    for item in args.maps("items").prefix(Self.remindersMax) {
+      guard let raw = item.string("id"), let at = item.int("atMs"), let title = item.string("title"),
+        let text = item.string("text")
+      else { continue }
+      let id = "wt.rem." + raw.prefix(64).replacingOccurrences(of: "\n", with: " ")
+      if kept.contains(id) { continue }
+      let (wait, overflow) = at.subtractingReportingOverflow(wallMs())
+      if overflow { continue }
+      if known.contains(id)
+        || alerts.schedule(
+          id: id, inMs: max(0, wait), title: String(title.prefix(80)), text: String(text.prefix(400)))
+      {
+        kept.append(id)
+      }
+    }
+    let gone = known.subtracting(kept)
+    if !gone.isEmpty { alerts.remove(Array(gone)) }
+    settings.setString(Self.remindersKey, kept.isEmpty ? nil : kept.joined(separator: "\n"))
+    return JsValue.ok
+  }
 
   private static func id(_ kind: String, _ key: Int64, _ span: Int64) -> String {
     let r = key % span

@@ -1,5 +1,5 @@
 /**
- * Field messages (ADR-061): roll call, check-in and site info. Like SOS, files and pins they ride
+ * Field messages (ADR-061, ADR-063): roll call, check-in, site info and trips. Like SOS, files and pins they ride
  * in the signed chat log as CHAT_TEXT: readable lines first, then a marker line that starts with
  * U+2063, which the composer strips. An older app shows the readable part.
  */
@@ -33,7 +33,11 @@ export type FieldSignal =
   | { kind: 'roll'; id: string }
   | { kind: 'rollEnd'; id: string }
   | { kind: 'checkIn'; state: CheckInState; rollId: string | null }
-  | { kind: 'site'; site: SiteInfo };
+  | { kind: 'site'; site: SiteInfo }
+  | { kind: 'trip'; id: string; backAt: number; place: string; people: number }
+  /** `own`: ended by the person who was out, else by a leader, who names them in the text. */
+  | { kind: 'tripEnd'; id: string; own: true }
+  | { kind: 'tripEnd'; id: string; own: false; who?: string };
 
 export const SITE_LIMITS = {
   emergencyPhone: 30,
@@ -42,8 +46,25 @@ export const SITE_LIMITS = {
   notes: 300,
 } as const;
 export const CHECK_IN_MAX_MIN = 24 * 60;
+export const TRIP_PLACE_MAX = 60;
+export const TRIP_PEOPLE_MAX = 99;
 
 const ROLL_ID_RE = /^[0-9a-f]{8}$/;
+const SECONDS_RE = /^[1-9]\d{0,9}$/;
+
+/** "14:30", with the date when it is not the day of `refSec`. In this phone's time zone. */
+export function formatClock(sec: number, refSec: number): string {
+  const d = new Date(sec * 1000);
+  const two = (n: number) => String(n).padStart(2, '0');
+  const time = `${two(d.getHours())}:${two(d.getMinutes())}`;
+  return d.toDateString() === new Date(refSec * 1000).toDateString()
+    ? time
+    : `${time} on ${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+}
+
+function cleanPeople(n: number): number {
+  return Number.isFinite(n) ? Math.min(Math.max(Math.round(n), 1), TRIP_PEOPLE_MAX) : 1;
+}
 
 /** At most `max` characters, no control characters except line breaks when `lines`. */
 export function cleanField(text: string, max: number, lines = false): string {
@@ -74,7 +95,8 @@ function siteLines(s: SiteInfo): string[] {
   return out;
 }
 
-export function encodeFieldText(sig: FieldSignal): string {
+/** With `nowSec` the readable return time gets a date when it is another day. */
+export function encodeFieldText(sig: FieldSignal, nowSec?: number): string {
   if (sig.kind === 'roll' || sig.kind === 'rollEnd') {
     if (!ROLL_ID_RE.test(sig.id)) throw new RangeError('bad roll call id');
     return sig.kind === 'roll'
@@ -86,6 +108,25 @@ export function encodeFieldText(sig: FieldSignal): string {
       throw new RangeError('bad roll call id');
     const human = sig.state === 'ok' ? '✅ Checked in: I am OK' : '⚠️ Checked in: I need help';
     return `${human}\n${MARKER_PREFIX}in:${sig.state}:${sig.rollId ?? '-'}`;
+  }
+  if (sig.kind === 'trip') {
+    if (!ROLL_ID_RE.test(sig.id) || !SECONDS_RE.test(String(sig.backAt)))
+      throw new RangeError('bad trip');
+    const place = cleanField(sig.place, TRIP_PLACE_MAX);
+    const people = cleanPeople(sig.people);
+    const human = [
+      place ? `🚶 Going to: ${place}` : '🚶 Going out',
+      ...(people > 1 ? [`${people} people`] : []),
+      `back by ${formatClock(sig.backAt, nowSec ?? sig.backAt)}`,
+    ].join(' · ');
+    const data = base64UrlEncode(utf8ToBytes(JSON.stringify([place, people])));
+    return `${human}\n${MARKER_PREFIX}trip:${sig.id}:${sig.backAt}:${data}`;
+  }
+  if (sig.kind === 'tripEnd') {
+    if (!ROLL_ID_RE.test(sig.id)) throw new RangeError('bad trip');
+    if (sig.own) return `✅ Back and safe\n${MARKER_PREFIX}back:${sig.id}`;
+    const who = cleanField(sig.who ?? '', TRIP_PLACE_MAX) || 'Someone';
+    return `✅ ${who} is back\n${MARKER_PREFIX}closed:${sig.id}`;
   }
   const site = cleanSiteInfo(sig.site);
   const json = JSON.stringify([
@@ -99,18 +140,23 @@ export function encodeFieldText(sig: FieldSignal): string {
   return `${siteLines(site).join('\n')}\n${MARKER_PREFIX}site:${base64UrlEncode(utf8ToBytes(json))}`;
 }
 
-function parseSite(b64: string): SiteInfo | null {
+/** The JSON array in a marker, or null when it is broken or too short. */
+function parseArray(b64: string, minLength: number): unknown[] | null {
   const bytes = base64UrlDecode(b64);
   const json = bytes === null ? null : bytesToUtf8Strict(bytes);
   if (json === null) return null;
-  let v: unknown;
   try {
-    v = JSON.parse(json);
+    const v: unknown = JSON.parse(json);
+    return Array.isArray(v) && v.length >= minLength ? v : null;
   } catch {
     return null;
   }
-  if (!Array.isArray(v) || v.length < 6) return null;
-  const [field, emergencyPhone, meetingPoint, medical, notes, checkInMin] = v as unknown[];
+}
+
+function parseSite(b64: string): SiteInfo | null {
+  const v = parseArray(b64, 6);
+  if (v === null) return null;
+  const [field, emergencyPhone, meetingPoint, medical, notes, checkInMin] = v;
   if (
     typeof emergencyPhone !== 'string' ||
     typeof meetingPoint !== 'string' ||
@@ -136,7 +182,7 @@ export function parseFieldText(text: string): FieldSignal | null {
   const i = text.lastIndexOf(`\n${MARKER_PREFIX}`);
   if (i < 0) return null;
   const parts = text.slice(i + 1 + MARKER_PREFIX.length).split(':');
-  const [kind, a, b] = parts;
+  const [kind, a, b, c] = parts;
   if (parts.length === 2 && kind === 'site') {
     const site = parseSite(a);
     return site === null ? null : { kind: 'site', site };
@@ -147,6 +193,22 @@ export function parseFieldText(text: string): FieldSignal | null {
   if (parts.length === 3 && kind === 'in' && (a === 'ok' || a === 'help')) {
     if (b !== '-' && !ROLL_ID_RE.test(b)) return null;
     return { kind: 'checkIn', state: a, rollId: b === '-' ? null : b };
+  }
+  if (parts.length === 2 && (kind === 'back' || kind === 'closed') && ROLL_ID_RE.test(a)) {
+    return { kind: 'tripEnd', id: a, own: kind === 'back' };
+  }
+  if (parts.length === 4 && kind === 'trip' && ROLL_ID_RE.test(a) && SECONDS_RE.test(b)) {
+    const v = parseArray(c, 2);
+    if (v === null) return null;
+    const [place, people] = v;
+    if (typeof place !== 'string' || typeof people !== 'number') return null;
+    return {
+      kind: 'trip',
+      id: a,
+      backAt: Number(b),
+      place: cleanField(place, TRIP_PLACE_MAX),
+      people: cleanPeople(people),
+    };
   }
   return null;
 }

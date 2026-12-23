@@ -2,9 +2,12 @@ import { MemberRole } from '../core/identity';
 import {
   deriveFieldStatus,
   encodeFieldText,
+  parseFieldText,
+  tripReminders,
   type FieldMember,
   type FieldSignal,
   type FieldStatus,
+  type Reminder,
   type SiteInfo,
 } from '../core/fields';
 
@@ -12,8 +15,10 @@ import type { ChatResult, PublicMember, PublicTimelineMessage, PublicTimelinePag
 
 /** Newest messages read on every change. */
 export const FIELD_WINDOW = 200;
-/** How many messages back the site info is searched once, after the app starts. */
+/** How many messages back the site info and open trips are searched. */
 export const FIELD_DEEP_WINDOW = 2000;
+/** The old part is searched again after this time: a sync can add messages in the middle. */
+export const FIELD_DEEP_EVERY_SEC = 10 * 60;
 
 export interface FieldWatcherDeps {
   /** The main channel: every member holds it. Null without a team. */
@@ -28,6 +33,8 @@ export interface FieldWatcherDeps {
   nowSec: () => number;
   randomId: () => string;
   onStatus: (status: FieldStatus, members: FieldMember[]) => void;
+  /** Replaces the notifications the phone has planned (ADR-063). */
+  onReminders: (reminders: Reminder[]) => void;
 }
 
 type TimelineFn = (
@@ -45,16 +52,24 @@ export function toFieldMember(m: PublicMember): FieldMember {
   };
 }
 
+/** Messages that still count after newer ones pushed them out of the window. */
+function stillNeeded(m: PublicTimelineMessage, status: FieldStatus): boolean {
+  const s = parseFieldText(m.text);
+  if (s === null) return false;
+  if (s.kind === 'site') return m.claimedAt === status.site?.at;
+  return s.kind === 'trip' && status.trips.some((t) => t.id === s.id);
+}
+
 /**
- * Reads roll calls, check-ins and site info from the main channel's log (ADR-061) and sends them.
+ * Reads roll calls, check-ins, trips and site info from the main channel's log (ADR-061) and sends them.
  * Checks are coalesced, one at a time.
  */
 export class FieldWatcher {
   private readonly deps: FieldWatcherDeps;
   private running: Promise<void> | null = null;
   private again = false;
-  /** Site info older than FIELD_WINDOW messages, found by the one deep search. */
-  private olderSite: { team: string; messages: PublicTimelineMessage[] } | null = null;
+  /** Site info and trips from before the newest FIELD_WINDOW messages. */
+  private older: { team: string; at: number; messages: PublicTimelineMessage[] } | null = null;
   private status: FieldStatus | null = null;
 
   public constructor(deps: FieldWatcherDeps) {
@@ -81,7 +96,7 @@ export class FieldWatcher {
   private async check(): Promise<void> {
     const main = await this.deps.main();
     if (main === null) {
-      this.olderSite = null;
+      this.older = null;
       this.publish([], []);
       return;
     }
@@ -90,43 +105,43 @@ export class FieldWatcher {
     const page = await this.deps.timeline(roomId, undefined, FIELD_WINDOW);
     if (!page.ok) return;
     const members = (await this.deps.members()).map(toFieldMember);
-    if (this.olderSite === null || this.olderSite.team !== team) {
-      this.olderSite = { team, messages: [] };
+    const now = this.deps.nowSec();
+    let older = this.older !== null && this.older.team === team ? this.older : null;
+    if (older === null || Math.abs(now - older.at) > FIELD_DEEP_EVERY_SEC) {
+      const found: PublicTimelineMessage[] = [];
       let cursor = page.value.nextCursor;
       for (let n = FIELD_WINDOW; cursor !== null && n < FIELD_DEEP_WINDOW; n += FIELD_WINDOW) {
-        const older = await this.deps.timeline(roomId, cursor, FIELD_WINDOW);
-        if (!older.ok) break;
-        this.olderSite.messages.push(...older.value.messages);
-        if (deriveFieldStatus(this.olderSite.messages, members, 0).site !== null) break;
-        cursor = older.value.nextCursor;
+        const more = await this.deps.timeline(roomId, cursor, FIELD_WINDOW);
+        if (!more.ok) break;
+        found.push(...more.value.messages);
+        cursor = more.value.nextCursor;
       }
-      // Only the site info is needed from the old part.
-      const site = deriveFieldStatus(this.olderSite.messages, members, 0).site;
-      this.olderSite.messages = this.olderSite.messages.filter(
-        (m) => site !== null && m.claimedAt === site.at
-      );
+      // Kept ones may lie further back than the search goes.
+      older = { team, at: now, messages: [...found, ...(older?.messages ?? [])] };
     }
-    this.publish([...page.value.messages, ...this.olderSite.messages], members);
-    this.keepSite(page.value.messages, members);
+    const seen = new Set<string>();
+    const all = [...page.value.messages, ...older.messages].filter((m) => {
+      if (seen.has(m.entryHashPrefix)) return false;
+      seen.add(m.entryHashPrefix);
+      return true;
+    });
+    const status = this.publish(all, members);
+    this.older = { ...older, messages: all.filter((m) => stillNeeded(m, status)) };
   }
 
-  /** The newest site info stays known when newer messages push it out of the window. */
-  private keepSite(messages: PublicTimelineMessage[], members: FieldMember[]): void {
-    const site = deriveFieldStatus(messages, members, 0).site;
-    if (site === null || this.olderSite === null) return;
-    const m = messages.filter((x) => x.claimedAt === site.at);
-    if (m.length > 0) this.olderSite.messages = m;
-  }
-
-  private publish(messages: PublicTimelineMessage[], members: FieldMember[]): void {
-    this.status = deriveFieldStatus(messages, members, this.deps.nowSec());
-    this.deps.onStatus(this.status, members);
+  private publish(messages: PublicTimelineMessage[], members: FieldMember[]): FieldStatus {
+    const status = deriveFieldStatus(messages, members, this.deps.nowSec());
+    this.status = status;
+    this.deps.onStatus(status, members);
+    const selfLeads = members.some((m) => m.isSelf && m.leads);
+    this.deps.onReminders(tripReminders(status.trips, selfLeads));
+    return status;
   }
 
   private async send(signal: FieldSignal): Promise<string | null> {
     const main = await this.deps.main();
     if (main === null) return 'Join a team first.';
-    const res = await this.deps.sendText(main.roomId, encodeFieldText(signal));
+    const res = await this.deps.sendText(main.roomId, encodeFieldText(signal, this.deps.nowSec()));
     await this.refresh();
     if (res.ok) return null;
     return res.error.code === 'INVALID_TEXT' ? 'That text is too long.' : res.error.message;
@@ -148,5 +163,33 @@ export class FieldWatcher {
 
   public publishSite(site: SiteInfo): Promise<string | null> {
     return this.send({ kind: 'site', site });
+  }
+
+  private ownTrip() {
+    return this.status?.trips.find((t) => t.isSelf) ?? null;
+  }
+
+  /** Leaves until `backAt` (seconds). A trip that is still open is replaced. */
+  public startTrip(place: string, people: number, backAt: number): Promise<string | null> {
+    return this.send({ kind: 'trip', id: this.deps.randomId(), place, people, backAt });
+  }
+
+  /** More time for the own trip, counted from now when it is already late. */
+  public extendTrip(minutes: number): Promise<string | null> {
+    const t = this.ownTrip();
+    if (t === null) return Promise.resolve(null);
+    const backAt = Math.max(t.backAt, this.deps.nowSec()) + minutes * 60;
+    return this.send({ kind: 'trip', id: t.id, place: t.place, people: t.people, backAt });
+  }
+
+  /** Ends the own trip, or as a leader someone else's. */
+  public endTrip(id?: string): Promise<string | null> {
+    const t = id === undefined ? this.ownTrip() : this.status?.trips.find((x) => x.id === id);
+    if (t === undefined || t === null) return Promise.resolve(null);
+    return this.send(
+      t.isSelf
+        ? { kind: 'tripEnd', id: t.id, own: true }
+        : { kind: 'tripEnd', id: t.id, own: false, who: t.name }
+    );
   }
 }

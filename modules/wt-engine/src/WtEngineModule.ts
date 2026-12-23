@@ -31,6 +31,7 @@ import type {
   EngineBlackboxList,
   EngineBlackboxPlaybackState,
   EngineMapFile,
+  EngineReminder,
   EngineMapImportResult,
   EngineMapPrefs,
   EngineBlobImportResult,
@@ -139,6 +140,8 @@ declare class WtEngineNativeModule extends NativeModule<WtEngineModuleEvents> {
     text: string;
   }): Promise<EngineNetActionResult>;
   cancelMessageNotifications(): boolean;
+  /** Notifications to show later (ADR-063). Replaces the whole list; each is shown once. */
+  setReminders(params: { items: EngineReminder[] }): Promise<EngineNetActionResult>;
   getListenRoom(): number | null;
   setListenRoom(params: { roomId: number | null }): Promise<EngineNetActionResult>;
   pttDown(params: PttParams): Promise<EngineNetActionResult>;

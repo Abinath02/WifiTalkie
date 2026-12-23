@@ -1,3 +1,4 @@
+import { EMPTY_TRIPS, deriveTrips, type Trip } from './trips';
 import { parseFieldText, type CheckInState, type FieldSignal, type SiteInfo } from './fieldText';
 
 /** A roll call nobody ended is over after this time. */
@@ -41,9 +42,16 @@ export interface FieldStatus {
   roll: RollCall | null;
   lastCheckIn: ReadonlyMap<string, CheckIn>;
   site: SiteRecord | null;
+  /** Who is out (ADR-063). */
+  trips: readonly Trip[];
 }
 
-export const EMPTY_FIELD_STATUS: FieldStatus = { roll: null, lastCheckIn: new Map(), site: null };
+export const EMPTY_FIELD_STATUS: FieldStatus = {
+  roll: null,
+  lastCheckIn: new Map(),
+  site: null,
+  trips: EMPTY_TRIPS,
+};
 
 function newerThan(a: FieldMessageLike, b: FieldMessageLike): boolean {
   return a.claimedAt !== b.claimedAt ? a.claimedAt > b.claimedAt : a.seq > b.seq;
@@ -61,6 +69,7 @@ export function deriveFieldStatus(
   const leaders = new Set(members.filter((m) => m.leads).map((m) => m.peerIdHex.toLowerCase()));
   const ended = new Set<string>();
   const checkIns: { m: FieldMessageLike; s: Extract<FieldSignal, { kind: 'checkIn' }> }[] = [];
+  const backs: FieldMessageLike[] = [];
   let roll: { m: FieldMessageLike; id: string } | null = null;
   let site: { m: FieldMessageLike; info: SiteInfo } | null = null;
 
@@ -71,6 +80,12 @@ export function deriveFieldStatus(
       checkIns.push({ m, s });
       continue;
     }
+    if (s.kind === 'tripEnd') {
+      // Whoever ends the own trip has checked in. A leader's word for someone else is not that.
+      if (s.own) backs.push(m);
+      continue;
+    }
+    if (s.kind === 'trip') continue; // deriveTrips reads it
     if (!leaders.has(m.authorPeerId.toLowerCase())) continue;
     if (s.kind === 'rollEnd') ended.add(s.id);
     else if (s.kind === 'roll') {
@@ -98,6 +113,7 @@ export function deriveFieldStatus(
     keepNewest(last, active.m, 'ok');
     keepNewest(answers, active.m, 'ok');
   }
+  for (const m of backs) keepNewest(last, m, 'ok');
   for (const { m, s } of checkIns) {
     keepNewest(last, m, s.state);
     if (active !== null && s.rollId === active.id) keepNewest(answers, m, s.state);
@@ -124,6 +140,7 @@ export function deriveFieldStatus(
             by: site.m.authorName ?? site.m.authorPeerId.slice(0, 8),
             at: site.m.claimedAt,
           },
+    trips: deriveTrips(messages, members, nowSec),
   };
 }
 
