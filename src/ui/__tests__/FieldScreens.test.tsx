@@ -235,6 +235,11 @@ describe('in/out board (ADR-063)', () => {
     expect([place, people]).toEqual(['Level 5', 3]);
     expect(backAt - before - 3600).toBeLessThanOrEqual(2);
     await waitFor(() => expect(ui.queryByTestId('trip-start')).toBeNull());
+
+    // The next trip starts empty.
+    await fireEvent.press(ui.getByTestId('trip-open'));
+    expect(ui.getByTestId('trip-place').props.value).toBe('');
+    expect(ui.getByTestId('trip-people-value').props.children).toBe('1');
   });
 
   it('a leader closes the trip of someone else with two taps, a member cannot', async () => {

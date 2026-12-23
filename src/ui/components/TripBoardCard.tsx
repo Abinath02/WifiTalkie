@@ -196,6 +196,9 @@ export function TripBoardCard() {
         <Pressable
           accessibilityRole="button"
           onPress={() => {
+            // Nothing left from the last trip: a wrong number of people would mislead a search.
+            setPlace('');
+            setPeople(1);
             setMinutes(words.minutes);
             setOpen(true);
           }}
