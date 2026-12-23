@@ -1358,7 +1358,7 @@ Running record of significant architectural, tooling, and platform decisions.
   - On Android 13 and older, a teammate whose app was killed could stop the search for everyone else: Android never answered the request for the vanished phone. It is now given up after 8 seconds, or as soon as the service disappears, and the next request uses a new `NsdManager`.
 - **Tests**:
   - jest 468/468. Cards with wrong passwords, changed bytes, mixed keys and bad parameters; the admin's phone; replacing and removing; the lock.
-  - Kotlin 161/161 and Swift 155/155: scrypt with the RFC 7914 vectors and one from Node.
+  - Kotlin 161/161 and Swift 156/156: scrypt with the RFC 7914 vectors and one from Node.
   - Galaxy A21s and A16, a separate test copy of the release build: create a team, make an account, log in with a wrong and the right password, link, chat, a supervisor replacing a member, removing, log out, an SOS while logged out, changing the password, looking around. Then the real app over the installed one: both phones kept their team and saw no login page; `smoke-2phones.ps1` passes (talk both ways, chat).
 - **Not verified**:
   - Scanning the QR code with a camera. The card was copied as text between the phones.

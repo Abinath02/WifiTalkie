@@ -34,6 +34,25 @@ final class ScryptTests: XCTestCase {
       "b4a65d2109733aa88581e809612822e1388e1969fc0075329dcb7a4cccc84495")
   }
 
+  func testBridgeCall() {
+    // JS numbers arrive as Double.
+    let good: JsMap = [
+      "passwordHex": hex(Array("tiger-4821-பாஸ்".utf8)), "saltHex": hex(Array(0..<16)),
+      "log2N": 15.0, "r": 8.0, "p": 1.0,
+    ]
+    XCTAssertEqual(
+      Scrypt.derivePasswordKey(JsArgs(good)),
+      "b4a65d2109733aa88581e809612822e1388e1969fc0075329dcb7a4cccc84495")
+    for (key, bad) in [("passwordHex", "xy"), ("saltHex", 5), ("log2N", Double.nan), ("r", 1e300), ("p", "1")]
+      as [(String, Any)]
+    {
+      var args = good
+      args[key] = bad
+      XCTAssertNil(Scrypt.derivePasswordKey(JsArgs(args)), key)
+    }
+    XCTAssertNil(Scrypt.derivePasswordKey(JsArgs(nil)))
+  }
+
   func testRefusesParametersOutOfRange() {
     let p = [UInt8](repeating: 0, count: 8)
     for (n, r, q, len) in [

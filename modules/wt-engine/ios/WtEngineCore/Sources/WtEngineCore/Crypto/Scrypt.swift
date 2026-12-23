@@ -4,6 +4,18 @@ public enum Scrypt {
   public static let minLog2N = 1
   public static let maxLog2N = 17
 
+  /// The bridge call: hex in, 32 bytes as hex out. Nil when an argument is missing or not allowed.
+  public static func derivePasswordKey(_ args: JsArgs) -> String? {
+    guard let password = args.string("passwordHex").flatMap(ProtocolHelpers.hexToBytes),
+      let salt = args.string("saltHex").flatMap(ProtocolHelpers.hexToBytes),
+      let log2N = args.int("log2N").flatMap({ Int(exactly: $0) }),
+      let r = args.int("r").flatMap({ Int(exactly: $0) }),
+      let p = args.int("p").flatMap({ Int(exactly: $0) })
+    else { return nil }
+    return derive(password: password, salt: salt, log2N: log2N, r: r, p: p, length: 32)
+      .map(ProtocolHelpers.bytesToHex)
+  }
+
   /// Nil when a parameter is out of range or asks for more than 128 MB.
   public static func derive(
     password: [UInt8], salt: [UInt8], log2N: Int, r: Int, p: Int, length: Int

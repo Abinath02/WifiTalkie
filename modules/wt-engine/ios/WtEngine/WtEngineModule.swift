@@ -452,13 +452,7 @@ public final class WtEngineModule: Module {
 
     // Runs on Expo's background queue. Its arguments and result are secret: never log them.
     AsyncFunction("derivePasswordKey") { (params: [String: Any]) -> String? in
-      let args = JsArgs(params)
-      guard let password = args.string("passwordHex").flatMap(ProtocolHelpers.hexToBytes),
-        let salt = args.string("saltHex").flatMap(ProtocolHelpers.hexToBytes),
-        let log2N = args.int("log2N"), let r = args.int("r"), let p = args.int("p")
-      else { return nil }
-      return Scrypt.derive(password: password, salt: salt, log2N: log2N, r: r, p: p, length: 32)
-        .map(ProtocolHelpers.bytesToHex)
+      Scrypt.derivePasswordKey(JsArgs(params))
     }
 
     // Man-down, SOS and message alerts (ADR-041, ADR-042).
