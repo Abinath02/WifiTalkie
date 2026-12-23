@@ -1,3 +1,4 @@
+import { AppState } from 'react-native';
 import { create } from 'zustand';
 
 import { FloorPriority } from '../core/protocol';
@@ -21,6 +22,7 @@ import {
   startEngineDiscovery,
   stopEngine,
   stopEngineDiscovery,
+  subscribeToEngineEvents,
   type EngineConnectLinkResult,
   type EngineEventPayload,
   type EngineLifecycleState,
@@ -534,3 +536,22 @@ export const useEngineStore = create<PublicEngineStoreState>((set, get) => ({
 
   reset: () => set(makeInitialData()),
 }));
+
+/**
+ * Feeds native events to the links and to this store. It runs for the whole app: without it no
+ * link is made, so an SOS from the login page would go nowhere. Returns a function that stops it.
+ */
+export function startEngineEvents(): () => void {
+  const { refreshStatus, setLinkState, handleEngineEvent } = useEngineStore.getState();
+  refreshStatus();
+  const unsubLink = linkService.subscribeState(setLinkState);
+  const subscription = subscribeToEngineEvents(handleEngineEvent);
+  const appStateSub = AppState.addEventListener('change', (next) => {
+    if (next === 'active') refreshStatus();
+  });
+  return () => {
+    unsubLink();
+    subscription.remove();
+    appStateSub.remove();
+  };
+}

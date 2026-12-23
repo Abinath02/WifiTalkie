@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { useAccountStore } from '../../state/useAccountStore';
 import { useEngineStore } from '../../state/useEngineStore';
 import { useIdentityStore } from '../../state/useIdentityStore';
 import { bridgedMembers } from '../../services/phoneHub';
@@ -95,6 +96,16 @@ export function MembersScreen() {
         <Text style={styles.summary} testID="members-summary">
           {summary}
         </Text>
+        {viewerIsAdmin ? (
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => useAccountStore.getState().setAdminOpen(true)}
+            style={({ pressed }) => [styles.accounts, pressed && { opacity: 0.8 }]}
+            testID="members-accounts-btn"
+          >
+            <Text style={styles.accountsText}>Accounts and new members</Text>
+          </Pressable>
+        ) : null}
         {view.unknownNearby > 0 ? (
           <Text style={styles.unknown} testID="members-unknown">
             {`${view.unknownNearby} unverified ${view.unknownNearby === 1 ? 'device' : 'devices'} nearby`}
@@ -160,6 +171,14 @@ function MemberRowView({ row, onRemove }: { row: MemberRow; onRemove: (row: Memb
 }
 
 const styles = StyleSheet.create({
+  accounts: {
+    backgroundColor: colors.accentCyan,
+    borderRadius: radii.md,
+    paddingVertical: spacing.sm,
+    alignItems: 'center',
+    marginTop: spacing.sm,
+  },
+  accountsText: { ...typography.caption, color: colors.textInverse, fontWeight: '700' },
   screen: {
     flex: 1,
     backgroundColor: colors.background,

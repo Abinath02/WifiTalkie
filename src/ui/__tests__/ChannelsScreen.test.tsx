@@ -2,10 +2,10 @@ import React from 'react';
 import { fireEvent, render } from '@testing-library/react-native';
 
 import type { EngineEventPayload } from '../../services/engine';
-import { useEngineStore } from '../../state/useEngineStore';
+import { startEngineEvents, useEngineStore } from '../../state/useEngineStore';
 import { ChannelsScreen } from '../screens/ChannelsScreen';
 
-let mockActiveListener: ((event: EngineEventPayload) => void) | null = null;
+const mockListeners = new Set<(event: EngineEventPayload) => void>();
 
 jest.mock('@expo/vector-icons', () => ({
   Ionicons: () => null,
@@ -110,8 +110,8 @@ jest.mock('../../services/engine', () => ({
   })),
   setVoiceOptions: jest.fn(async () => null),
   pingEngine: jest.fn(() => {
-    if (mockActiveListener) {
-      mockActiveListener({
+    for (const listener of mockListeners) {
+      listener({
         type: 'ping_ack',
         message: 'Engine bridge ready',
         platform: 'android',
@@ -121,22 +121,19 @@ jest.mock('../../services/engine', () => ({
     return 'pong';
   }),
   subscribeToEngineEvents: jest.fn((listener: (event: EngineEventPayload) => void) => {
-    mockActiveListener = listener;
-    return {
-      remove: () => {
-        mockActiveListener = null;
-      },
-    };
+    mockListeners.add(listener);
+    return { remove: () => mockListeners.delete(listener) };
   }),
 }));
 
 describe('ui/ChannelsScreen', () => {
   beforeEach(() => {
-    mockActiveListener = null;
+    mockListeners.clear();
     useEngineStore.getState().reset();
   });
 
   it('renders empty state and displays pong and event when Test engine is pressed', async () => {
+    const stop = startEngineEvents(); // App.tsx does this for all screens
     const screen = await render(<ChannelsScreen />);
 
     expect(screen.getByText('No Active Channels')).toBeTruthy();
@@ -146,5 +143,8 @@ describe('ui/ChannelsScreen', () => {
 
     expect(screen.getByText('pong')).toBeTruthy();
     expect(screen.getByText('ping_ack · android · Engine bridge ready')).toBeTruthy();
+    const before = mockListeners.size;
+    stop();
+    expect(mockListeners.size).toBe(before - 1);
   });
 });

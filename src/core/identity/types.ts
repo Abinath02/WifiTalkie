@@ -178,6 +178,17 @@ export interface PublicRoomState {
   epoch: number;
 }
 
+/**
+ * Everything a phone needs to become one member (ADR-062). SECRET: it holds the member's private
+ * keys. It exists only while an account is made or opened, and inside an encrypted login card.
+ */
+export interface AccountKeys {
+  signSeed: Uint8Array;
+  agreeSeed: Uint8Array;
+  inviteBytes: Uint8Array;
+  welcomeBytes: Uint8Array;
+}
+
 export interface PublicIdentityState {
   status: IdentityStatus;
   teamId: string | null;
@@ -223,7 +234,8 @@ export type IdentityErrorCode =
   | 'INVALID_ROLE'
   | 'INVALID_PEER'
   | 'CANNOT_REVOKE_SELF'
-  | 'TOO_MANY_ROOMS';
+  | 'TOO_MANY_ROOMS'
+  | 'ALREADY_IN_TEAM';
 
 export interface IdentityError {
   code: IdentityErrorCode;

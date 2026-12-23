@@ -100,14 +100,7 @@ export function GuideScreen() {
           </>
         ) : null}
 
-        {section === 'aid' ? (
-          <>
-            <Text style={styles.note}>{FIRST_AID_NOTE}</Text>
-            {orderedFirstAid(profile.firstAid).map((c) => (
-              <AidCard key={c.id} card={c} accent={fg} />
-            ))}
-          </>
-        ) : null}
+        {section === 'aid' ? <FirstAidList /> : null}
 
         {section === 'survive' ? (
           <>
@@ -159,6 +152,19 @@ export function GuideScreen() {
       </ScrollView>
       <SosLight visible={light} onClose={() => setLight(false)} />
     </KeyboardSpace>
+  );
+}
+
+/** The first aid cards in the order of the field; the login page shows them too. */
+export function FirstAidList() {
+  const profile = useFieldProfile();
+  return (
+    <View style={styles.list}>
+      <Text style={styles.note}>{FIRST_AID_NOTE}</Text>
+      {orderedFirstAid(profile.firstAid).map((c) => (
+        <AidCard key={c.id} card={c} accent={profile.accent.fg} />
+      ))}
+    </View>
   );
 }
 
@@ -327,6 +333,7 @@ const styles = StyleSheet.create({
     borderRadius: radii.lg,
     padding: spacing.md,
   },
+  list: { gap: spacing.md },
   cardTitle: { ...typography.heading, color: colors.textPrimary },
   body: { ...typography.body, color: colors.textPrimary },
   strong: { fontWeight: '700' },

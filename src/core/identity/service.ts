@@ -27,6 +27,7 @@ import {
   decodeInvite,
   decodeInviteText,
   decodeJoinRequestText,
+  decodeWelcome,
   decodeWelcomeText,
   encodeInvite,
   encodeInviteText,
@@ -39,6 +40,7 @@ import {
 } from './onboarding';
 import {
   MemberRole,
+  type AccountKeys,
   type Clock,
   type DeviceIdentity,
   type HandshakeCredentials,
@@ -98,6 +100,13 @@ export interface IssuedWelcomeResult {
   grants: Uint8Array[];
   memberName: string;
   role: MemberRoleValue;
+}
+
+/** SECRET through `keys`: goes into an encrypted login card and nowhere else (ADR-062). */
+export interface CreatedAccountResult {
+  keys: AccountKeys;
+  certBytes: Uint8Array;
+  peerIdHex: string;
 }
 
 export interface RotatedRoomKeyResult {
@@ -1450,6 +1459,123 @@ export class IdentityService {
         rootPub: root.publicKey,
       },
     };
+  }
+
+  /**
+   * Admin-only (ADR-062): makes a complete member on this phone: fresh device keys, a certificate
+   * and the current room keys. Nothing is stored here; the result is SECRET.
+   */
+  public async createMemberAccount(
+    name: string,
+    role: MemberRoleValue
+  ): Promise<IdentityResult<CreatedAccountResult>> {
+    if (encodeValidatedName(name) === null) {
+      return err('INVALID_NAME', 'The name must be 1 to 32 bytes long, without control characters');
+    }
+    if (role !== MemberRole.MEMBER && role !== MemberRole.SUPERVISOR) {
+      return err('INVALID_ROLE', 'An account is for a member or a supervisor');
+    }
+    const invite = await this.getCurrentInvite();
+    if (!invite.ok) {
+      return invite;
+    }
+    if (invite.value === null) {
+      return err('NO_PINNED_TEAM', 'No pinned team found on this device');
+    }
+    const device = generateDeviceIdentity(this.rng);
+    const welcome = await this.issueWelcome(
+      encodeJoinRequestText(encodeJoinRequest(device, name)),
+      role
+    );
+    if (!welcome.ok) {
+      return welcome;
+    }
+    return {
+      ok: true,
+      value: {
+        keys: {
+          signSeed: device.signingPrivateKey,
+          agreeSeed: device.agreementPrivateKey,
+          inviteBytes: invite.value.inviteBytes,
+          welcomeBytes: welcome.value.welcomeBytes,
+        },
+        certBytes: welcome.value.certBytes,
+        peerIdHex: bytesToHex(device.peerId),
+      },
+    };
+  }
+
+  private openAccount(
+    keys: AccountKeys
+  ): IdentityResult<{ certBytes: Uint8Array; pinnedBytes: Uint8Array; keyring: RoomKeyring }> {
+    const device = deviceIdentityFromSeeds(keys.signSeed, keys.agreeSeed);
+    const invite = decodeInvite(keys.inviteBytes);
+    if (!invite.ok) {
+      return err('INVALID_INVITE', 'The account has no valid team', invite.reason);
+    }
+    const bundle = decodeWelcome(keys.welcomeBytes);
+    if (!bundle.ok) {
+      return err('INVALID_WELCOME', 'The account is damaged', bundle.reason);
+    }
+    const { rootPub, teamName } = invite.invite;
+    const cert = verifyCert(bundle.bundle.certBytes, rootPub, clampU32(this.clock.nowSec()));
+    if (!cert.ok) {
+      return err('CERT_VERIFICATION_FAILED', 'Certificate verification failed', cert.reason);
+    }
+    if (
+      !constantTimeEqual(cert.cert.signingPub, device.signingPublicKey) ||
+      !constantTimeEqual(cert.cert.agreementPub, device.agreementPublicKey)
+    ) {
+      return err('KEY_MISMATCH', 'Certificate keys do not match the account');
+    }
+    const keyring = new RoomKeyring();
+    for (const bytes of bundle.bundle.grants) {
+      const grant = openKeyGrant(bytes, device, rootPub);
+      if (!grant.ok) {
+        return err('KEYGRANT_FAILED', 'A room key of the account cannot be opened', grant.reason);
+      }
+      keyring.setKey(grant.grant.roomId, grant.grant.keyEpoch, grant.grant.roomKey);
+    }
+    return {
+      ok: true,
+      value: {
+        certBytes: bundle.bundle.certBytes,
+        pinnedBytes: encodeInvite(rootPub, teamName),
+        keyring,
+      },
+    };
+  }
+
+  /** Checks an account completely without storing anything (ADR-062). */
+  public checkAccount(keys: AccountKeys): IdentityResult<true> {
+    const res = this.openAccount(keys);
+    return res.ok ? { ok: true, value: true } : res;
+  }
+
+  /**
+   * Turns this phone into the member of a login card (ADR-062). Refuses while it holds another
+   * membership: the caller wipes that first, after checkAccount().
+   */
+  public async acceptAccount(keys: AccountKeys): Promise<IdentityResult<PublicIdentityState>> {
+    const res = this.openAccount(keys);
+    if (!res.ok) {
+      return res;
+    }
+    const root = await this.safeRead(IDENTITY_STORAGE_KEYS.TEAM_ROOT_SEED);
+    const cert = await this.safeRead(IDENTITY_STORAGE_KEYS.TEAM_CERT);
+    if (root.status !== 'absent' || cert.status !== 'absent') {
+      return err('ALREADY_IN_TEAM', 'This phone is already a member of a team');
+    }
+    const { store } = this;
+    await store.set(IDENTITY_STORAGE_KEYS.DEVICE_SIGN_SEED, encodeVersionedSeed(keys.signSeed));
+    await store.set(IDENTITY_STORAGE_KEYS.DEVICE_AGREE_SEED, encodeVersionedSeed(keys.agreeSeed));
+    await store.set(IDENTITY_STORAGE_KEYS.TEAM_PINNED, res.value.pinnedBytes);
+    await store.set(IDENTITY_STORAGE_KEYS.TEAM_KEYRING, encodeKeyring(res.value.keyring));
+    // Last: without it the phone counts as "no team", so a break in between can be repeated.
+    await store.set(IDENTITY_STORAGE_KEYS.TEAM_CERT, encodeVersionedBlob(res.value.certBytes));
+    this.pendingInvite = null;
+    this.logger.info('Logged in with an account');
+    return this.getPublicState();
   }
 
   /**

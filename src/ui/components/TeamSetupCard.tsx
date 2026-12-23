@@ -1,26 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import {
-  Alert,
-  Pressable,
-  Share,
-  StyleSheet,
-  Text,
-  TextInput,
-  useWindowDimensions,
-  View,
-} from 'react-native';
+import { Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { MemberRole, type MemberRoleValue } from '../../core/identity';
-import { copyTextToClipboard, readTextFromClipboard } from '../../services/clipboard';
 import { roleLabel } from '../../services/link';
 import { keyDistService } from '../../services/linkSyncInstance';
 import { useIdentityStore } from '../../state/useIdentityStore';
 import { useMembersStore } from '../../state/useMembersStore';
 import { monoFont, theme } from '../theme';
 import { describeChannelEpochs } from './channelsView';
-import { QrCode } from './QrCode';
-import { QrScanner } from './QrScanner';
-import type { QrCodeKind } from './qrView';
+import { CodeBox, Field, LinkButton, PasteField, PrimaryButton, SegmentButton } from './formParts';
 import { deriveTeamStage, wrongCodeMessage } from './teamSetupView';
 
 const { colors, spacing, radii, typography } = theme;
@@ -256,6 +244,7 @@ function AdminTeam() {
   const issueWelcome = useIdentityStore((s) => s.issueWelcome);
   const welcomeText = useIdentityStore((s) => s.lastWelcomeText);
   const loading = useIdentityStore((s) => s.loading);
+  const [codesOpen, setCodesOpen] = useState(false);
   const [request, setRequest] = useState('');
   const [role, setRole] = useState<MemberRoleValue>(MemberRole.MEMBER);
   const [localError, setLocalError] = useState<string | null>(null);
@@ -313,47 +302,63 @@ function AdminTeam() {
   return (
     <View>
       <TeamInfo />
-      <Text style={styles.step}>Invite a member</Text>
-      <Text style={styles.hint}>
-        Send this invite. Read your fingerprint aloud so they can check it.
-      </Text>
-      {inviteText ? <CodeBox label="Invite" code={inviteText} testID="team-invite-code" /> : null}
+      {codesOpen ? (
+        <>
+          <Text style={styles.step}>Invite a member</Text>
+          <Text style={styles.hint}>
+            Send this invite. Read your fingerprint aloud so they can check it.
+          </Text>
+          {inviteText ? (
+            <CodeBox label="Invite" code={inviteText} testID="team-invite-code" />
+          ) : null}
 
-      <Text style={styles.step}>Add a member</Text>
-      <PasteField
-        label="Their join request"
-        scanKind="joinRequest"
-        value={request}
-        onChange={(v) => {
-          setRequest(v);
-          setIssuedFor(null);
-        }}
-        testID="team-request-input"
-      />
-      <View style={styles.segment}>
-        <SegmentButton
-          label="Member"
-          active={role === MemberRole.MEMBER}
-          onPress={() => setRole(MemberRole.MEMBER)}
-          testID="team-role-member"
+          <Text style={styles.step}>Add a member</Text>
+          <PasteField
+            label="Their join request"
+            scanKind="joinRequest"
+            value={request}
+            onChange={(v) => {
+              setRequest(v);
+              setIssuedFor(null);
+            }}
+            testID="team-request-input"
+          />
+          <View style={styles.segment}>
+            <SegmentButton
+              label="Member"
+              active={role === MemberRole.MEMBER}
+              onPress={() => setRole(MemberRole.MEMBER)}
+              testID="team-role-member"
+            />
+            <SegmentButton
+              label="Supervisor"
+              active={role === MemberRole.SUPERVISOR}
+              onPress={() => setRole(MemberRole.SUPERVISOR)}
+              testID="team-role-supervisor"
+            />
+          </View>
+          {localError ? <Text style={styles.error}>{localError}</Text> : null}
+          <PrimaryButton
+            label="Create welcome code"
+            disabled={request.trim().length === 0 || loading}
+            onPress={() => void onIssue()}
+            testID="team-issue-welcome-btn"
+          />
+          {welcomeText && issuedFor === request.trim() ? (
+            <CodeBox
+              label="Welcome code (send back)"
+              code={welcomeText}
+              testID="team-welcome-code"
+            />
+          ) : null}
+        </>
+      ) : (
+        <LinkButton
+          label="Add with codes (a laptop hub, or a phone that has the invite)"
+          onPress={() => setCodesOpen(true)}
+          testID="team-codes-open"
         />
-        <SegmentButton
-          label="Supervisor"
-          active={role === MemberRole.SUPERVISOR}
-          onPress={() => setRole(MemberRole.SUPERVISOR)}
-          testID="team-role-supervisor"
-        />
-      </View>
-      {localError ? <Text style={styles.error}>{localError}</Text> : null}
-      <PrimaryButton
-        label="Create welcome code"
-        disabled={request.trim().length === 0 || loading}
-        onPress={() => void onIssue()}
-        testID="team-issue-welcome-btn"
-      />
-      {welcomeText && issuedFor === request.trim() ? (
-        <CodeBox label="Welcome code (send back)" code={welcomeText} testID="team-welcome-code" />
-      ) : null}
+      )}
 
       <Text style={styles.step}>Channels</Text>
       <Text style={styles.hint}>
@@ -533,180 +538,6 @@ function TeamInfo() {
   );
 }
 
-function CodeBox({ label, code, testID }: { label: string; code: string; testID: string }) {
-  const [copied, setCopied] = useState(false);
-  const [showQr, setShowQr] = useState(true);
-  const { width } = useWindowDimensions();
-  // Card + box padding on both sides; a bigger QR is easier for the other camera to read.
-  const qrSize = Math.min(width - spacing.md * 6, 420);
-  return (
-    <View style={styles.codeBox} testID={testID}>
-      <Text style={styles.label}>{label}</Text>
-      {showQr ? (
-        <>
-          <Text style={styles.hint}>Let the other phone scan this, or copy / share the text.</Text>
-          <QrCode text={code} size={qrSize} testID={`${testID}-qr`} />
-        </>
-      ) : null}
-      <Text style={styles.code} numberOfLines={3} selectable>
-        {code}
-      </Text>
-      <View style={styles.row}>
-        <SmallButton
-          label={showQr ? 'Hide QR' : 'Show QR'}
-          onPress={() => setShowQr((v) => !v)}
-          testID={`${testID}-qr-toggle`}
-        />
-        <SmallButton
-          label={copied ? 'Copied' : 'Copy'}
-          onPress={() => void copyTextToClipboard(code).then(() => setCopied(true))}
-          testID={`${testID}-copy`}
-        />
-        <SmallButton
-          label="Share"
-          onPress={() => void Share.share({ message: code })}
-          testID={`${testID}-share`}
-        />
-      </View>
-    </View>
-  );
-}
-
-function PasteField(props: {
-  label: string;
-  value: string;
-  onChange: (v: string) => void;
-  testID: string;
-  /** Offers a QR scanner for this kind of code (ADR-040). */
-  scanKind?: QrCodeKind;
-}) {
-  const [scanning, setScanning] = useState(false);
-  return (
-    <View style={styles.field}>
-      <Text style={styles.label}>{props.label}</Text>
-      <View style={styles.row}>
-        <TextInput
-          value={props.value}
-          onChangeText={props.onChange}
-          placeholder="WT…"
-          placeholderTextColor={colors.textMuted}
-          autoCapitalize="none"
-          autoCorrect={false}
-          style={[styles.input, styles.flex]}
-          testID={props.testID}
-        />
-        <SmallButton
-          label="Paste"
-          onPress={() => void readTextFromClipboard().then((t) => props.onChange(t.trim()))}
-          testID={`${props.testID}-paste`}
-        />
-        {props.scanKind ? (
-          <SmallButton
-            label="Scan"
-            onPress={() => setScanning(true)}
-            testID={`${props.testID}-scan`}
-          />
-        ) : null}
-      </View>
-      {props.scanKind ? (
-        <QrScanner
-          visible={scanning}
-          expected={props.scanKind}
-          title={`Scan ${props.label.toLowerCase()}`}
-          onScanned={props.onChange}
-          onClose={() => setScanning(false)}
-        />
-      ) : null}
-    </View>
-  );
-}
-
-function Field(props: {
-  label: string;
-  value: string;
-  onChange: (v: string) => void;
-  testID: string;
-}) {
-  return (
-    <View style={styles.field}>
-      <Text style={styles.label}>{props.label}</Text>
-      <TextInput
-        value={props.value}
-        onChangeText={props.onChange}
-        maxLength={32}
-        placeholderTextColor={colors.textMuted}
-        style={styles.input}
-        testID={props.testID}
-      />
-    </View>
-  );
-}
-
-function PrimaryButton(props: {
-  label: string;
-  disabled?: boolean;
-  onPress: () => void;
-  testID: string;
-}) {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      disabled={props.disabled}
-      onPress={props.onPress}
-      style={({ pressed }) => [
-        styles.primary,
-        props.disabled && styles.disabled,
-        pressed && styles.pressed,
-      ]}
-      testID={props.testID}
-    >
-      <Text style={styles.primaryText}>{props.label}</Text>
-    </Pressable>
-  );
-}
-
-function SmallButton(props: { label: string; onPress: () => void; testID: string }) {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      onPress={props.onPress}
-      style={({ pressed }) => [styles.small, pressed && styles.pressed]}
-      testID={props.testID}
-    >
-      <Text style={styles.smallText}>{props.label}</Text>
-    </Pressable>
-  );
-}
-
-function SegmentButton(props: {
-  label: string;
-  active: boolean;
-  onPress: () => void;
-  testID: string;
-}) {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityState={{ selected: props.active }}
-      onPress={props.onPress}
-      style={[styles.segmentBtn, props.active && styles.segmentActive]}
-      testID={props.testID}
-    >
-      <Text style={[styles.segmentText, props.active && styles.segmentTextActive]}>
-        {props.label}
-      </Text>
-    </Pressable>
-  );
-}
-
-function LinkButton(props: { label: string; onPress: () => void }) {
-  return (
-    <Pressable accessibilityRole="button" onPress={props.onPress} style={styles.link}>
-      <Text style={styles.linkText}>{props.label}</Text>
-    </Pressable>
-  );
-}
-
 const styles = StyleSheet.create({
   card: {
     backgroundColor: colors.surface,
@@ -724,12 +555,6 @@ const styles = StyleSheet.create({
   hint: { ...typography.body, fontSize: 13, color: colors.textMuted, marginTop: spacing.xs },
   error: { ...typography.body, fontSize: 13, color: colors.dangerSos, marginTop: spacing.xs },
   mono: { fontFamily: monoFont, fontSize: 14, color: colors.accentCyan, marginTop: spacing.xxs },
-  code: {
-    fontFamily: monoFont,
-    fontSize: 12,
-    color: colors.textSecondary,
-    marginTop: spacing.xxs,
-  },
   preview: {
     backgroundColor: colors.surfaceElevated,
     borderRadius: radii.md,
@@ -749,8 +574,6 @@ const styles = StyleSheet.create({
     padding: spacing.md,
     marginTop: spacing.sm,
   },
-  row: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, marginTop: spacing.xs },
-  flex: { flex: 1 },
   field: { marginTop: spacing.xs },
   input: {
     ...typography.body,
@@ -763,36 +586,5 @@ const styles = StyleSheet.create({
     paddingVertical: spacing.xs,
     marginTop: spacing.xxs,
   },
-  primary: {
-    backgroundColor: colors.accentCyan,
-    borderRadius: radii.md,
-    paddingVertical: spacing.sm,
-    alignItems: 'center',
-    marginTop: spacing.sm,
-  },
-  primaryText: { ...typography.heading, fontSize: 15, color: colors.textInverse },
-  disabled: { opacity: 0.4 },
-  pressed: { opacity: 0.8 },
-  small: {
-    borderColor: colors.accentCyan,
-    borderWidth: 1,
-    borderRadius: radii.sm,
-    paddingVertical: spacing.xs,
-    paddingHorizontal: spacing.sm,
-  },
-  smallText: { color: colors.accentCyan, fontWeight: '600' },
   segment: { flexDirection: 'row', gap: spacing.xs, marginTop: spacing.sm },
-  segmentBtn: {
-    flex: 1,
-    borderColor: colors.border,
-    borderWidth: 1,
-    borderRadius: radii.md,
-    paddingVertical: spacing.xs,
-    alignItems: 'center',
-  },
-  segmentActive: { borderColor: colors.accentCyan, backgroundColor: colors.accentCyanDim },
-  segmentText: { color: colors.textSecondary, fontWeight: '600' },
-  segmentTextActive: { color: colors.textPrimary },
-  link: { marginTop: spacing.md, alignSelf: 'flex-start' },
-  linkText: { color: colors.accentCyan, textDecorationLine: 'underline' },
 });

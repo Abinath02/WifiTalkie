@@ -3,12 +3,14 @@ import { create } from 'zustand';
 import {
   EMPTY_FIELD_STATUS,
   checklistToday,
+  defaultSetup,
   fieldProfile,
   localDay,
   parseChecklist,
   parseSetup,
   switchesFor,
   type ChecklistState,
+  type FieldId,
   type FieldMember,
   type FieldProfile,
   type FieldSetup,
@@ -37,12 +39,16 @@ interface FieldStoreState {
   checklist: ChecklistState | null;
   status: FieldStatus;
   members: FieldMember[];
+  /** The field the admin gave this account (ADR-062): the questions start with it. */
+  suggested: FieldId | null;
 
   load: () => Promise<void>;
   /** Saves the answers and sets the app's switches. Resolves the switches that failed. */
   finish: (setup: FieldSetup) => Promise<string[]>;
   skip: () => void;
   askAgain: () => void;
+  /** After a login. Asks again when the answers were for another field. */
+  suggest: (field: FieldId | null) => void;
   toggleCheck: (id: string) => void;
   clearChecklist: () => void;
   setStatus: (status: FieldStatus, members: FieldMember[]) => void;
@@ -57,6 +63,7 @@ export const useFieldStore = create<FieldStoreState>((set, get) => ({
   checklist: null,
   status: EMPTY_FIELD_STATUS,
   members: [],
+  suggested: null,
 
   load: async () => {
     try {
@@ -71,7 +78,7 @@ export const useFieldStore = create<FieldStoreState>((set, get) => ({
   },
 
   finish: async (setup) => {
-    set({ setup, asking: false, firstRun: false });
+    set({ setup, asking: false, firstRun: false, suggested: null });
     const failed: string[] = [];
     if (!(await prefsStore.set(SETUP_KEY, JSON.stringify(setup)))) failed.push('your answers');
     await prefsStore.set(SETUP_SEEN_KEY, '1');
@@ -88,11 +95,23 @@ export const useFieldStore = create<FieldStoreState>((set, get) => ({
   },
 
   skip: () => {
-    set({ asking: false, firstRun: false });
+    const { setup, suggested } = get();
+    if (setup === null && suggested !== null) {
+      // The guide still fits the account; the switches stay as they are.
+      const usual = defaultSetup(suggested);
+      set({ setup: usual });
+      void prefsStore.set(SETUP_KEY, JSON.stringify(usual));
+    }
+    set({ asking: false, firstRun: false, suggested: null });
     void prefsStore.set(SETUP_SEEN_KEY, '1');
   },
 
   askAgain: () => set({ asking: true }),
+
+  suggest: (field) => {
+    if (field === null || get().setup?.fieldId === field) return;
+    set({ suggested: field, asking: true });
+  },
 
   toggleCheck: (id) => {
     const fieldId = get().setup?.fieldId ?? 'general';

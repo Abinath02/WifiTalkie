@@ -8,14 +8,14 @@ All multi-byte integers are **big-endian**. All structures use exact binary layo
 
 ## 1. Primitives & Rationale
 
-| Purpose                  | Algorithm                           | Parameters                                                         |
-| ------------------------ | ----------------------------------- | ------------------------------------------------------------------ |
-| Digital signatures       | **Ed25519** (RFC 8032)              | 32-byte private seed, 32-byte public key, 64-byte signature        |
-| Key agreement            | **X25519** (RFC 7748)               | 32-byte private scalar, 32-byte public key, 32-byte shared secret  |
-| Cryptographic hash       | **SHA-256** (FIPS 180-4)            | 32-byte digest                                                     |
-| Key derivation           | **HKDF-SHA256** (RFC 5869)          | Extract-and-expand with domain-separated `info`                    |
-| Authenticated encryption | **AES-256-GCM** (NIST SP 800-38D)   | 32-byte key, 12-byte nonce, 16-byte authentication tag             |
-| Passphrase KDF (backup)  | **scrypt** (RFC 7914) + HKDF-SHA256 | Default `log2N = 15` (`N = 32768`), `r = 8`, `p = 1`, 16-byte salt |
+| Purpose                        | Algorithm                           | Parameters                                                         |
+| ------------------------------ | ----------------------------------- | ------------------------------------------------------------------ |
+| Digital signatures             | **Ed25519** (RFC 8032)              | 32-byte private seed, 32-byte public key, 64-byte signature        |
+| Key agreement                  | **X25519** (RFC 7748)               | 32-byte private scalar, 32-byte public key, 32-byte shared secret  |
+| Cryptographic hash             | **SHA-256** (FIPS 180-4)            | 32-byte digest                                                     |
+| Key derivation                 | **HKDF-SHA256** (RFC 5869)          | Extract-and-expand with domain-separated `info`                    |
+| Authenticated encryption       | **AES-256-GCM** (NIST SP 800-38D)   | 32-byte key, 12-byte nonce, 16-byte authentication tag             |
+| Passphrase KDF (backup, login) | **scrypt** (RFC 7914) + HKDF-SHA256 | Default `log2N = 15` (`N = 32768`), `r = 8`, `p = 1`, 16-byte salt |
 
 **Why AES-256-GCM**: Both Android (`javax.crypto.Cipher` / BoringSSL) and iOS (`CryptoKit.AES.GCM`) provide native hardware-accelerated AES-GCM implementations. Voice and floor packet AEAD runs inside the native engines on hot audio paths.
 
@@ -33,6 +33,8 @@ Every Ed25519 signature and HKDF expansion uses a unique ASCII domain prefix:
 | `"WT1/pkt"`              | HKDF `info` prefix for per-tuple VOICE/FLOOR AEAD subkey              |
 | `"WT1/backup"`           | HKDF `info` for deriving the AES-256-GCM key from scrypt output       |
 | `"WT1/backup" \|\| 0x02` | HKDF `info` (11 bytes) for the WTB1 kdfId 2 recovery-code key         |
+| `"WT1/account"`          | HKDF `info` prefix for the login card key (section 9.5)               |
+| `"WT1/login"`            | HKDF `info` prefix for the stored password check (section 9.5)        |
 | `"WT1/entry"`            | Ed25519 signature prefix for chat log entries (`LOG_AND_SYNC.md`)     |
 | `"WT1/hs-r"`             | Ed25519 signature prefix for session handshake HS2 (`SESSION.md`)     |
 | `"WT1/hs-i"`             | Ed25519 signature prefix for session handshake HS3 (`SESSION.md`)     |
@@ -344,6 +346,23 @@ Each onboarding blob has a versioned ASCII prefix followed by unpadded RFC 4648 
 
 Text decoders trim leading/trailing ASCII whitespace before checking the exact prefix and strict unpadded base64url payload, and never throw on wrong prefixes, padding, or arbitrary garbage.
 
+### 9.5 Login Card (`WTACC1:`, ADR-062)
+
+One complete member account, encrypted with a username and a password. Text form: `"WTACC1:" + base64url(card)`.
+
+`card = magic "WTA1" (4) | log2N u8 | r u8 | p u8 | salt (16) | nonce (12) | AES-256-GCM ciphertext with tag`
+
+- **Key**: `HKDF-SHA256(ikm = scrypt(password, salt, 2^log2N, r, p, 32), salt = salt, info = "WT1/account" | 0x00 | username, length = 32)`. The password is UTF-8 after Unicode NFKC. The username is lowercase ASCII, 3 to 20 of `a-z 0-9 . _ -`, starting with a letter or digit.
+- **AAD**: the 35 header bytes before the ciphertext.
+- **Parameters**: written with `log2N = 15, r = 8, p = 1`. A reader accepts `log2N` 10 to 16 with `r = 8, p = 1` and refuses everything else before it runs scrypt.
+- **Plaintext**: `version u8 (1) | createdAt u32 | expiresAt u32 | len u16, username | len u16, field id | signing seed (32) | agreement seed (32) | len u16, TeamInvite | len u16, WelcomeBundle`. Big-endian; trailing bytes are an error.
+- **Expiry**: 7 days after creation, plus 12 hours for wrong clocks. It is inside the encrypted part, so it cannot be changed, but only the app enforces it.
+- **Opening** checks the invite, the certificate against the team root, that both seeds belong to the certificate, and every KeyGrant, all before anything on the phone changes.
+
+**Password check on the phone** (`account.login` in the secret store, JSON): username, field, salt (16), scrypt parameters and `HKDF-SHA256(scrypt(...), salt, "WT1/login" | 0x00 | username, 32)`. Compared in constant time. It locks the screen; it does not encrypt the keys on the phone.
+
+Kotlin and Swift compute scrypt natively, tested with the RFC 7914 vectors and against Node. TypeScript (`@noble/hashes`) is the reference and the fallback.
+
 ---
 
 ## 10. Identity Service Persistence & Clock Policy
@@ -360,6 +379,8 @@ Text decoders trim leading/trailing ASCII whitespace before checking the exact p
 | `team.pinned`       | `wt1.team.pinned`       | `version u8 (1) \| rootPub (32) \| nameLen u8 (1..32) \| teamName UTF-8` (`34 + nameLen` bytes)                                |
 | `team.cert`         | `wt1.team.cert`         | `version u8 (1) \| certBytes` (`1 + certBytes.length` bytes)                                                                   |
 | `team.keyring`      | `wt1.team.keyring`      | `version u8 (1) \| roomCount u16 \| repeated { roomId u32 \| epochCount u8 (1..2) \| repeated { keyEpoch u8 \| roomKey 32 } }` |
+
+The login check `account.login` belongs to `AccountService` (section 9.5).
 
 - **Corruption handling**: Any missing, truncated, wrong-version, or undecryptable entry is treated as **absent** with a typed `STORAGE_CORRUPTED` error — `IdentityService` never crashes and never partially loads corrupted records.
 - **Atomicity**: `acceptWelcome` verifies the certificate against the pinned `rootPub`, verifies that the certificate's `signingPub` and `agreementPub` match this device's keys, and opens **every** KeyGrant in memory before writing `team.keyring` and `team.cert`. If any check fails, nothing is written.

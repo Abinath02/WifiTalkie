@@ -26,6 +26,26 @@ import java.util.concurrent.atomic.AtomicLong
 
 class AndroidNetAdaptersTest {
   @Test
+  fun nsdResolveQueue_goesOnWhenTheActiveServiceVanishes() {
+    val queue = NsdResolveQueue<String>(keyOf = { it })
+    val dead = queue.enqueue("dead")!!
+    assertNull(queue.enqueue("alive"))
+    assertTrue(queue.isActive(dead))
+
+    val next = queue.remove("dead")
+    assertEquals("alive", next?.key)
+    assertFalse(queue.isActive(dead))
+    // A late answer for the dead service changes nothing.
+    assertNull(queue.onResolved("dead"))
+    assertEquals("alive", queue.activeKey())
+
+    // Removing one that only waits starts nothing.
+    assertNull(queue.enqueue("third"))
+    assertNull(queue.remove("third"))
+    assertNull(queue.onResolved("alive"))
+  }
+
+  @Test
   fun nsdResolveQueueEnforcesSingleInFlightBackoffRetryAndRemoval() {
     val queue = NsdResolveQueue<String>(keyOf = { it }, maxRetries = 3, baseBackoffMs = 250L)
 

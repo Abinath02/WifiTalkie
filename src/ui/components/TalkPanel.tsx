@@ -10,7 +10,8 @@ import { startMembersAutoRefresh, useMembersStore } from '../../state/useMembers
 import { useVoiceStore } from '../../state/useVoiceStore';
 import { colors, radii, spacing, typography } from '../theme';
 import { deriveChannelChips } from './channelsView';
-import { deriveTalkView, FLOOR_NOTICE_MS, onlineErrorText, type TalkTone } from './talkView';
+import { deriveTalkView, FLOOR_NOTICE_MS, type TalkTone } from './talkView';
+import { useGoOnline } from './useGoOnline';
 
 const TONE_COLORS: Record<TalkTone, { fill: string; ring: string; text: string }> = {
   offline: { fill: colors.surfaceElevated, ring: colors.border, text: colors.textMuted },
@@ -36,16 +37,10 @@ export function TalkPanel(props: { onHoldChange?: (holding: boolean) => void }) 
   const refreshIdentity = useIdentityStore((s) => s.refresh);
   const engineState = useEngineStore((s) => s.state);
   const busy = useEngineStore((s) => s.busy);
-  const recordAudioGranted = useEngineStore((s) => s.permissions.recordAudio);
   const peerCount = useEngineStore((s) => s.netSnapshot.peers.length);
   const notice = useEngineStore((s) => s.floorNotice);
-  const start = useEngineStore((s) => s.start);
   const stop = useEngineStore((s) => s.stop);
-  const startDiscovery = useEngineStore((s) => s.startDiscovery);
-  const requestRecordAudio = useEngineStore((s) => s.requestRecordAudio);
-  const requestPostNotifications = useEngineStore((s) => s.requestPostNotifications);
-  const requestNearbyWifiDevices = useEngineStore((s) => s.requestNearbyWifiDevices);
-  const requestLocalNetwork = useEngineStore((s) => s.requestLocalNetwork);
+  const { goOnline, error: onlineError } = useGoOnline();
   const pttDown = useEngineStore((s) => s.pttDown);
   const pttUp = useEngineStore((s) => s.pttUp);
   const membersByShortId = useMembersStore((s) => s.byShortId);
@@ -65,7 +60,6 @@ export function TalkPanel(props: { onHoldChange?: (holding: boolean) => void }) 
   );
 
   const [lastPressError, setLastPressError] = useState<string | null>(null);
-  const [onlineError, setOnlineError] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const pressedRef = useRef(false);
 
@@ -145,29 +139,6 @@ export function TalkPanel(props: { onHoldChange?: (holding: boolean) => void }) 
     void pttUp(roomId);
   };
 
-  const handleGoOnline = async () => {
-    setOnlineError(null);
-    if (!recordAudioGranted) {
-      const outcome = await requestRecordAudio();
-      if (outcome !== 'granted' && outcome !== 'unavailable') {
-        setOnlineError('Microphone permission is needed to talk');
-        return;
-      }
-    }
-    await requestPostNotifications();
-    await requestNearbyWifiDevices();
-    await requestLocalNetwork();
-    const res = await start();
-    if (!res.ok) {
-      setOnlineError(onlineErrorText(res.reason));
-      return;
-    }
-    const disc = await startDiscovery();
-    if (!disc.ok) {
-      setOnlineError(`Discovery failed (${disc.reason})`);
-    }
-  };
-
   const showGoOnline = hasTeam && engineState !== 'RUNNING';
   const showGoOffline = hasTeam && engineState === 'RUNNING';
 
@@ -240,7 +211,7 @@ export function TalkPanel(props: { onHoldChange?: (holding: boolean) => void }) 
         <Pressable
           accessibilityRole="button"
           disabled={busy || engineState === 'STARTING'}
-          onPress={() => void handleGoOnline()}
+          onPress={() => void goOnline()}
           style={({ pressed }) => [styles.onlineBtn, pressed && styles.onlineBtnPressed]}
           testID="talk-go-online-btn"
         >

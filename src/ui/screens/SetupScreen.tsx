@@ -13,7 +13,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { fieldProfile, type FieldSetup } from '../../core/fields';
+import { defaultSetup, fieldProfile, type FieldSetup } from '../../core/fields';
 import { useFieldStore } from '../../state/useFieldStore';
 import { SETUP_STEPS, setupPage, setupSummary } from '../components/setupView';
 import { theme } from '../theme';
@@ -30,8 +30,12 @@ export function SetupScreen() {
   const stored = useFieldStore((s) => s.setup);
   const finish = useFieldStore((s) => s.finish);
   const skip = useFieldStore((s) => s.skip);
-  const [setup, setSetup] = useState<FieldSetup | null>(stored);
-  const [index, setIndex] = useState(0);
+  const suggested = useFieldStore((s) => s.suggested);
+  // The admin already chose the field of this account: start with the job.
+  const [setup, setSetup] = useState<FieldSetup | null>(
+    suggested === null ? stored : defaultSetup(suggested)
+  );
+  const [index, setIndex] = useState(suggested === null ? 0 : 1);
   const step = SETUP_STEPS[index];
   const profile = setup === null ? null : fieldProfile(setup.fieldId);
   const accent = profile?.accent ?? { fg: colors.accentCyan, dim: colors.accentCyanDim };

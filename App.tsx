@@ -6,8 +6,12 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { startLinkServices } from './src/services/linkSyncInstance';
 import { startMapServices } from './src/services/mapService';
 import { startPhoneConsole } from './src/services/phoneConsoleInstance';
+import { startAccounts, useAccountStore } from './src/state/useAccountStore';
+import { startEngineEvents } from './src/state/useEngineStore';
 import { useFieldStore } from './src/state/useFieldStore';
 import { AppNavigator } from './src/ui/navigation/AppNavigator';
+import { AdminScreen } from './src/ui/screens/AdminScreen';
+import { LoginScreen } from './src/ui/screens/LoginScreen';
 import { SetupScreen } from './src/ui/screens/SetupScreen';
 import { theme } from './src/ui/theme';
 
@@ -16,21 +20,43 @@ export default function App() {
   const asking = useFieldStore((s) => s.asking);
   const firstRun = useFieldStore((s) => s.firstRun);
   const load = useFieldStore((s) => s.load);
+  const gate = useAccountStore((s) => s.gate);
+  const loadLogin = useAccountStore((s) => s.load);
+  const adminOpen = useAccountStore((s) => s.adminOpen);
 
-  // Sync, key delivery and SOS alarms run for the whole app, also during the first questions.
+  // Links, sync, key delivery and SOS alarms run for the whole app, also on the login page.
+  useEffect(() => startEngineEvents(), []);
   useEffect(() => startLinkServices(), []);
   useEffect(() => startMapServices(), []);
   useEffect(() => startPhoneConsole(), []);
+  useEffect(() => startAccounts(), []);
   useEffect(() => void load(), [load]);
+  useEffect(() => void loadLogin(), [loadLogin]);
 
   return (
     <SafeAreaProvider>
       <StatusBar style="light" />
-      {!loaded ? (
+      {!loaded || gate === 'loading' ? (
         <View style={{ flex: 1, backgroundColor: theme.colors.background }} />
+      ) : gate === 'login' ? (
+        <LoginScreen />
       ) : (
         <>
-          {firstRun ? null : <AppNavigator />}
+          {firstRun ? null : (
+            // A screen reader must not read the app behind an open page.
+            <View
+              style={{ flex: 1 }}
+              accessibilityElementsHidden={adminOpen || asking}
+              importantForAccessibility={adminOpen || asking ? 'no-hide-descendants' : 'auto'}
+            >
+              <AppNavigator />
+            </View>
+          )}
+          {adminOpen ? (
+            <View style={StyleSheet.absoluteFill}>
+              <AdminScreen />
+            </View>
+          ) : null}
           {asking ? (
             // Over the app, so that closing it leads back to the same screen.
             <View style={StyleSheet.absoluteFill}>
