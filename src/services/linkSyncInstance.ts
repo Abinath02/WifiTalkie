@@ -1,9 +1,12 @@
 import { AppState } from 'react-native';
 
+import { bytesToHex } from '../core/protocol';
 import { encodeFileText, type FileRef, type FileKind } from '../core/files';
 import type { SosReason } from '../core/sos';
 import { useChatStore } from '../state/useChatStore';
+import { useFieldStore } from '../state/useFieldStore';
 import { useFilesStore } from '../state/useFilesStore';
+import { useIdentityStore } from '../state/useIdentityStore';
 import { useSosStore } from '../state/useSosStore';
 
 import { chatService } from './chat';
@@ -20,6 +23,7 @@ import {
   setEngineStaticPeers,
   subscribeToEngineEvents,
 } from './engine';
+import { FieldWatcher } from './fieldWatcher';
 import { blobStoreFromNative, FileWatcher } from './files';
 import { FileTransferService } from './fileTransfer';
 import { identityService } from './identity';
@@ -28,6 +32,7 @@ import { linkService } from './link';
 import { LinkSyncService } from './linkSync';
 import { MessageNotifier } from './messageNotifier';
 import { PhoneHubService } from './phoneHub';
+import { expoRandomSource } from './random';
 import { expoSecureStore } from './secureStore';
 import { sendSosSignal, SosWatcher } from './sos';
 
@@ -86,6 +91,7 @@ export function startLinkServices(): void {
     startMessageNotifier();
     startSos();
     startFiles();
+    startField();
   }
 }
 
@@ -179,6 +185,36 @@ function startSos(): void {
       void triggerSos(event.reason);
     }
   });
+}
+
+/** Roll call, check-ins and site info (ADR-061). */
+export const fieldWatcher = new FieldWatcher({
+  main: async () => {
+    // The store's copy saves slow key store reads; this runs on every new message.
+    let state = useIdentityStore.getState().publicState;
+    if (state === null) {
+      const res = await identityService.getPublicState();
+      state = res.ok ? res.value : null;
+    }
+    if (state === null || state.status === 'none' || state.teamId === null) return null;
+    const roomIds = state.rooms.map((r) => r.roomId);
+    return roomIds.length === 0 ? null : { roomId: Math.min(...roomIds), teamId: state.teamId };
+  },
+  timeline: (roomId, cursor, limit) => chatService.timeline(roomId, cursor ?? undefined, limit),
+  members: async () => {
+    const res = await chatService.getMembers({ cached: true });
+    return res.ok ? res.value : [];
+  },
+  sendText: (roomId, text) => chatService.sendText(roomId, text),
+  nowSec: () => Math.floor(Date.now() / 1000),
+  randomId: () => bytesToHex(expoRandomSource.bytes(4)),
+  onStatus: (status, members) => useFieldStore.getState().setStatus(status, members),
+});
+
+function startField(): void {
+  chatService.subscribeTimeline(() => void fieldWatcher.refresh());
+  keyDistService.subscribe(() => void fieldWatcher.refresh());
+  void fieldWatcher.refresh();
 }
 
 /** File and photo transfer over the FILES link channel (ADR-044). */

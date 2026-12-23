@@ -1309,3 +1309,31 @@ Running record of significant architectural, tooling, and platform decisions.
   - Windows: `swift test` 152/152; a reinstalled phone is heard, and is not when the counters are put back in the deleted part. jest 393/393.
   - iPhone simulator: the counters survive in the keychain. The app starts.
 - **Not verified**: nothing here has run on an iPhone. The scroll, keyboard and Settings changes have not run on an Android phone either.
+
+## ADR-061: First-Time Questions, Field Guides and Headcount (`field-profiles`)
+
+- **Context**: The app looked the same for everyone, and a new user had to find the right switches in Settings. Teams use it in very different places: mines, forests, polar camps, ships, events. Each has its own dangers, jobs and words. `docs/FIELDS.md` has the research.
+- **Decision**:
+  - **Questions at the first start**: place, job, noise, how to talk, working alone, charging. One question per page, each with the field's usual answer marked. The answers set existing switches (noise filter, hands-free, man-down, battery saver) and choose the guide. They can be skipped and opened again from the guide. Sync and SOS alarms already run while the questions are open.
+  - **The job is not a right.** It changes the guide only. Rights still come from the admin's certificate.
+  - **Twelve fields as plain data** in `src/core/fields`: actors, checklist, dangers, survival tips, first aid order, quick messages, Wi-Fi limits, colour and icon. Everything is inside the app, so it works without a network. First aid cards name their source.
+  - **Guide tab**: Today, First aid, Survive, Notes. It is the sixth tab.
+  - **Headcount and site info are chat entries**, like SOS and pins: readable lines plus a marker line (`U+2063 WTFLD1:<roll|end|in|site>:…`). So they are signed, encrypted and synced with no change to the protocol, and an older app shows readable text and the raw marker line.
+    - `roll:<id>`, `end:<id>` and `site:<base64url JSON>` count only from an admin or supervisor. Every phone checks that itself. `in:<ok|help>:<roll id or ->` counts from anyone, for themselves only.
+    - A roll call ends after 12 hours, or when a newer one starts. Asking for help counts as an answer, and so does starting the roll call.
+    - The state is worked out from the last 200 messages of the first channel. Older site info is searched once, up to 2000 messages back.
+  - **"Need help" is not an SOS**: it is a chat entry with no siren. The card says so.
+  - **SOS light**: the screen flashes Morse with a 300 ms unit. That is under two flashes a second, below the three that can trigger seizures.
+  - **Quick messages** only fill the text field, because a sent message cannot be taken back.
+  - **Own small database** for the answers (`wifitalkie_prefs.db`), because leaving a team deletes the chat database. If it cannot be read, the app opens without questions.
+- **Limits**:
+  - The reminder to check in shows only while the app is open. A late person is marked on the others' phones only with their app open too.
+  - Times come from each phone's clock.
+  - A teammate out of Wi-Fi range shows as "No answer", which is not the same as in danger.
+  - The texts are English only, and no medical professional has checked them.
+  - A laptop hub is a team member too, so it shows as "No answer" in a headcount.
+- **Found on the phones and fixed**: on Android the keyboard covered the lower fields in Guide and Settings, because an edge-to-edge window no longer shrinks. `KeyboardSpace` ends the page above the keyboard.
+- **Tests**:
+  - jest 430/430: content of all fields, forged and broken markers, headcount, stored answers, the questions and the guide as screens.
+  - Galaxy A21s and A16, release build: the questions, a roll call and its answer over Wi-Fi, site info that reached the other phone after it had been offline, a first aid card, quick messages, the SOS light (it opens and stops; its flashing was not measured). `smoke-2phones.ps1` passes (talk both ways, chat). Moving the finger while talking does not end the talk (open from ADR-060); a finger that slides at once still scrolls the page.
+- **Not verified**: nothing here has run on an iPhone. The tap-to-call link was not used. No team has used it at work.

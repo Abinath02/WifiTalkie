@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useMemo } from 'react';
 import {
   DarkTheme,
   NavigationContainer,
@@ -7,11 +7,10 @@ import {
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { Ionicons } from '@expo/vector-icons';
 
-import { startLinkServices } from '../../services/linkSyncInstance';
-import { startMapServices } from '../../services/mapService';
-import { startPhoneConsole } from '../../services/phoneConsoleInstance';
+import { useFieldProfile } from '../../state/useFieldStore';
 import { ChannelsScreen } from '../screens/ChannelsScreen';
 import { ChatScreen } from '../screens/ChatScreen';
+import { GuideScreen } from '../screens/GuideScreen';
 import { MapScreen } from '../screens/MapScreen';
 import { MembersScreen } from '../screens/MembersScreen';
 import { SettingsScreen } from '../screens/SettingsScreen';
@@ -23,6 +22,8 @@ export type RootTabParamList = {
   /** Optional point to centre on, e.g. a pin tapped in chat. */
   Map: { focusLat: number; focusLon: number } | undefined;
   Members: undefined;
+  /** Site info, headcount, checklist, first aid and tips for the chosen field (ADR-061). */
+  Guide: undefined;
   Settings: undefined;
 };
 
@@ -48,17 +49,19 @@ const TAB_ICONS: Record<keyof RootTabParamList, { active: IoniconName; inactive:
   Chat: { active: 'chatbubbles', inactive: 'chatbubbles-outline' },
   Map: { active: 'map', inactive: 'map-outline' },
   Members: { active: 'people', inactive: 'people-outline' },
+  Guide: { active: 'compass', inactive: 'compass-outline' },
   Settings: { active: 'settings', inactive: 'settings-outline' },
 };
 
 export function AppNavigator() {
-  // Sync and key delivery run for the whole app, not only while a DEV panel is open.
-  useEffect(() => startLinkServices(), []);
-  useEffect(() => startMapServices(), []);
-  useEffect(() => startPhoneConsole(), []);
+  const accent = useFieldProfile().accent.fg;
+  const navTheme = useMemo(
+    () => ({ ...navigationTheme, colors: { ...navigationTheme.colors, primary: accent } }),
+    [accent]
+  );
 
   return (
-    <NavigationContainer theme={navigationTheme}>
+    <NavigationContainer theme={navTheme}>
       <Tab.Navigator
         screenOptions={({ route }) => ({
           headerStyle: {
@@ -75,7 +78,7 @@ export function AppNavigator() {
             borderTopColor: theme.colors.border,
             borderTopWidth: 1,
           },
-          tabBarActiveTintColor: theme.colors.accentCyan,
+          tabBarActiveTintColor: accent,
           tabBarInactiveTintColor: theme.colors.textMuted,
           tabBarIcon: ({ focused, color, size }) => {
             const icon = TAB_ICONS[route.name];
@@ -89,6 +92,7 @@ export function AppNavigator() {
         <Tab.Screen name="Chat" component={ChatScreen} />
         <Tab.Screen name="Map" component={MapScreen} />
         <Tab.Screen name="Members" component={MembersScreen} />
+        <Tab.Screen name="Guide" component={GuideScreen} />
         <Tab.Screen name="Settings" component={SettingsScreen} />
       </Tab.Navigator>
     </NavigationContainer>

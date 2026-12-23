@@ -18,6 +18,7 @@ import {
   NetStatsLines,
   VoiceRxStatsList,
 } from '../components/EngineLiveStats';
+import { FieldPromptCard } from '../components/FieldPromptCard';
 import { LinkSyncPanel } from '../components/LinkSyncPanel';
 import { LinkHud } from '../components/LinkHud';
 import { SosPanel } from '../components/SosPanel';
@@ -352,6 +353,8 @@ export function ChannelsScreen() {
       scrollEnabled={!talkHeld}
     >
       {hasTeam ? <SosPanel /> : null}
+
+      {hasTeam ? <FieldPromptCard /> : null}
       {hasTeam ? <LinkHud /> : null}
       <TalkPanel onHoldChange={setTalkHeld} />
       {hasTeam ? <TeamRadar /> : null}

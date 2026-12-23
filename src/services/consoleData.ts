@@ -3,6 +3,7 @@
  * the laptop hub and by a phone serving the console. Public state only: no keys, seeds or
  * certificates.
  */
+import { fieldDisplayText, parseFieldText } from '../core/fields';
 import { parseFileText, fileDisplayText } from '../core/files';
 import { collectPins, parsePinText, pinDisplayText, type MapPin } from '../core/geo';
 import type { PublicIdentityState } from '../core/identity';
@@ -219,7 +220,12 @@ export class ConsoleData {
     const clean = text.trim();
     if (clean.length === 0 || clean.length > 2000)
       return { ok: false, error: 'Message must be 1 to 2000 characters.' };
-    if (parseSosText(clean) || parseFileText(clean) || parsePinText(clean)) {
+    if (
+      parseSosText(clean) ||
+      parseFileText(clean) ||
+      parsePinText(clean) ||
+      parseFieldText(clean)
+    ) {
       return { ok: false, error: 'That message format is reserved.' };
     }
     const res = await this.src.chat.sendText(roomId, clean);
@@ -279,7 +285,7 @@ export function toConsoleMessage(m: PublicTimelineMessage, selfLabel: string): C
         ? pinDisplayText(m.text)
         : kind === 'file'
           ? fileDisplayText(m.text)
-          : m.text;
+          : fieldDisplayText(m.text);
   return {
     roomId: m.roomId,
     id: m.entryHashPrefix,

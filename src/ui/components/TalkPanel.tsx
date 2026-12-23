@@ -4,6 +4,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { keyDistService } from '../../services/linkSyncInstance';
 import { useChannelStore, useSelectedChannel } from '../../state/useChannelStore';
 import { useEngineStore } from '../../state/useEngineStore';
+import { useFieldStore } from '../../state/useFieldStore';
 import { useIdentityStore } from '../../state/useIdentityStore';
 import { startMembersAutoRefresh, useMembersStore } from '../../state/useMembersStore';
 import { useVoiceStore } from '../../state/useVoiceStore';
@@ -54,6 +55,7 @@ export function TalkPanel(props: { onHoldChange?: (holding: boolean) => void }) 
   const selectChannel = useChannelStore((s) => s.select);
   const floors = useEngineStore((s) => s.netSnapshot.floors);
   const voxOn = useVoiceStore((s) => s.options.vox);
+  const bigButton = useFieldStore((s) => s.setup?.bigButtons === true);
 
   // A pinned invite (still joining) is not a team yet: there are no room keys until the welcome.
   const hasTeam = publicState !== null && publicState.status !== 'none';
@@ -213,7 +215,11 @@ export function TalkPanel(props: { onHoldChange?: (holding: boolean) => void }) 
         disabled={!view.canPress}
         onPressIn={handlePressIn}
         onPressOut={handlePressOut}
-        style={[styles.ptt, { backgroundColor: tone.fill, borderColor: tone.ring }]}
+        style={[
+          styles.ptt,
+          bigButton && styles.pttBig,
+          { backgroundColor: tone.fill, borderColor: tone.ring },
+        ]}
         testID="talk-ptt-btn"
       >
         <Text style={[styles.pttTitle, { color: tone.text }]} testID="talk-ptt-title">
@@ -262,6 +268,8 @@ export function TalkPanel(props: { onHoldChange?: (holding: boolean) => void }) 
 }
 
 const PTT_SIZE = 200;
+/** For gloves (ADR-061). */
+const PTT_SIZE_BIG = 240;
 
 const styles = StyleSheet.create({
   card: {
@@ -333,6 +341,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingHorizontal: spacing.md,
   },
+  pttBig: { width: PTT_SIZE_BIG, height: PTT_SIZE_BIG, borderRadius: PTT_SIZE_BIG / 2 },
   pttTitle: {
     ...typography.heading,
     textAlign: 'center',

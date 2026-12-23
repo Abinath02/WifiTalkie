@@ -1,0 +1,86 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+
+import { deriveHeadcount, type Headcount } from '../../core/fields';
+import { fieldWatcher } from '../../services/linkSyncInstance';
+import { useEngineStore } from '../../state/useEngineStore';
+import { useFieldStore } from '../../state/useFieldStore';
+import { useIdentityStore } from '../../state/useIdentityStore';
+import { fieldPrompt, type FieldPrompt } from './fieldView';
+
+export interface FieldActions {
+  hasTeam: boolean;
+  canLead: boolean;
+  headcount: Headcount;
+  prompt: FieldPrompt;
+  nowSec: number;
+  busy: boolean;
+  error: string | null;
+  run: (action: () => Promise<string | null>) => Promise<boolean>;
+}
+
+/** Roll call and check-in state for a screen, re-evaluated every 20 s (ADR-061). */
+export function useFieldActions(): FieldActions {
+  const hasTeam = useIdentityStore(
+    (s) => s.publicState !== null && s.publicState.status !== 'none'
+  );
+  const online = useEngineStore((s) => s.state === 'RUNNING');
+  const status = useFieldStore((s) => s.status);
+  const members = useFieldStore((s) => s.members);
+  const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const id = setInterval(() => setNowSec(Math.floor(Date.now() / 1000)), 20_000);
+    return () => clearInterval(id);
+  }, []);
+
+  // The team may have changed since the last message.
+  useEffect(() => void fieldWatcher.refresh(), [hasTeam]);
+
+  const checkInMin = status.site?.site.checkInMin ?? 0;
+  const headcount = useMemo(
+    () => deriveHeadcount(status, members, checkInMin, nowSec),
+    [status, members, checkInMin, nowSec]
+  );
+  const self = members.find((m) => m.isSelf);
+  const selfKey = self?.peerIdHex.toLowerCase() ?? '';
+  const last = status.lastCheckIn.get(selfKey);
+  const prompt = !hasTeam
+    ? null
+    : fieldPrompt({
+        roll:
+          status.roll === null
+            ? null
+            : { startedBy: status.roll.startedBy, answered: status.roll.answers.has(selfKey) },
+        sinceCheckInSec: last === undefined ? null : nowSec - last.at,
+        checkInMin,
+        online,
+      });
+
+  const run = useCallback(async (action: () => Promise<string | null>) => {
+    setBusy(true);
+    setError(null);
+    let message: string | null;
+    try {
+      message = await action();
+    } catch {
+      message = 'Could not send. Try again.';
+    }
+    setNowSec(Math.floor(Date.now() / 1000));
+    setBusy(false);
+    setError(message);
+    return message === null;
+  }, []);
+
+  return {
+    hasTeam,
+    canLead: self?.leads === true,
+    headcount,
+    prompt,
+    nowSec,
+    busy,
+    error,
+    run,
+  };
+}

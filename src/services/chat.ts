@@ -719,10 +719,12 @@ export class ChatService {
 
   /**
    * Verified, non-revoked team members (public cert fields only), sorted by peerId. Used to
-   * name a floor holder: its engine short id is the cert's `senderShortId`.
+   * name a floor holder: its engine short id is the cert's `senderShortId`. `cached` skips the
+   * slow key store reads when the identity is already loaded (called on every new message).
    */
-  public async getMembers(): Promise<ChatResult<PublicMember[]>> {
-    const ctx = await this.syncIdentityContext();
+  public async getMembers(opts?: { cached?: boolean }): Promise<ChatResult<PublicMember[]>> {
+    const ctx =
+      opts?.cached === true ? await this.ensureIdentityContext() : await this.syncIdentityContext();
     if (!ctx.ok) {
       return ctx;
     }
