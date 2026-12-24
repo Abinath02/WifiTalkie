@@ -192,6 +192,10 @@ export class ConsoleServer {
       this.json(res, 200, { roomId: room, messages });
       return;
     }
+    if (path === '/api/field' && req.method === 'GET') {
+      this.json(res, 200, hub.fieldState());
+      return;
+    }
     if (req.method !== 'POST') {
       this.json(res, 404, { error: 'Not found' });
       return;
@@ -206,6 +210,10 @@ export class ConsoleServer {
           return this.json(res, 400, { error: 'Bad channel' });
         const r = await hub.sendText(room, str('text'));
         return this.json(res, r.ok ? 200 : 400, r);
+      }
+      case '/api/field': {
+        const r = await hub.fieldAction(body);
+        return this.json(res, r.ok ? 200 : r.denied ? 403 : 400, r);
       }
       case '/api/join/preview': {
         const r = await hub.previewInvite(str('invite'));

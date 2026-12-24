@@ -122,6 +122,29 @@ describe('hub stack', () => {
     expect(await member.sendText(1, 'hub here')).toEqual({ ok: true });
     await waitFor(async () => (await admin.timeline(1))?.some((m) => m.text === 'hub here'));
 
+    // Site board (ADR-066): a member hub warns the team; only the leader closes the leader's own.
+    const danger = { do: 'danger', what: 'Gas', place: 'Shaft 2', level: 'stop' };
+    expect(await member.fieldAction(danger)).toEqual({ ok: true });
+    await waitFor(() => admin.fieldState().dangers.rows.length === 1);
+    expect(admin.fieldState().dangers.rows[0]).toMatchObject({ what: 'Gas', canClose: true });
+    expect(await admin.fieldAction({ ...danger, what: 'Loose rock' })).toEqual({ ok: true });
+    const both = await waitFor(() => {
+      const rows = member.fieldState().dangers.rows;
+      return rows.length === 2 && rows;
+    });
+    const rock = both.find((d) => d.what === 'Loose rock');
+    expect(rock?.canClose).toBe(false);
+    expect(await member.fieldAction({ do: 'safe', id: rock?.id })).toMatchObject({ denied: true });
+    expect(await admin.fieldAction({ do: 'safe', id: rock?.id })).toEqual({ ok: true });
+    await waitFor(() => member.fieldState().dangers.rows.length === 1);
+    expect(await member.fieldAction({ do: 'roll' })).toMatchObject({ denied: true });
+    expect(await admin.fieldAction({ do: 'roll' })).toEqual({ ok: true });
+    await waitFor(() => member.fieldState().roll !== null);
+    expect(member.fieldState().headcount.title).toBe('1 of 2 answered');
+    expect(await admin.fieldAction({ do: 'report', hours: 8, note: 'Pump off' })).toMatchObject({
+      report: expect.stringMatching(/KEEP OUT: Gas · Shaft 2[^]*Pump off/),
+    });
+
     const st = await member.consoleState();
     expect(st.hub.status).toBe('member');
     expect(st.hub.teamName).toBe('Test Team');
@@ -168,6 +191,21 @@ describe('hub stack', () => {
       expect(body.messages.map((m) => m.text)).toEqual(
         expect.arrayContaining(['hello hub', 'hub here'])
       );
+      expect((await http(`${base}/api/field`)).status).toBe(401);
+      const board = await http(`${base}/api/field`, { headers: { cookie } });
+      expect(board.json()).toMatchObject({
+        canLead: false,
+        dangers: { title: '1 open · 1 keep out' },
+      });
+      const post = (body: object, headers: Record<string, string>) =>
+        http(`${base}/api/field`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...headers },
+          body: JSON.stringify(body),
+        });
+      expect((await post({ do: 'rollEnd' }, {})).status).toBe(401);
+      expect((await post({ do: 'rollEnd' }, { cookie })).status).toBe(403);
+      expect((await post(danger, { cookie, Origin: 'http://evil.example' })).status).toBe(403);
       expect((await http(`${base}/%2e%2e/package.json`)).status).toBe(404);
     } finally {
       server.close();

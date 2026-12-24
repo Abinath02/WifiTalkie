@@ -119,7 +119,7 @@ export function shiftReport(input: ShiftReportInput): string {
     `Trips: ${trips.size}. Roll calls: ${rolls}.`,
     ...(note === '' ? [] : ['', 'Notes for the next shift', note]),
     '',
-    'This is what reached this phone over Wi-Fi. Times come from each phone.',
+    'This is what reached this device over Wi-Fi. Times come from each phone.',
     ...(input.cut ? ['There were too many messages: the oldest ones are missing here.'] : []),
   ].join('\n');
 }

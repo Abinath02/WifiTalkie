@@ -34,6 +34,17 @@ It uses a self-signed certificate kept in the data folder: the browser warns onc
 fingerprint printed in the terminal, continue, then enter the PIN. On the laptop itself
 `http://localhost:7300/` works without the warning. Needs a recent Chrome or Edge (WebCodecs).
 
+## Site board
+
+The **Site** tab (below the other parts on a wide screen) shows open dangers, who is out, the
+headcount and the site info, as on the phones. A yellow bar on every tab names who needs help, is
+not back or has not checked in. Design notes: ADR-066.
+
+- Anyone with the PIN can report a danger. Roll calls, "Is back", closing the dangers of others and
+  the shift report need a hub that is an admin or supervisor in the team.
+- When the team checks in regularly, press **I am at the hub, OK**, or **Nobody at the hub** when the
+  laptop runs alone. Otherwise the phones show the hub as late.
+
 ## Join the team (first run)
 
 1. Admin phone: Settings > Team > **Invite a member**. Paste the invite text into the console

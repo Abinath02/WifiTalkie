@@ -235,7 +235,9 @@ main {
 }
 
 .tabs button {
-  flex: 1;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 9px 8px;
   background: var(--panel);
   color: var(--text);
   border: 1px solid var(--line);
@@ -551,6 +553,117 @@ main {
   padding: 6px 0;
   border-top: 1px solid var(--line);
   cursor: pointer;
+}
+
+h3 {
+  font-size: 14px;
+  margin: 0;
+}
+
+.attention {
+  display: block;
+  width: 100%;
+  border-radius: 0;
+  padding: 10px 16px;
+  background: #ffcf33;
+  color: #221a00;
+  text-align: left;
+  white-space: normal;
+}
+
+.site-panel {
+  grid-column: 1 / -1;
+  scroll-margin-top: 60px;
+}
+
+.site-panel .error:empty {
+  display: none;
+}
+
+.site-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
+  gap: 16px 24px;
+  align-items: start;
+}
+
+.site-grid h2 .small {
+  font-weight: 400;
+}
+
+.site-grid .roster {
+  margin-bottom: 14px;
+}
+
+.site-grid .roster .name {
+  overflow-wrap: anywhere;
+}
+
+.site-grid .d-stop {
+  border-left: 4px solid var(--danger);
+  padding-left: 10px;
+}
+
+.site-grid .d-care {
+  border-left: 4px solid var(--nearby);
+  padding-left: 10px;
+}
+
+.warn,
+.who .status.warn {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.small-btn {
+  padding: 6px 10px;
+  font-size: 13px;
+}
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.stack textarea {
+  margin-bottom: 0;
+  font-family: inherit;
+  font-size: inherit;
+}
+
+.stack .row {
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+
+.chips-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.site-info p {
+  margin: 0 0 6px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.report {
+  border-top: 1px solid var(--line);
+  margin-top: 6px;
+  padding-top: 14px;
+}
+
+.report-text {
+  background: var(--bg);
+  border-radius: 8px;
+  padding: 12px;
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .foot {

@@ -45,6 +45,7 @@ The role is the one a person usually needs in the team. The answer to the job qu
 | In/out board: who is below, at sea or on a path, how many people, back by when, who is late | Guide → Today; reminders also with the app closed |
 | Danger board: what is dangerous, where, "Keep out" or "Take care", and who is there now     | Guide → Today; also when a trip there is planned  |
 | Shift report for leaders: dangers, who is out, SOS, notes for the next shift                | Guide → Today, share or copy                      |
+| All of this on a laptop at the base, with a bar for who needs help or is late               | Web console → Site                                |
 | Tools: lightning, daylight, heat, cold and wind; the field's own first                      | Guide → Tools                                     |
 | Checklist before the work, can be sent to the team                                          | Guide → Today                                     |
 | First aid cards, the field's own first                                                      | Guide → First aid                                 |

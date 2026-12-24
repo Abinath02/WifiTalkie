@@ -1,7 +1,7 @@
 /**
  * Phone hub mode, console half (ADR-053): the phone serves the laptop hub's web console on the
  * site Wi-Fi. The native server owns access (PIN, guess limit, sessions, HTTPS, voice); this
- * service answers the logged-in API calls it forwards (state, map, chat) from the app's own
+ * service answers the logged-in API calls it forwards (state, map, chat, field) from the app's own
  * services through the shared ConsoleData, and hints open consoles to refresh.
  */
 import { bytesToUtf8Strict, utf8ToBytes } from '../core/crypto/primitives';
@@ -160,6 +160,22 @@ export class PhoneConsoleService {
       }
       const r = await data.sendText(room, typeof body.text === 'string' ? body.text : '');
       return { status: r.ok ? 200 : 400, body: r };
+    }
+    if (req.path === '/api/field' && req.method === 'GET') {
+      return { status: 200, body: data.fieldState() };
+    }
+    if (req.path === '/api/field' && req.method === 'POST') {
+      let body: unknown;
+      try {
+        body = JSON.parse(req.body ?? '');
+      } catch {
+        body = null;
+      }
+      if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+        return { status: 400, body: { error: 'Bad request body' } };
+      }
+      const r = await data.fieldAction(body as Record<string, unknown>);
+      return { status: r.ok ? 200 : r.denied ? 403 : 400, body: r };
     }
     return { status: 404, body: { error: 'Not found' } };
   }

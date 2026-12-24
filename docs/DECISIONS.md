@@ -1453,3 +1453,27 @@ Running record of significant architectural, tooling, and platform decisions.
   - `smoke-2phones.ps1` passed.
 - **Not verified**:
   - Sending the report with the share sheet. An iPhone. Use by a real team.
+
+## ADR-066: Site Board on the Web Console (`ios-console-board`)
+
+- **Context**: The headcount, trips, dangers and shift report (ADR-061 to ADR-065) were only on phones. The person at the base sits at a laptop, and that is where someone should notice who is late. The console showed these messages only as chat lines. A laptop hub is also a team member: once the team checks in regularly, every phone called it late, and nobody could answer for it.
+- **Decision**:
+  - **A Site part on the console**: dangers, who is out, people, site info and the shift report. It is a fourth tab on a narrow screen and a full row below the other parts on a wide one.
+  - **A yellow bar** on every tab says what somebody should look at now: who needs help, who is not back, who did not answer the roll call, whose check-in is late. The laptop hub itself is never in it.
+  - **The hub reads the same log with the same code** as the phones (`FieldWatcher`), so both show the same.
+  - **The person at the browser acts as the serving device**, as in the chat. Anyone with the PIN can warn the team. Roll calls, "Is back", closing the dangers of others and the report need a hub or phone that is an admin or supervisor. The server checks this, and other phones check who wrote it as before.
+  - **"I am at the hub, OK" and "Nobody at the hub"** on a laptop hub only. The owner of a phone may be somewhere else than the person at the browser, so nobody can check in or end a trip for them from there.
+  - **`/api/field`** (GET the board, POST one action) and the event topic `field`, on the laptop hub, Android and iPhone. The login, same-origin check and size limit are those of the chat.
+  - Actions that others notice need a second press. Only the parts that changed are drawn again.
+- **Limits**:
+  - The bar makes no sound. Somebody has to look at the screen.
+  - Times on the board and in the report are in the time zone of the hub, those in the chat in the time zone of the browser.
+  - The report button is missing on a hub that is only a member, which is how most hubs join.
+  - The limits of ADR-065 (main channel, look-back of 2000 messages, spelling of places) are the same here.
+- **Tests**:
+  - jest 550/550: what the board shows, who may do what, bad input, the routes, and two hubs over a real TCP link (danger both ways, closing refused for a member, roll call, report). Kotlin 166/166 and Swift 157/157 with the new route.
+  - Laptop hub (member) with a Galaxy A21s (member) and an A16 (admin) on one Wi-Fi: "Keep out" from the laptop showed on both phones, in the trip form and on the talk screen of the A21s. A trip from the A21s showed on the laptop with its danger. "Nobody at the hub" made it off duty on the board.
+  - The console served by the A16: roll call, a call for help from the A21s in the yellow bar, ending the roll call, closing the trip and the danger, and the report with a note. The danger was gone on the A21s too.
+  - `smoke-2phones.ps1` passed.
+- **Not verified**:
+  - Copy and "Save as file". The console served by an iPhone in a browser. Firefox and Safari. Use by a real team.

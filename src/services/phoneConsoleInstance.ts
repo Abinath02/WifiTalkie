@@ -3,13 +3,14 @@
  * linkSyncInstance so screens that only need the link services do not pull in the map.
  */
 import { useEngineStore } from '../state/useEngineStore';
+import { useFieldStore } from '../state/useFieldStore';
 import { useSosStore } from '../state/useSosStore';
 
 import { chatService, type PublicMember } from './chat';
 import { ConsoleData, type ConsoleTalker } from './consoleData';
 import { consoleNative, subscribeToEngineEvents } from './engine';
 import { identityService } from './identity';
-import { keyDistService, phoneHubService } from './linkSyncInstance';
+import { fieldWatcher, keyDistService, phoneHubService } from './linkSyncInstance';
 import { geoShareService } from './mapService';
 import { PhoneConsoleService } from './phoneConsole';
 import { expoSecureStore } from './secureStore';
@@ -53,6 +54,13 @@ const consoleData = new ConsoleData({
     return s.own ? [...s.alerts, s.own] : s.alerts;
   },
   positions: () => geoShareService.list(),
+  field: {
+    current: () => {
+      const { status, members: people } = useFieldStore.getState();
+      return { status, members: people };
+    },
+    actions: fieldWatcher,
+  },
   net: () => {
     const snap = useEngineStore.getState().netSnapshot;
     return {
@@ -96,6 +104,9 @@ export function startPhoneConsole(): void {
   geoShareService.subscribe(() => phoneConsoleService.notify('map'));
   phoneHubService.subscribe(() => phoneConsoleService.notify('state'));
   useSosStore.subscribe(() => phoneConsoleService.notify('state'));
+  useFieldStore.subscribe((s, prev) => {
+    if (s.status !== prev.status || s.members !== prev.members) phoneConsoleService.notify('field');
+  });
   useEngineStore.subscribe((s, prev) => {
     if (s.state === 'RUNNING' && prev.state !== 'RUNNING') phoneConsoleService.engineRunning();
     if (

@@ -27,8 +27,9 @@ public final class ConsoleServer {
     404: "Not Found", 409: "Conflict", 429: "Too Many Requests", 500: "Internal Server Error",
     503: "Service Unavailable", 504: "Gateway Timeout",
   ]
-  private static let topics: Set<String> = ["state", "chat", "map"]
-  private static let gets: Set<String> = ["/api/state", "/api/map", "/api/chat"]
+  private static let topics: Set<String> = ["state", "chat", "map", "field"]
+  private static let gets: Set<String> = ["/api/state", "/api/map", "/api/chat", "/api/field"]
+  private static let posts: Set<String> = ["/api/chat", "/api/field"]
 
   struct ApiRequest: Equatable {
     var method: String
@@ -162,7 +163,7 @@ public final class ConsoleServer {
       return json(c, 200, "{\"ok\":true}", base)
     }
     if req.path == "/api/events" && req.method == "GET" { return events(c) }
-    let isPost = req.method == "POST" && req.path == "/api/chat"
+    let isPost = req.method == "POST" && Self.posts.contains(req.path)
     guard isPost || (req.method == "GET" && Self.gets.contains(req.path)) else { return refuse(c, 404, "Not found", base) }
     var body: String?
     if isPost {

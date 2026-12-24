@@ -1,0 +1,201 @@
+import { deriveFieldStatus, encodeFieldText, type FieldSignal } from '../../core/fields';
+import { MemberRole } from '../../core/identity';
+import type { PublicMember } from '../chat';
+import { consoleFieldAction, consoleFieldState, type ConsoleFieldSource } from '../consoleField';
+import { toFieldMember } from '../fieldWatcher';
+
+const HUB = '01'.repeat(32);
+const RAVI = '0c'.repeat(32);
+const MALA = 'fe'.repeat(32);
+const NOW = 1_800_000_000;
+
+const member = (peerIdHex: string, name: string, role: number, isSelf = false) =>
+  toFieldMember({
+    peerIdHex,
+    shortIdHex: peerIdHex.slice(0, 16),
+    name,
+    role,
+    isSelf,
+  } as PublicMember);
+
+let seq = 0;
+const say = (author: string, minAgo: number, s: FieldSignal) => ({
+  authorPeerId: author,
+  authorName: null,
+  seq: ++seq,
+  claimedAt: NOW - minAgo * 60,
+  text: encodeFieldText(s, NOW),
+});
+
+function make(messages: ReturnType<typeof say>[], hubRole: number = MemberRole.MEMBER) {
+  const members = [
+    member(HUB, 'Base', hubRole, true),
+    member(RAVI, 'Ravi', MemberRole.MEMBER),
+    member(MALA, 'Mala', MemberRole.ADMIN),
+  ];
+  const calls: unknown[][] = [];
+  const log =
+    (name: string) =>
+    async (...args: unknown[]) => {
+      calls.push([name, ...args]);
+      return null;
+    };
+  const src: ConsoleFieldSource = {
+    current: () => ({ status: deriveFieldStatus(messages, members, NOW), members }),
+    actions: {
+      startRollCall: log('roll'),
+      endRollCall: log('rollEnd'),
+      checkIn: log('checkIn'),
+      reportDanger: log('danger'),
+      endDanger: log('safe'),
+      endTrip: log('back'),
+      report: async (hours, note) => {
+        calls.push(['report', hours, note]);
+        return 'the report';
+      },
+    },
+  };
+  return { src, calls };
+}
+
+const SITE = {
+  field: 'mine',
+  emergencyPhone: '112',
+  meetingPoint: 'Gate',
+  medical: '',
+  notes: '',
+  checkInMin: 60,
+} as const;
+
+const DAY = () => [
+  say(MALA, 300, { kind: 'site', site: SITE }),
+  say(MALA, 10, { kind: 'checkIn', state: 'ok', rollId: null }),
+  say(RAVI, 200, { kind: 'trip', id: 'aaaaaaaa', backAt: NOW - 3600, place: 'Shaft 2', people: 3 }),
+  say(RAVI, 200, { kind: 'checkIn', state: 'ok', rollId: null }),
+  say(RAVI, 30, {
+    kind: 'danger',
+    id: 'bbbbbbbb',
+    level: 'stop',
+    what: 'Gas',
+    place: 'shaft 2, east',
+  }),
+];
+
+describe('consoleFieldState', () => {
+  it('shows who is late, what is dangerous there, and the site info', () => {
+    const s = consoleFieldState(make(DAY()).src, 'laptop', NOW);
+    expect(s.attention).toEqual(['Not back yet: Ravi, Shaft 2', 'Check-in is late: Ravi']);
+    expect(s.trips.title).toBe('3 people · 1 late');
+    expect(s.trips.rows).toEqual([
+      {
+        id: 'aaaaaaaa',
+        name: 'Ravi',
+        place: 'Shaft 2',
+        text: 'late by 1 h · 3 people',
+        late: true,
+        dangers: ['Gas · shaft 2, east'],
+        canClose: false,
+      },
+    ]);
+    expect(s.dangers.rows[0]).toMatchObject({ level: 'stop', here: ['Ravi'], canClose: false });
+    expect(s.dangers.words).toContain('Loose rock');
+    expect(s.site?.lines).toEqual([
+      { label: 'Emergency', text: '112' },
+      { label: 'Meeting point', text: 'Gate' },
+      { label: 'Check in', text: 'every 60 min' },
+    ]);
+    expect(s.canLead).toBe(false);
+  });
+
+  it('never sends anyone to look for the laptop, but a phone has an owner', () => {
+    const { src } = make([say(MALA, 5, { kind: 'roll', id: 'cccccccc' })]);
+    expect(consoleFieldState(src, 'laptop', NOW).attention).toEqual([
+      'No answer to the roll call: Ravi',
+    ]);
+    expect(consoleFieldState(src, 'phone', NOW).attention).toEqual([
+      'No answer to the roll call: Base, Ravi',
+    ]);
+    expect(consoleFieldState(src, 'laptop', NOW).canCheckIn).toBe(true);
+    expect(consoleFieldState(src, 'phone', NOW).canCheckIn).toBe(false);
+  });
+
+  it('puts calls for help first', () => {
+    const { src } = make([
+      ...DAY(),
+      say(MALA, 1, { kind: 'checkIn', state: 'help', rollId: null }),
+    ]);
+    expect(consoleFieldState(src, 'laptop', NOW).attention[0]).toBe('Needs help: Mala');
+  });
+
+  it('is empty without a team', () => {
+    const src: ConsoleFieldSource = {
+      ...make([]).src,
+      current: () => ({ status: deriveFieldStatus([], [], NOW), members: [] }),
+    };
+    const s = consoleFieldState(src, 'laptop', NOW);
+    expect(s).toMatchObject({ canLead: false, canCheckIn: false, attention: [], site: null });
+  });
+});
+
+describe('consoleFieldAction', () => {
+  it('lets a member hub warn the team, and nothing that needs a leader', async () => {
+    const { src, calls } = make(DAY());
+    const act = (body: Record<string, unknown>) => consoleFieldAction(src, 'laptop', body);
+    expect(await act({ do: 'danger', what: 'Fire', place: '', level: 'care' })).toEqual({
+      ok: true,
+    });
+    for (const body of [
+      { do: 'roll' },
+      { do: 'rollEnd' },
+      { do: 'back', id: 'aaaaaaaa' },
+      { do: 'safe', id: 'bbbbbbbb' },
+      { do: 'report', hours: 12 },
+    ]) {
+      expect(await act(body)).toMatchObject({ ok: false, denied: true });
+    }
+    expect(calls).toEqual([['danger', 'Fire', '', 'care']]);
+  });
+
+  it('lets a leading hub close trips and dangers and make the report', async () => {
+    const { src, calls } = make(DAY(), MemberRole.SUPERVISOR);
+    const act = (body: Record<string, unknown>) => consoleFieldAction(src, 'laptop', body);
+    await act({ do: 'back', id: 'aaaaaaaa' });
+    await act({ do: 'safe', id: 'bbbbbbbb' });
+    await act({ do: 'roll' });
+    expect(await act({ do: 'report', hours: 8, note: 'Pump 2 is off' })).toEqual({
+      ok: true,
+      report: 'the report',
+    });
+    expect(calls).toEqual([
+      ['back', 'aaaaaaaa'],
+      ['safe', 'bbbbbbbb'],
+      ['roll'],
+      ['report', 8, 'Pump 2 is off'],
+    ]);
+  });
+
+  it('refuses bad input and what only a person can say', async () => {
+    const own = say(HUB, 5, { kind: 'trip', id: 'dddddddd', backAt: NOW, place: '', people: 1 });
+    const { src, calls } = make([own], MemberRole.ADMIN);
+    for (const body of [
+      {},
+      { do: 'toString' },
+      { do: 'danger', what: 'x', level: 'huge' },
+      { do: 'safe', id: 'bbbbbbbb' },
+      { do: 'back', id: { a: 1 } },
+      { do: 'back', id: 'dddddddd' },
+      { do: 'report', hours: 100000 },
+      { do: 'checkIn', state: 'help' },
+    ]) {
+      expect((await consoleFieldAction(src, 'laptop', body)).ok).toBe(false);
+    }
+    expect(await consoleFieldAction(src, 'phone', { do: 'checkIn', state: 'ok' })).toEqual({
+      ok: false,
+      error: 'Check in on the phone.',
+    });
+    expect(calls).toEqual([]);
+    expect(await consoleFieldAction(src, 'laptop', { do: 'checkIn', state: 'off' })).toEqual({
+      ok: true,
+    });
+  });
+});

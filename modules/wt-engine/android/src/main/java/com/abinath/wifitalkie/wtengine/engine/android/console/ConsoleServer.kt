@@ -131,9 +131,9 @@ class ConsoleServer(
     sessions.clear()
   }
 
-  /** Tells open consoles that `topic` (state, chat, map) changed; coalesced over 250 ms. */
+  /** Tells open consoles that `topic` (state, chat, map, field) changed; coalesced over 250 ms. */
   fun notify(topic: String) {
-    if (topic !in setOf("state", "chat", "map") || closed) return
+    if (topic !in setOf("state", "chat", "map", "field") || closed) return
     pendingTopics.add(topic)
     if (flushQueued) return
     flushQueued = true
@@ -199,8 +199,8 @@ class ConsoleServer(
       return json(out, 200, "{\"ok\":true}", base)
     }
     if (req.path == "/api/events" && req.method == "GET") return events(socket, out)
-    val routed = (req.method == "GET" && req.path in setOf("/api/state", "/api/map", "/api/chat")) ||
-      (req.method == "POST" && req.path == "/api/chat")
+    val routed = (req.method == "GET" && req.path in setOf("/api/state", "/api/map", "/api/chat", "/api/field")) ||
+      (req.method == "POST" && req.path in setOf("/api/chat", "/api/field"))
     if (!routed) return json(out, 404, err("Not found"), base)
     var body: String? = null
     if (req.method == "POST") {

@@ -116,6 +116,12 @@ extension RuntimeTests {
     XCTAssertEqual(http(a, "POST", "/api/chat", body: "{}", cookie: cookie, origin: "null").status, 403)
     XCTAssertEqual(http(a, "POST", "/api/chat", body: "{}", cookie: cookie, origin: "http://\(host(a))").status, 200)
     XCTAssertEqual(asked.count, 4)
+    XCTAssertEqual(http(a, "GET", "/api/field", cookie: cookie).status, 200)
+    XCTAssertEqual(http(a, "POST", "/api/field", body: "{\"do\":\"roll\"}", cookie: cookie).status, 200)
+    XCTAssertEqual(asked.last?.str("body"), "{\"do\":\"roll\"}")
+    XCTAssertEqual(http(a, "POST", "/api/field", body: "{}", cookie: cookie, origin: "http://evil.example").status, 403)
+    XCTAssertEqual(http(a, "POST", "/api/state", body: "{}", cookie: cookie).status, 404)
+    XCTAssertEqual(asked.count, 6)
     XCTAssertEqual(http(a, "POST", "/api/logout", body: "{}", cookie: cookie).status, 200)
     XCTAssertEqual(http(a, "GET", "/api/state", cookie: cookie).status, 401)
 
@@ -151,11 +157,11 @@ extension RuntimeTests {
     let s = a.console.browse()!
     s.send(Array("GET /api/events HTTP/1.1\r\nHost: \(host(a))\r\nCookie: \(cookie)\r\n\r\n".utf8)) { _ in }
     lan.queue.run()
-    for t in ["chat", "chat", "bogus", "state"] { a.runtime.console.notify(t) }
+    for t in ["chat", "chat", "bogus", "field"] { a.runtime.console.notify(t) }
     lan.queue.run(300)
     let text = String(decoding: s.other!.sent.flatMap { $0 }, as: UTF8.self)
     XCTAssertTrue(text.contains("text/event-stream"))
-    XCTAssertTrue(text.hasSuffix("retry: 3000\n\nevent: chat\ndata: {}\n\nevent: state\ndata: {}\n\n"), text)
+    XCTAssertTrue(text.hasSuffix("retry: 3000\n\nevent: chat\ndata: {}\n\nevent: field\ndata: {}\n\n"), text)
     lan.queue.run(60_000)
     XCTAssertFalse(s.other!.closed, "pings keep it open")
     s.close()
