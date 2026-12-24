@@ -14,6 +14,7 @@
     </header>
 
     <div id="sos" class="sos hidden" role="alert"></div>
+    <button id="attention" class="attention hidden" type="button"></button>
 
     <main>
       <section id="login" class="panel narrow hidden">
@@ -82,6 +83,7 @@
           <button type="button" data-tab="roster" class="active">Team</button>
           <button type="button" data-tab="chat">Chat</button>
           <button type="button" data-tab="map">Map</button>
+          <button type="button" data-tab="site">Site<span id="site-tab-count"></span></button>
         </nav>
 
         <div class="grid">
@@ -135,6 +137,85 @@
             <div id="map" class="map" aria-label="Team map"></div>
             <ul id="map-list" class="map-list"></ul>
           </section>
+
+          <section id="tab-site" class="panel tab site-panel">
+            <p id="field-error" class="error" role="alert"></p>
+            <div class="site-grid">
+              <div>
+                <h2>Dangers <span id="danger-title" class="muted small"></span></h2>
+                <ul id="danger-list" class="roster"></ul>
+                <form id="danger-form" class="stack">
+                  <h3>Report a danger</h3>
+                  <div id="danger-words" class="chips"></div>
+                  <input
+                    id="danger-what"
+                    maxlength="80"
+                    placeholder="What is dangerous?"
+                    aria-label="What is dangerous"
+                  />
+                  <input
+                    id="danger-place"
+                    maxlength="60"
+                    placeholder="Where? Empty = whole site"
+                    aria-label="Where"
+                  />
+                  <div class="row">
+                    <div id="danger-level" class="chips">
+                      <button type="button" data-level="care" class="active" aria-pressed="true">
+                        Take care
+                      </button>
+                      <button type="button" data-level="stop" aria-pressed="false">Keep out</button>
+                    </div>
+                    <button type="submit">Warn the team</button>
+                  </div>
+                </form>
+                <p class="muted small">
+                  An empty list does not mean that a place is safe. It shows what was reported.
+                </p>
+              </div>
+              <div>
+                <h2>Out now <span id="trip-title" class="muted small"></span></h2>
+                <ul id="trip-list" class="roster"></ul>
+                <div id="site-info-box" class="hidden">
+                  <h2>Site info</h2>
+                  <div id="site-info" class="site-info"></div>
+                </div>
+              </div>
+              <div>
+                <h2>People <span id="people-title" class="muted small"></span></h2>
+                <p id="roll-status" class="warn hidden"></p>
+                <div id="people-actions" class="chips-row"></div>
+                <ul id="people-list" class="roster"></ul>
+              </div>
+            </div>
+            <div id="report-box" class="report hidden">
+              <h2>Shift report</h2>
+              <div class="stack">
+                <div id="report-hours" class="chips"></div>
+                <textarea
+                  id="report-note"
+                  rows="2"
+                  maxlength="500"
+                  placeholder="Notes for the next shift"
+                  aria-label="Notes for the next shift"
+                ></textarea>
+                <div class="row">
+                  <button id="report-make" type="button">Make the report</button>
+                </div>
+              </div>
+              <div id="report-out" class="hidden">
+                <pre id="report-text" class="report-text"></pre>
+                <div class="row">
+                  <button id="report-copy" type="button" class="ghost">Copy</button>
+                  <button id="report-save" type="button" class="ghost">Save as file</button>
+                </div>
+                <p class="muted small">
+                  It has names and places in it. Once copied or saved, WifiTalkie does not protect
+                  it any more.
+                </p>
+              </div>
+            </div>
+          </section>
         </div>
       </section>
     </main>
@@ -144,6 +225,7 @@
     <script src="vendor/qrcode.js"></script>
     <script src="map.js"></script>
     <script src="voice.js"></script>
+    <script src="field.js"></script>
     <script src="app.js"></script>
   </body>
 </html>

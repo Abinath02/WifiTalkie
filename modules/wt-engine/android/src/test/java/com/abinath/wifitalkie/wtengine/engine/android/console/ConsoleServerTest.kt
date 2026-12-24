@@ -129,6 +129,10 @@ class ConsoleServerTest {
     assertEquals("room=2", call?.query)
     request(port, "POST", "/api/chat", "{\"roomId\":1,\"text\":\"hi\"}", cookie = cookie)
     assertEquals("{\"roomId\":1,\"text\":\"hi\"}", apiCalls.poll(1, TimeUnit.SECONDS)?.body)
+    assertEquals(200, request(port, "GET", "/api/field", cookie = cookie).status)
+    assertEquals("/api/field", apiCalls.poll(1, TimeUnit.SECONDS)?.path)
+    request(port, "POST", "/api/field", "{\"do\":\"roll\"}", cookie = cookie)
+    assertEquals("{\"do\":\"roll\"}", apiCalls.poll(1, TimeUnit.SECONDS)?.body)
     // Join steps belong to the laptop hub only.
     assertEquals(404, request(port, "POST", "/api/join/preview", "{}", cookie = cookie).status)
     // Logout ends the session.

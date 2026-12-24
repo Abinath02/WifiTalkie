@@ -66,10 +66,13 @@
     return Math.floor(ms / 60000) + ' min ago';
   }
 
+  window.HubField.init(api);
+
   // ---------- login ----------
 
   function showLogin() {
     window.HubVoice.stop();
+    window.HubField.reset();
     if (events) {
       events.close();
       events = null;
@@ -422,6 +425,7 @@
       if (!wasMember) {
         loadChat();
         loadMap();
+        window.HubField.load();
       }
     });
   }
@@ -432,8 +436,10 @@
     events.addEventListener('state', refreshState);
     events.addEventListener('chat', loadChat);
     events.addEventListener('map', loadMap);
+    events.addEventListener('field', window.HubField.load);
     events.onopen = function () {
       refreshState();
+      window.HubField.load();
     };
   }
 
@@ -446,6 +452,7 @@
         if (state && (state.hub.status === 'member' || state.hub.status === 'admin')) {
           loadChat();
           loadMap();
+          window.HubField.load();
         }
       });
     });

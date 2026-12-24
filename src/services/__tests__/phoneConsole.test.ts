@@ -1,3 +1,4 @@
+import { EMPTY_FIELD_STATUS } from '../../core/fields';
 import type { PublicIdentityState, SecretStore } from '../../core/identity';
 import type { PublicMember, PublicTimelineMessage } from '../chat';
 import { ConsoleData, type ConsoleSource } from '../consoleData';
@@ -86,6 +87,18 @@ function source(over: Partial<ConsoleSource> = {}) {
     remoteOnline: () => new Set([FAR]),
     sosAlerts: () => [],
     positions: () => [],
+    field: {
+      current: () => ({ status: EMPTY_FIELD_STATUS, members: [] }),
+      actions: {
+        startRollCall: async () => null,
+        endRollCall: async () => null,
+        checkIn: async () => null,
+        reportDanger: async (what) => (what === '' ? 'Say what is dangerous.' : null),
+        endDanger: async () => null,
+        endTrip: async () => null,
+        report: async () => null,
+      },
+    },
     net: () => ({ ip: '172.20.10.6', tcpPort: 50015, udpPort: 50005, links: 1 }),
     ...over,
   };
@@ -212,6 +225,22 @@ describe('PhoneConsoleService', () => {
       (await t.svc.answer({ method: 'GET', path: '/api/join/preview', query: '', body: null }))
         .status
     ).toBe(404);
+  });
+
+  it('serves the site board and its buttons', async () => {
+    const t = setup();
+    const field = (method: string, body: string | null) =>
+      t.svc.answer({ method, path: '/api/field', query: '', body });
+    expect(await field('GET', null)).toMatchObject({ status: 200, body: { attention: [] } });
+    const danger = { do: 'danger', what: 'Fire', place: '', level: 'stop' };
+    expect(await field('POST', JSON.stringify(danger))).toEqual({
+      status: 200,
+      body: { ok: true },
+    });
+    expect((await field('POST', JSON.stringify({ ...danger, what: '' }))).status).toBe(400);
+    expect((await field('POST', JSON.stringify({ do: 'roll' }))).status).toBe(403);
+    for (const bad of ['', '[]', 'null', '7', '{'])
+      expect((await field('POST', bad)).status).toBe(400);
   });
 
   it('answers forwarded requests by id through native', async () => {

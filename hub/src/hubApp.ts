@@ -10,6 +10,7 @@ import { randomBytes } from 'node:crypto';
 
 import { type RandomSource } from '../../src/core/crypto';
 import { IdentityService } from '../../src/core/identity';
+import { EMPTY_FIELD_STATUS, type FieldMember, type FieldStatus } from '../../src/core/fields';
 import { type SosAlert } from '../../src/core/sos';
 import { openNodeSqlDatabase } from '../../src/data/testing/nodeSqliteAdapter';
 import { ChatService, type PublicMember } from '../../src/services/chat';
@@ -21,6 +22,8 @@ import {
   type ConsoleState,
   type ConsoleTopic,
 } from '../../src/services/consoleData';
+import type { ConsoleFieldReply, ConsoleFieldState } from '../../src/services/consoleField';
+import { FieldWatcher } from '../../src/services/fieldWatcher';
 import { GeoShareService } from '../../src/services/geoShare';
 import { KeyDistributionService } from '../../src/services/keyDist';
 import { LinkService, roleLabel } from '../../src/services/link';
@@ -66,6 +69,11 @@ export class Hub {
   private readonly keyDist: KeyDistributionService;
   private readonly geo: GeoShareService;
   private readonly sosWatcher: SosWatcher;
+  private readonly fieldWatcher: FieldWatcher;
+  private field: { status: FieldStatus; members: FieldMember[] } = {
+    status: EMPTY_FIELD_STATUS,
+    members: [],
+  };
   private readonly console: ConsoleData;
   public readonly bridge: Bridge;
   private readonly cfg: HubConfig;
@@ -142,6 +150,30 @@ export class Hub {
       postAlarm: async (alarm) => this.cfg.log(`SOS ALERT: ${alarm.title} - ${alarm.text}`),
       cancelAlarm: () => undefined,
     });
+    this.fieldWatcher = new FieldWatcher({
+      main: async () => {
+        const res = await this.identity.getPublicState();
+        if (!res.ok) throw new Error('Identity could not be read');
+        const { status, teamId, rooms } = res.value;
+        if (status === 'none' || teamId === null || rooms.length === 0) return null;
+        return { roomId: Math.min(...rooms.map((r) => r.roomId)), teamId };
+      },
+      timeline: (roomId, cursor, limit) => this.chat.timeline(roomId, cursor ?? undefined, limit),
+      members: async () => {
+        const res = await this.chat.getMembers({ cached: true });
+        return res.ok ? res.value : [];
+      },
+      sendText: (roomId, text) => this.chat.sendText(roomId, text),
+      nowSec: () => Math.floor(Date.now() / 1000),
+      randomId: () => randomBytes(4).toString('hex'),
+      onStatus: (status, members) => {
+        this.field = { status, members };
+        this.notify('field');
+      },
+      online: () => !this.stopped,
+      // The browser shows who is late; a laptop plans no notifications.
+      onReminders: () => undefined,
+    });
     this.console = new ConsoleData({
       kind: 'laptop',
       selfLabel: 'Hub',
@@ -154,6 +186,7 @@ export class Hub {
       remoteOnline: () => this.bridge.remoteOnline(),
       sosAlerts: () => this.sosAlerts,
       positions: () => this.geo.list(),
+      field: { current: () => this.field, actions: this.fieldWatcher },
       net: () => ({
         ip: this.cfg.interfaceIp,
         tcpPort: this.engine.tcpPort,
@@ -191,6 +224,7 @@ export class Hub {
     // Let in-flight sync / refresh work finish before the database goes away.
     await new Promise((r) => setTimeout(r, 300));
     await this.sosWatcher.refresh().catch(() => undefined);
+    await this.fieldWatcher.refresh();
     await this.chat.close();
   }
 
@@ -271,6 +305,14 @@ export class Hub {
     return this.console.mapState();
   }
 
+  public fieldState(): ConsoleFieldState {
+    return this.console.fieldState();
+  }
+
+  public fieldAction(body: Record<string, unknown>): Promise<ConsoleFieldReply> {
+    return this.console.fieldAction(body);
+  }
+
   // ---- internals ----
 
   private async roomIds(): Promise<number[]> {
@@ -301,12 +343,14 @@ export class Hub {
         this.chat.invalidateIdentityContext();
         this.background(this.sosWatcher.refresh());
         this.background(this.refreshMembers());
+        this.background(this.fieldWatcher.refresh());
         this.notify('state');
       });
       this.chat.subscribeTimeline(() => {
         if (this.stopped) return;
         this.background(this.sosWatcher.refresh());
         this.background(this.refreshMembers());
+        this.background(this.fieldWatcher.refresh());
         this.notify('chat');
         this.notify('map');
       });
@@ -317,6 +361,7 @@ export class Hub {
     }
     await this.refreshMembers();
     this.background(this.sosWatcher.refresh());
+    this.background(this.fieldWatcher.refresh());
     this.cfg.log(
       `hub: online as ${res.value.name ?? 'hub'} in team ${res.value.teamName ?? '?'} (${roleLabel(res.value.role)})`
     );

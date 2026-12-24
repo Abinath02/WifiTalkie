@@ -1,5 +1,6 @@
 /**
- * Web console data (ADR-048, ADR-053): what /api/state, /api/map and /api/chat return. Shared by
+ * Web console data (ADR-048, ADR-053, ADR-066): what /api/state, /api/map, /api/chat and /api/field
+ * return. Shared by
  * the laptop hub and by a phone serving the console. Public state only: no keys, seeds or
  * certificates.
  */
@@ -11,12 +12,19 @@ import { parseSosText, sosDisplayText, type SosAlert } from '../core/sos';
 import { deriveMembersView, type MemberRow } from '../ui/components/membersView';
 
 import type { PublicMember, PublicTimelineMessage } from './chat';
+import {
+  consoleFieldAction,
+  consoleFieldState,
+  type ConsoleFieldReply,
+  type ConsoleFieldSource,
+  type ConsoleFieldState,
+} from './consoleField';
 import type { EnginePeerSnapshot } from './engine';
 import type { TeamPosition } from './geoShare';
 import type { BridgeHubStatus } from './hubBridge';
 import { roleLabel } from './link';
 
-export type ConsoleTopic = 'state' | 'chat' | 'map';
+export type ConsoleTopic = 'state' | 'chat' | 'map' | 'field';
 
 export interface ConsoleMessage {
   roomId: number;
@@ -98,6 +106,8 @@ export interface ConsoleSource {
   remoteOnline(): Set<string>;
   sosAlerts(): SosAlert[];
   positions(): TeamPosition[];
+  /** The site board (ADR-066). */
+  field: ConsoleFieldSource;
   net(): { ip: string; tcpPort: number; udpPort: number; links: number };
   /** Laptop hub only: a previewed invite while joining. */
   pinned?(): { teamName: string; fingerprint: string } | null;
@@ -240,9 +250,17 @@ export class ConsoleData {
     return { ok: true };
   }
 
+  public fieldState(): ConsoleFieldState {
+    return consoleFieldState(this.src.field, this.src.kind, Math.floor(this.nowMs() / 1000));
+  }
+
+  public fieldAction(body: Record<string, unknown>): Promise<ConsoleFieldReply> {
+    return consoleFieldAction(this.src.field, this.src.kind, body);
+  }
+
   public async mapState(): Promise<ConsoleMapState> {
     const names = new Map(this.src.members().map((m) => [m.peerIdHex, m.name]));
-    const now = this.src.nowMs?.() ?? Date.now();
+    const now = this.nowMs();
     const positions = this.src.positions().map((p) => ({
       peerIdHex: p.peerIdHex,
       name: names.get(p.peerIdHex) ?? p.peerIdHex.slice(0, 8),
@@ -260,6 +278,10 @@ export class ConsoleData {
       }
     }
     return { positions, pins };
+  }
+
+  private nowMs(): number {
+    return this.src.nowMs?.() ?? Date.now();
   }
 
   private async roomIds(): Promise<number[]> {
