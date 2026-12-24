@@ -4,6 +4,7 @@ import {
   deriveHeadcount,
   isLate,
   tripBoard,
+  type Danger,
   type Headcount,
   type Trip,
   type TripBoard,
@@ -20,6 +21,7 @@ export interface FieldActions {
   headcount: Headcount;
   board: TripBoard;
   ownTrip: Trip | null;
+  dangers: readonly Danger[];
   prompt: FieldPrompt;
   /** The team checks in regularly and this person has not left yet. */
   canLeave: boolean;
@@ -94,6 +96,7 @@ export function useFieldActions(): FieldActions {
     headcount,
     board,
     ownTrip,
+    dangers: status.dangers,
     prompt,
     canLeave: hasTeam && checkInMin > 0 && last?.state !== 'off',
     nowSec,

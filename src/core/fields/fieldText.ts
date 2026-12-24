@@ -1,6 +1,6 @@
 /**
- * Field messages (ADR-061, ADR-063): roll call, check-in, site info and trips. Like SOS, files and pins they ride
- * in the signed chat log as CHAT_TEXT: readable lines first, then a marker line that starts with
+ * Field messages (ADR-061, ADR-063, ADR-065): roll call, check-in, site info, trips and dangers. Like
+ * SOS, files and pins they ride in the signed chat log as CHAT_TEXT: readable lines first, then a marker line that starts with
  * U+2063, which the composer strips. An older app shows the readable part.
  */
 import {
@@ -36,6 +36,9 @@ export interface SiteInfo {
   checkInMin: number;
 }
 
+/** `stop`: nobody goes there. `care`: go, but watch out. */
+export type DangerLevel = 'care' | 'stop';
+
 export type FieldSignal =
   | { kind: 'roll'; id: string }
   | { kind: 'rollEnd'; id: string }
@@ -44,7 +47,10 @@ export type FieldSignal =
   | { kind: 'trip'; id: string; backAt: number; place: string; people: number }
   /** `own`: ended by the person who was out, else by a leader, who names them in the text. */
   | { kind: 'tripEnd'; id: string; own: true }
-  | { kind: 'tripEnd'; id: string; own: false; who?: string };
+  | { kind: 'tripEnd'; id: string; own: false; who?: string }
+  | { kind: 'danger'; id: string; level: DangerLevel; what: string; place: string }
+  /** `text` names the danger for people who read the chat. */
+  | { kind: 'dangerEnd'; id: string; text?: string };
 
 export const SITE_LIMITS = {
   emergencyPhone: 30,
@@ -55,6 +61,7 @@ export const SITE_LIMITS = {
 export const CHECK_IN_MAX_MIN = 24 * 60;
 export const TRIP_PLACE_MAX = 60;
 export const TRIP_PEOPLE_MAX = 99;
+export const DANGER_WHAT_MAX = 80;
 
 const ROLL_ID_RE = /^[0-9a-f]{8}$/;
 const SECONDS_RE = /^[1-9]\d{0,9}$/;
@@ -134,6 +141,19 @@ export function encodeFieldText(sig: FieldSignal, nowSec?: number): string {
     const who = cleanField(sig.who ?? '', TRIP_PLACE_MAX) || 'Someone';
     return `✅ ${who} is back\n${MARKER_PREFIX}closed:${sig.id}`;
   }
+  if (sig.kind === 'danger') {
+    const what = cleanField(sig.what, DANGER_WHAT_MAX);
+    const place = cleanField(sig.place, TRIP_PLACE_MAX);
+    if (!ROLL_ID_RE.test(sig.id) || what === '') throw new RangeError('bad danger');
+    const human = `${sig.level === 'stop' ? '⛔ Danger, keep out' : '⚠️ Danger'}: ${what} · ${place || 'whole site'}`;
+    const data = base64UrlEncode(utf8ToBytes(JSON.stringify([what, place])));
+    return `${human}\n${MARKER_PREFIX}danger:${sig.id}:${sig.level}:${data}`;
+  }
+  if (sig.kind === 'dangerEnd') {
+    if (!ROLL_ID_RE.test(sig.id)) throw new RangeError('bad danger');
+    const text = cleanField(sig.text ?? '', DANGER_WHAT_MAX + TRIP_PLACE_MAX + 10);
+    return `✅ Danger is over${text ? `: ${text}` : ''}\n${MARKER_PREFIX}safe:${sig.id}`;
+  }
   const site = cleanSiteInfo(sig.site);
   const json = JSON.stringify([
     site.field,
@@ -202,6 +222,21 @@ export function parseFieldText(text: string): FieldSignal | null {
   }
   if (parts.length === 2 && (kind === 'back' || kind === 'closed') && ROLL_ID_RE.test(a)) {
     return { kind: 'tripEnd', id: a, own: kind === 'back' };
+  }
+  if (parts.length === 2 && kind === 'safe' && ROLL_ID_RE.test(a)) {
+    return { kind: 'dangerEnd', id: a };
+  }
+  if (
+    parts.length === 4 &&
+    kind === 'danger' &&
+    ROLL_ID_RE.test(a) &&
+    (b === 'care' || b === 'stop')
+  ) {
+    const v = parseArray(c, 2);
+    if (v === null || typeof v[0] !== 'string' || typeof v[1] !== 'string') return null;
+    const what = cleanField(v[0], DANGER_WHAT_MAX);
+    if (what === '') return null;
+    return { kind: 'danger', id: a, level: b, what, place: cleanField(v[1], TRIP_PLACE_MAX) };
   }
   if (parts.length === 4 && kind === 'trip' && ROLL_ID_RE.test(a) && SECONDS_RE.test(b)) {
     const v = parseArray(c, 2);

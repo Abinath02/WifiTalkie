@@ -17,9 +17,11 @@ import {
 import { useChatStore } from '../../state/useChatStore';
 import { useFieldProfile, useFieldStore } from '../../state/useFieldStore';
 import { useIdentityStore } from '../../state/useIdentityStore';
+import { DangerCard } from '../components/DangerCard';
 import { FieldTools } from '../components/FieldTools';
 import { HeadcountCard } from '../components/HeadcountCard';
 import { KeyboardSpace } from '../components/KeyboardSpace';
+import { ShiftReportCard } from '../components/ShiftReportCard';
 import { SiteInfoCard } from '../components/SiteInfoCard';
 import { SosLight } from '../components/SosLight';
 import { TripBoardCard } from '../components/TripBoardCard';
@@ -104,9 +106,11 @@ export function GuideScreen() {
               </Pressable>
             ) : null}
             <HeadcountCard />
+            <DangerCard />
             <TripBoardCard />
             <SiteInfoCard />
             <Checklist profile={profile} />
+            <ShiftReportCard />
           </>
         ) : null}
 

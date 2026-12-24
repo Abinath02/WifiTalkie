@@ -1,7 +1,7 @@
 import React from 'react';
 import { fireEvent, render, waitFor } from '@testing-library/react-native';
 
-import { defaultSetup, EMPTY_FIELD_STATUS, type Trip } from '../../core/fields';
+import { defaultSetup, EMPTY_FIELD_STATUS, type Danger, type Trip } from '../../core/fields';
 import { useFieldStore } from '../../state/useFieldStore';
 import { useIdentityStore } from '../../state/useIdentityStore';
 import { useMapStore } from '../../state/useMapStore';
@@ -59,6 +59,9 @@ const mockWatcher = {
   startTrip: jest.fn(async () => null),
   extendTrip: jest.fn(async () => null),
   endTrip: jest.fn(async () => null),
+  reportDanger: jest.fn(async () => null),
+  endDanger: jest.fn(async () => null),
+  report: jest.fn(async (): Promise<string | null> => 'REPORT TEXT'),
 };
 jest.mock('../../services/linkSyncInstance', () => ({
   get fieldWatcher() {
@@ -323,6 +326,124 @@ describe('in/out board (ADR-063)', () => {
     expect(mockWatcher.extendTrip).toHaveBeenCalledWith(30);
     await fireEvent.press(ui.getByTestId('trip-back'));
     expect(mockWatcher.endTrip).toHaveBeenCalledWith();
+  });
+});
+
+describe('danger board (ADR-065)', () => {
+  const now = () => Math.floor(Date.now() / 1000);
+  const danger = (over: Partial<Danger>): Danger => ({
+    id: '0000000d',
+    peerIdHex: 'bb',
+    name: 'Ravi',
+    isSelf: false,
+    what: 'Gas',
+    place: 'Shaft 2',
+    level: 'stop',
+    at: now() - 3 * 86_400,
+    fixed: null,
+    ...over,
+  });
+  const trip: Trip = {
+    id: '0000000a',
+    peerIdHex: 'aa',
+    name: 'Boss',
+    isSelf: true,
+    place: 'shaft 2, east',
+    people: 2,
+    startedAt: now() - 60,
+    backAt: now() + 3600,
+  };
+  const withDangers = (dangers: Danger[], trips: Trip[] = [], leads = true) => {
+    useIdentityStore.setState({ publicState: { status: 'admin' } as never });
+    useFieldStore.setState({
+      setup: defaultSetup('mine'),
+      members: [{ peerIdHex: 'aa', name: 'Boss', isSelf: true, leads }],
+      status: { ...EMPTY_FIELD_STATUS, dangers, trips },
+    });
+  };
+
+  it('is not there without a team', async () => {
+    const ui = await render(<GuideScreen />);
+    expect(ui.queryByTestId('danger-card')).toBeNull();
+    expect(ui.queryByTestId('report-card')).toBeNull();
+  });
+
+  it('warns the team with a tapped word, a place and "keep out"', async () => {
+    withDangers([], [], false);
+    const ui = await render(<GuideScreen />);
+    expect(ui.getByTestId('danger-summary').props.children).toBe('No open dangers reported');
+    await fireEvent.press(ui.getByTestId('danger-open'));
+    await fireEvent.press(ui.getByTestId('danger-send'));
+    expect(mockWatcher.reportDanger).not.toHaveBeenCalled();
+    await fireEvent.press(ui.getByText('Loose rock'));
+    await fireEvent.changeText(ui.getByTestId('danger-place'), 'Level 3');
+    await fireEvent.press(ui.getByTestId('danger-level-stop'));
+    await fireEvent.press(ui.getByTestId('danger-send'));
+    expect(mockWatcher.reportDanger).toHaveBeenCalledWith('Loose rock', 'Level 3', 'stop');
+    await waitFor(() => expect(ui.queryByTestId('danger-send')).toBeNull());
+  });
+
+  it('shows who is there; a leader closes it with two taps, another member cannot', async () => {
+    withDangers([danger({})], [trip]);
+    const ui = await render(<GuideScreen />);
+    expect(ui.getByTestId('danger-summary').props.children).toBe('1 open · 1 keep out');
+    expect(ui.getByText('Shaft 2 · Ravi, 3 days ago')).toBeTruthy();
+    expect(ui.getByText('There now: Boss (2 people)')).toBeTruthy();
+    await fireEvent.press(ui.getByTestId('danger-close-0000000d'));
+    expect(mockWatcher.endDanger).not.toHaveBeenCalled();
+    await fireEvent.press(ui.getByTestId('danger-close-0000000d'));
+    expect(mockWatcher.endDanger).toHaveBeenCalledWith('0000000d');
+    await ui.unmount();
+    withDangers([danger({}), danger({ id: '0000000e', isSelf: true })], [], false);
+    const member = await render(<GuideScreen />);
+    expect(member.queryByTestId('danger-close-0000000d')).toBeNull();
+    expect(member.getByTestId('danger-close-0000000e')).toBeTruthy();
+  });
+
+  it('warns while a trip to that place is planned', async () => {
+    withDangers([danger({}), danger({ id: '0000000e', place: '', what: 'Storm', level: 'care' })]);
+    const ui = await render(<GuideScreen />);
+    await fireEvent.press(ui.getByTestId('trip-open'));
+    expect(ui.queryByTestId('trip-danger-0000000d')).toBeNull();
+    expect(ui.getByText('⚠️ Danger: Storm · whole site')).toBeTruthy();
+    await fireEvent.changeText(ui.getByTestId('trip-place'), 'Shaft 2');
+    expect(ui.getByText('⛔ Keep out: Gas · Shaft 2')).toBeTruthy();
+  });
+
+  it('tells someone who is out there, on the talk screen', async () => {
+    withDangers([danger({})], [trip]);
+    const ui = await render(<FieldPromptCard />);
+    expect(ui.getByTestId('field-keep-out').props.children).toBe('⛔ Keep out: Gas · Shaft 2');
+    expect(ui.queryByTestId('checkin-ok')).toBeNull();
+    await ui.unmount();
+    for (const [d, trips] of [
+      [danger({}), []],
+      [danger({ level: 'care' }), [trip]],
+      [danger({ place: 'Shaft 20' }), [trip]],
+    ] as [Danger, Trip[]][]) {
+      withDangers([d], trips);
+      const none = await render(<FieldPromptCard />);
+      expect(none.queryByTestId('field-prompt')).toBeNull();
+      await none.unmount();
+    }
+  });
+
+  it('a leader makes the shift report, a member does not see it', async () => {
+    withDangers([]);
+    const ui = await render(<GuideScreen />);
+    await fireEvent.press(ui.getByTestId('report-hours-8'));
+    await fireEvent.changeText(ui.getByTestId('report-note'), 'Pump 4');
+    await fireEvent.press(ui.getByTestId('report-make'));
+    expect(mockWatcher.report).toHaveBeenCalledWith(8, 'Pump 4');
+    await waitFor(() => expect(ui.getByText('REPORT TEXT')).toBeTruthy());
+    mockWatcher.report.mockRejectedValueOnce(new Error('disk'));
+    await fireEvent.press(ui.getByTestId('report-make'));
+    await waitFor(() => expect(ui.getByText(/could not be read/)).toBeTruthy());
+    expect(ui.queryByTestId('report-text')).toBeNull();
+    await ui.unmount();
+    withDangers([], [], false);
+    const member = await render(<GuideScreen />);
+    expect(member.queryByTestId('report-card')).toBeNull();
   });
 });
 

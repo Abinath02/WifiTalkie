@@ -6,6 +6,8 @@ import {
   TRIP_PEOPLE_MAX,
   TRIP_PLACE_MAX,
   TRIP_WORDS,
+  dangerText,
+  dangersAt,
   formatClock,
   isLate,
 } from '../../core/fields';
@@ -60,7 +62,7 @@ export function TripBoardCard() {
   const profile = useFieldProfile();
   const words = TRIP_WORDS[profile.id];
   const actions = useFieldActions();
-  const { board, ownTrip, canLead, nowSec, busy, error, run } = actions;
+  const { board, dangers, ownTrip, canLead, nowSec, busy, error, run } = actions;
   const [open, setOpen] = useState(false);
   const [place, setPlace] = useState('');
   const [people, setPeople] = useState(1);
@@ -69,6 +71,8 @@ export function TripBoardCard() {
   const [closing, setClosing] = useState<string | null>(null);
 
   if (!actions.hasTeam) return null;
+
+  const here = open ? dangersAt(dangers, place) : [];
 
   const start = async () => {
     const backAt = Math.floor(Date.now() / 1000) + minutes * 60;
@@ -137,6 +141,15 @@ export function TripBoardCard() {
             placeholderTextColor={colors.textMuted}
             testID="trip-place"
           />
+          {here.map((d) => (
+            <Text
+              key={`${d.peerIdHex}:${d.id}`}
+              style={[styles.warn, d.level === 'stop' && { color: colors.dangerSos }]}
+              testID={`trip-danger-${d.id}`}
+            >
+              {`${d.level === 'stop' ? '⛔ Keep out' : '⚠️ Danger'}: ${dangerText(d)}`}
+            </Text>
+          ))}
           <Stepper
             label="How many people, with you"
             value={people}
@@ -268,6 +281,7 @@ const styles = StyleSheet.create({
     paddingVertical: spacing.sm,
     marginTop: spacing.sm,
   },
+  warn: { ...typography.body, color: colors.warningAmber, marginTop: spacing.xs },
   label: { ...typography.caption, color: colors.textMuted, marginTop: spacing.sm },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.xs, marginTop: spacing.xs },
   chip: {
