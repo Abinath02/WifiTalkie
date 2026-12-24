@@ -5,6 +5,8 @@
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
   <uses-permission android:name="android.permission.RECORD_AUDIO" />
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+  <!-- Planned reminders after a restart (ADR-064) -->
+  <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
   <!-- PTT cue haptics (ADR-031) -->
   <uses-permission android:name="android.permission.VIBRATE" />
 
@@ -24,10 +26,16 @@
       android:name="com.abinath.wifitalkie.wtengine.engine.android.EngineService"
       android:exported="false"
       android:foregroundServiceType="microphone" />
-    <!-- Due-back reminders after the app was closed (ADR-063). -->
+    <!-- Reminders after the app was closed (ADR-063). Android forgets alarms at a restart, and
+         some phones at an update too, so they are planned again then (ADR-064). -->
     <receiver
       android:name="com.abinath.wifitalkie.wtengine.engine.android.safety.ReminderReceiver"
-      android:exported="false" />
+      android:exported="false">
+      <intent-filter>
+        <action android:name="android.intent.action.BOOT_COMPLETED" />
+        <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+      </intent-filter>
+    </receiver>
     <!-- Share copies of received files with other apps (ADR-044). -->
     <provider
       android:name="com.abinath.wifitalkie.wtengine.engine.android.files.WtBlobFileProvider"

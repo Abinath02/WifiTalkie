@@ -27,21 +27,28 @@ object ReminderScheduler {
   private const val CHANNEL_ID = "wt_reminders"
   private const val FILE = "wt_reminders"
   private const val KEY = "list"
+  private const val KEY_SHOWN = "shown"
   /** One number, a tag per reminder. */
   private const val NOTIFICATION_ID = 3300
   /** The shortest window Android 12 and newer accept. */
   private const val WINDOW_MS = 10 * 60_000L
 
   private val timer = Handler(Looper.getMainLooper())
+  /** JS has sent a list in this process. False after a restart or when only an alarm woke it. */
+  private var appRuns = false
 
   @Synchronized
   fun set(context: Context, wanted: List<Reminder>) {
     val app = context.applicationContext
+    appRuns = true
     val stored = load(app)
-    val list = Reminders.merge(stored, wanted)
+    val before = (prefs(app).getString(KEY_SHOWN, null) ?: "").split('\n').filter { it.isNotEmpty() }
+    val shown = Reminders.shown(before, stored)
+    val list = Reminders.merge(stored, wanted, shown)
     val kept = list.map { it.id }.toSet()
     val nm = NotificationManagerCompat.from(app)
     for (r in stored) if (r.id !in kept) nm.cancel(r.id, NOTIFICATION_ID)
+    prefs(app).edit().putString(KEY_SHOWN, shown.joinToString("\n")).apply()
     save(app, list)
     fire(app)
   }
@@ -51,7 +58,8 @@ object ReminderScheduler {
   fun fire(context: Context) {
     val app = context.applicationContext
     var list = load(app)
-    val shown = Reminders.due(list, System.currentTimeMillis()).filter { show(app, it) }.map { it.id }
+    val shown = Reminders.due(list, System.currentTimeMillis(), appRuns)
+      .filter { show(app, it) }.map { it.id }
     if (shown.isNotEmpty()) {
       list = list.map { if (it.id in shown) it.copy(fired = true) else it }
       save(app, list)
@@ -106,7 +114,7 @@ object ReminderScheduler {
     val public = NotificationCompat.Builder(app, CHANNEL_ID)
       .setSmallIcon(icon)
       .setContentTitle("WifiTalkie")
-      .setContentText("Someone is due back")
+      .setContentText("Reminder about you or your team")
       .build()
     val n = NotificationCompat.Builder(app, CHANNEL_ID)
       .setSmallIcon(icon)
@@ -131,11 +139,11 @@ object ReminderScheduler {
   private fun ensureChannel(app: Context) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
     val manager = app.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-    if (manager.getNotificationChannel(CHANNEL_ID) != null) return
+    // Also when it exists: that updates the texts and leaves the user's choices alone.
     manager.createNotificationChannel(
-      NotificationChannel(CHANNEL_ID, "Due back and late", NotificationManager.IMPORTANCE_HIGH)
+      NotificationChannel(CHANNEL_ID, "Check-in, due back and late", NotificationManager.IMPORTANCE_HIGH)
         .apply {
-          description = "When you or a teammate should be back"
+          description = "When you or a teammate should check in or be back"
           lockscreenVisibility = Notification.VISIBILITY_PRIVATE
         }
     )

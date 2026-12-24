@@ -58,9 +58,12 @@ describe('headcount texts', () => {
   ] as const;
 
   it('counts a call for help as an answer', () => {
-    const h = { rows: [...rows], ok: 1, help: 1, open: 1 };
+    const h = { rows: [...rows], ok: 1, help: 1, open: 1, off: 0 };
     expect(headcountTitle(h, true)).toBe('2 of 3 answered · 1 needs help');
     expect(headcountTitle(h, false)).toBe('1 of 3 OK · 1 late · 1 needs help');
+    expect(headcountTitle({ ...h, off: 2 }, false)).toBe(
+      '1 of 3 OK · 1 late · 1 needs help · 2 off duty'
+    );
     expect(headcountRowText(rows[2], 200)).toBe('No answer');
     expect(headcountRowText(rows[0], 280)).toBe('OK · 3 min ago');
   });
@@ -70,6 +73,7 @@ describe('headcount texts', () => {
       lateTrip: null,
       roll: null,
       sinceCheckInSec: null,
+      offDuty: false,
       checkInMin: 10,
       online: true,
     };
@@ -101,6 +105,11 @@ describe('headcount texts', () => {
     expect(fieldPrompt({ ...base, sinceCheckInSec: 601 })).toEqual({ kind: 'due' });
     expect(fieldPrompt({ ...base, online: false })).toBeNull();
     expect(fieldPrompt({ ...base, checkInMin: 0 })).toBeNull();
+    // Off duty: no check-in, but a roll call still asks.
+    expect(fieldPrompt({ ...base, sinceCheckInSec: 9999, offDuty: true })).toBeNull();
+    expect(
+      fieldPrompt({ ...base, offDuty: true, roll: { startedBy: 'X', answered: false } })?.kind
+    ).toBe('roll');
   });
 
   it('finds the number to call', () => {

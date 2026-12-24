@@ -2,8 +2,9 @@ import { MemberRole } from '../core/identity';
 import {
   deriveFieldStatus,
   encodeFieldText,
+  fieldReminders,
   parseFieldText,
-  tripReminders,
+  type CheckInState,
   type FieldMember,
   type FieldSignal,
   type FieldStatus,
@@ -33,7 +34,9 @@ export interface FieldWatcherDeps {
   nowSec: () => number;
   randomId: () => string;
   onStatus: (status: FieldStatus, members: FieldMember[]) => void;
-  /** Replaces the notifications the phone has planned (ADR-063). */
+  /** Is the engine running? Offline, this phone cannot say who is late. */
+  online: () => boolean;
+  /** Replaces the notifications the phone has planned (ADR-063, ADR-064). */
   onReminders: (reminders: Reminder[]) => void;
 }
 
@@ -57,6 +60,12 @@ function stillNeeded(m: PublicTimelineMessage, status: FieldStatus): boolean {
   const s = parseFieldText(m.text);
   if (s === null) return false;
   if (s.kind === 'site') return m.claimedAt === status.site?.at;
+  if (s.kind === 'roll') return s.id === status.roll?.id;
+  if (s.kind === 'checkIn' || s.kind === 'tripEnd') {
+    const last = status.lastCheckIn.get(m.authorPeerId.toLowerCase());
+    if (last?.at === m.claimedAt) return true;
+    return s.kind === 'checkIn' && s.rollId !== null && s.rollId === status.roll?.id;
+  }
   return s.kind === 'trip' && status.trips.some((t) => t.id === s.id);
 }
 
@@ -68,7 +77,7 @@ export class FieldWatcher {
   private readonly deps: FieldWatcherDeps;
   private running: Promise<void> | null = null;
   private again = false;
-  /** Site info and trips from before the newest FIELD_WINDOW messages. */
+  /** What still counts from before the newest FIELD_WINDOW messages. */
   private older: { team: string; at: number; messages: PublicTimelineMessage[] } | null = null;
   private status: FieldStatus | null = null;
 
@@ -130,11 +139,11 @@ export class FieldWatcher {
   }
 
   private publish(messages: PublicTimelineMessage[], members: FieldMember[]): FieldStatus {
-    const status = deriveFieldStatus(messages, members, this.deps.nowSec());
+    const now = this.deps.nowSec();
+    const status = deriveFieldStatus(messages, members, now);
     this.status = status;
     this.deps.onStatus(status, members);
-    const selfLeads = members.some((m) => m.isSelf && m.leads);
-    this.deps.onReminders(tripReminders(status.trips, selfLeads));
+    this.deps.onReminders(fieldReminders(status, members, now, this.deps.online()));
     return status;
   }
 
@@ -157,8 +166,9 @@ export class FieldWatcher {
     return roll === null ? Promise.resolve(null) : this.send({ kind: 'rollEnd', id: roll.id });
   }
 
-  public checkIn(state: 'ok' | 'help'): Promise<string | null> {
-    return this.send({ kind: 'checkIn', state, rollId: this.status?.roll?.id ?? null });
+  public checkIn(state: CheckInState): Promise<string | null> {
+    const rollId = state === 'off' ? null : (this.status?.roll?.id ?? null);
+    return this.send({ kind: 'checkIn', state, rollId });
   }
 
   public publishSite(site: SiteInfo): Promise<string | null> {

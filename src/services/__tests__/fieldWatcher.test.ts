@@ -32,6 +32,7 @@ function setup() {
   let reminders: Reminder[] = [];
   const reads: number[] = [];
   let now = 1000;
+  let online = true;
   const add = (text: string) => {
     seq += 1;
     now += 1;
@@ -75,6 +76,7 @@ function setup() {
     onStatus: (s) => {
       status = s;
     },
+    online: () => online,
     onReminders: (r) => {
       reminders = r;
     },
@@ -89,6 +91,9 @@ function setup() {
       now += sec;
     },
     now: () => now,
+    setOnline: (v: boolean) => {
+      online = v;
+    },
     setMain: (m: typeof main) => {
       main = m;
     },
@@ -193,6 +198,37 @@ describe('FieldWatcher (ADR-061)', () => {
     for (let i = 0; i < FIELD_WINDOW + 1; i += 1) fresh.add(`n${i}`);
     await fresh.watcher.refresh();
     expect(fresh.status()?.trips).toEqual([]);
+  });
+
+  it('reminds of the check-in after many messages, until "Off duty" (ADR-064)', async () => {
+    const t = setup();
+    await t.watcher.publishSite({ ...SITE, checkInMin: 30 });
+    expect(t.reminders()).toEqual([]);
+    await t.watcher.checkIn('ok');
+    const due = (t.now() + 1800) * 1000;
+    expect(t.reminders()).toMatchObject([{ atMs: due, title: 'Time to check in' }]);
+    for (let i = 0; i < FIELD_WINDOW + 5; i += 1) t.add(`m${i}`);
+    await t.watcher.refresh();
+    expect(t.reminders()).toMatchObject([{ atMs: due }]);
+    t.setOnline(false);
+    await t.watcher.refresh();
+    expect(t.reminders()).toMatchObject([{ atMs: due }]);
+    await t.watcher.checkIn('off');
+    expect(t.reminders()).toEqual([]);
+    expect(t.status()?.lastCheckIn.get(BOSS.peerIdHex)?.state).toBe('off');
+  });
+
+  it('keeps a running roll call and its answers after many messages', async () => {
+    const t = setup();
+    await t.watcher.startRollCall();
+    await t.watcher.checkIn('help');
+    for (let i = 0; i < FIELD_WINDOW + 5; i += 1) t.add(`m${i}`);
+    await t.watcher.refresh();
+    expect(t.status()?.roll?.answers.get(BOSS.peerIdHex)?.state).toBe('help');
+    await t.watcher.endRollCall();
+    for (let i = 0; i < FIELD_WINDOW + 5; i += 1) t.add(`n${i}`);
+    await t.watcher.refresh();
+    expect(t.status()?.roll).toBeNull();
   });
 
   it('finds a trip that a late sync put behind the newest messages', async () => {

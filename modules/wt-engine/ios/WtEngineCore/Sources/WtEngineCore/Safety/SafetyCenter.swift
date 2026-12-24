@@ -38,6 +38,8 @@ public final class SafetyCenter: @unchecked Sendable {
   private static let messageIds: Int64 = 1_000
   private static let remindersKey = "wt.reminders"
   private static let remindersMax = 32
+  private static let remindersShownKey = "wt.reminders.shown"
+  private static let remindersShownMax = 100
 
   private enum State { case idle, prealarm, triggered }
 
@@ -174,31 +176,44 @@ public final class SafetyCenter: @unchecked Sendable {
   public func cancelMessages() { alerts.remove((0..<Self.messageIds).map { Self.id("msg", $0, Self.messageIds) }) }
 
   /// Due-back reminders (ADR-063, Kotlin twin: ReminderScheduler.kt). `items` is the whole list.
-  /// iOS keeps the ones handed over, so only new ones are scheduled, and each is shown once.
+  /// iOS keeps the ones handed over, so only new ones are scheduled, and each is shown once, also
+  /// when it leaves the list for a while: teammates are left out while this phone is offline.
   public func setReminders(_ args: JsArgs) -> JsMap {
     guard !args.isNull("items") else { return JsValue.err("INVALID_PARAMS") }
     remindersLock.lock()
     defer { remindersLock.unlock() }
-    let known = Set((settings.string(Self.remindersKey) ?? "").split(separator: "\n").map(String.init))
-    var kept: [String] = []
+    // One line each: id, tab, time in ms.
+    var known: [String: Int64] = [:]
+    for line in (settings.string(Self.remindersKey) ?? "").split(separator: "\n") {
+      let parts = line.split(separator: "\t")
+      known[String(parts[0])] = parts.count > 1 ? Int64(parts[1]) ?? 0 : 0
+    }
+    var shown = (settings.string(Self.remindersShownKey) ?? "").split(separator: "\n").map(String.init)
+    let now = wallMs()
+    for (id, at) in known where at <= now && !shown.contains(id) { shown.append(id) }
+    var kept: [String: Int64] = [:]
     for item in args.maps("items").prefix(Self.remindersMax) {
       guard let raw = item.string("id"), let at = item.int("atMs"), let title = item.string("title"),
         let text = item.string("text")
       else { continue }
       let id = "wt.rem." + raw.prefix(64).replacingOccurrences(of: "\n", with: " ")
-      if kept.contains(id) { continue }
-      let (wait, overflow) = at.subtractingReportingOverflow(wallMs())
+        .replacingOccurrences(of: "\t", with: " ")
+      if kept[id] != nil || (known[id] == nil && shown.contains(id)) { continue }
+      let (wait, overflow) = at.subtractingReportingOverflow(now)
       if overflow { continue }
-      if known.contains(id)
+      if known[id] != nil
         || alerts.schedule(
           id: id, inMs: max(0, wait), title: String(title.prefix(80)), text: String(text.prefix(400)))
       {
-        kept.append(id)
+        kept[id] = known[id] ?? at
       }
     }
-    let gone = known.subtracting(kept)
-    if !gone.isEmpty { alerts.remove(Array(gone)) }
-    settings.setString(Self.remindersKey, kept.isEmpty ? nil : kept.joined(separator: "\n"))
+    let gone = known.keys.filter { kept[$0] == nil }
+    if !gone.isEmpty { alerts.remove(gone) }
+    let lines = kept.map { "\($0.key)\t\($0.value)" }.sorted().joined(separator: "\n")
+    settings.setString(Self.remindersKey, lines.isEmpty ? nil : lines)
+    shown = shown.suffix(Self.remindersShownMax)
+    settings.setString(Self.remindersShownKey, shown.isEmpty ? nil : shown.joined(separator: "\n"))
     return JsValue.ok
   }
 

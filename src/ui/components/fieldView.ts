@@ -15,6 +15,7 @@ const STATE_TEXT: Record<HeadcountState, string> = {
   missing: 'No answer',
   late: 'Check-in is late',
   none: 'No check-in yet',
+  off: 'Off duty',
 };
 
 export function headcountRowText(row: HeadcountRow, nowSec: number): string {
@@ -26,7 +27,8 @@ export function headcountTitle(h: Headcount, rollActive: boolean): string {
   const total = h.rows.length;
   const help = h.help > 0 ? ` · ${h.help} ${h.help === 1 ? 'needs' : 'need'} help` : '';
   if (rollActive) return `${h.ok + h.help} of ${total} answered${help}`;
-  return `${h.ok} of ${total} OK${h.open > 0 ? ` · ${h.open} late` : ''}${help}`;
+  const off = h.off > 0 ? ` · ${h.off} off duty` : '';
+  return `${h.ok} of ${total} OK${h.open > 0 ? ` · ${h.open} late` : ''}${help}${off}`;
 }
 
 /** What the talk screen asks this phone's user, if anything. */
@@ -39,6 +41,8 @@ export function fieldPrompt(input: {
   lateTrip: { place: string } | null;
   /** Seconds since the own last check-in, null when never. */
   sinceCheckInSec: number | null;
+  /** Said "Off duty" since then. */
+  offDuty: boolean;
   checkInMin: number;
   online: boolean;
 }): FieldPrompt {
@@ -46,7 +50,7 @@ export function fieldPrompt(input: {
     return { kind: 'roll', by: input.roll.startedBy };
   }
   if (input.lateTrip !== null) return { kind: 'trip', place: input.lateTrip.place };
-  if (input.roll !== null || !input.online || input.checkInMin <= 0) return null;
+  if (input.roll !== null || !input.online || input.offDuty || input.checkInMin <= 0) return null;
   const { sinceCheckInSec: since } = input;
   return since === null || since > input.checkInMin * 60 ? { kind: 'due' } : null;
 }

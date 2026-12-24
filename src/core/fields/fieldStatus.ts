@@ -116,7 +116,9 @@ export function deriveFieldStatus(
   for (const m of backs) keepNewest(last, m, 'ok');
   for (const { m, s } of checkIns) {
     keepNewest(last, m, s.state);
-    if (active !== null && s.rollId === active.id) keepNewest(answers, m, s.state);
+    // Leaving is no answer to "is everybody safe?".
+    if (active !== null && s.rollId === active.id && s.state !== 'off')
+      keepNewest(answers, m, s.state);
   }
   const toCheckIns = (map: Map<string, FieldMessageLike & { state: CheckInState }>) =>
     new Map(Array.from(map, ([k, v]) => [k, { state: v.state, at: v.claimedAt }] as const));
@@ -144,7 +146,7 @@ export function deriveFieldStatus(
   };
 }
 
-export type HeadcountState = 'ok' | 'help' | 'missing' | 'late' | 'none';
+export type HeadcountState = 'ok' | 'help' | 'missing' | 'late' | 'none' | 'off';
 
 export interface HeadcountRow {
   peerIdHex: string;
@@ -160,9 +162,18 @@ export interface Headcount {
   help: number;
   /** Not answered (roll call) or over the check-in time. */
   open: number;
+  /** Said that their shift is over; not asked during a roll call. */
+  off: number;
 }
 
-const ORDER: Record<HeadcountState, number> = { help: 0, missing: 1, late: 2, none: 3, ok: 4 };
+const ORDER: Record<HeadcountState, number> = {
+  help: 0,
+  missing: 1,
+  late: 2,
+  none: 3,
+  ok: 4,
+  off: 5,
+};
 
 /**
  * One row per member, the ones to worry about first. During a roll call only answers to it count;
@@ -180,7 +191,7 @@ export function deriveHeadcount(
     let state: HeadcountState;
     if (c === undefined)
       state = status.roll !== null ? 'missing' : checkInMin > 0 ? 'late' : 'none';
-    else if (c.state === 'help') state = 'help';
+    else if (c.state !== 'ok') state = c.state;
     else if (status.roll === null && checkInMin > 0 && nowSec - c.at > checkInMin * 60)
       state = 'late';
     else state = 'ok';
@@ -192,5 +203,6 @@ export function deriveHeadcount(
     ok: rows.filter((r) => r.state === 'ok').length,
     help: rows.filter((r) => r.state === 'help').length,
     open: rows.filter((r) => r.state === 'missing' || r.state === 'late').length,
+    off: rows.filter((r) => r.state === 'off').length,
   };
 }

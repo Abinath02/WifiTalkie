@@ -43,7 +43,26 @@ export function CheckInButtons({ actions, compact }: { actions: FieldActions; co
   );
 }
 
+/** Ends the check-in reminders until the next "I'm OK" (ADR-064). */
+export function OffDutyButton({ actions }: { actions: FieldActions }) {
+  if (!actions.canLeave) return null;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityHint="No check-in reminders until you tap I'm OK again"
+      disabled={actions.busy}
+      onPress={() => void actions.run(() => fieldWatcher.checkIn('off'))}
+      style={({ pressed }) => [styles.off, (pressed || actions.busy) && styles.pressed]}
+      testID="checkin-off"
+    >
+      <Text style={styles.offText}>Off duty: stop the reminders</Text>
+    </Pressable>
+  );
+}
+
 const styles = StyleSheet.create({
+  off: { minHeight: 44, justifyContent: 'center', alignItems: 'center' },
+  offText: { ...typography.caption, fontWeight: '700', color: colors.textSecondary },
   compact: { minHeight: 44 },
   row: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.sm },
   btn: {
