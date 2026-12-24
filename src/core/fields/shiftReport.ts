@@ -87,9 +87,10 @@ export function shiftReport(input: ShiftReportInput): string {
     nowSec
   );
   const named = (state: HeadcountState) =>
-    count.rows
-      .filter((r) => r.state === state)
-      .map((r) => (r.at === null ? r.name : `${r.name} (${clock(r.at)})`));
+    count.rows.flatMap((r) =>
+      r.state === state && r.at !== null ? [`${r.name} (${clock(r.at)})`] : []
+    );
+  const never = count.rows.filter((r) => r.at === null).map((r) => r.name);
   const group = (label: string, list: string[]) =>
     list.length === 0 ? [] : [`${label}: ${list.join(', ')}`];
   const note = cleanField(input.note, REPORT_NOTE_MAX, true);
@@ -110,7 +111,7 @@ export function shiftReport(input: ShiftReportInput): string {
       ...group('Need help', named('help')),
       ...group('OK', named('ok')),
       ...group('Late', named('late')),
-      ...group('Never checked in', named('none')),
+      ...group('Never checked in', never),
       ...group('Off duty', named('off')),
     ]),
     ...section(`SOS and calls for help: ${alarms.length}`, alarms),

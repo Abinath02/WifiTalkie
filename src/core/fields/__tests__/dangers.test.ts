@@ -228,6 +228,22 @@ describe('shift report', () => {
     expect(text).not.toContain('too many messages');
   });
 
+  it('keeps "late" and "never checked in" apart', () => {
+    const site = {
+      field: null,
+      emergencyPhone: '',
+      meetingPoint: '',
+      medical: '',
+      notes: '',
+      checkInMin: 30,
+    };
+    const text = make([
+      msg(BOSS, T0, encodeFieldText({ kind: 'site', site })),
+      msg(RAVI, T0 + 60, encodeFieldText({ kind: 'checkIn', state: 'ok', rollId: null })),
+    ]);
+    expect(text).toContain('- Late: Ravi (06:01)\n- Never checked in: Boss, Kumar\n');
+  });
+
   it('says so when nothing happened, and when messages are missing', () => {
     const text = make([], '', true);
     expect(text).toContain('Open dangers: 0\n\nDangers that are over: 0\n\nStill out: 0 people');

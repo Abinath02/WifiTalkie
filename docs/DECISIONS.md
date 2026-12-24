@@ -1447,5 +1447,8 @@ Running record of significant architectural, tooling, and platform decisions.
   - After a restart the app looks back 2000 messages. An older open danger is then missing from the board.
   - The report reads the main channel only, and at most about 2000 messages. It says so when that was not enough.
 - **Tests**:
-  - jest 541/541: forged and broken markers, who may close, order and clocks, places, 2000 newer messages, the report, both screens. No Kotlin or Swift code changed.
-- **Not verified**: on a phone. An iPhone.
+  - jest 542/542: forged and broken markers, who may close, order and clocks, places, 2000 newer messages, the report, both screens. No Kotlin or Swift code changed.
+  - Galaxy A16, release build, one phone without Wi-Fi: report a danger, see it after a restart of the app, the warning while planning a trip to "shaft_2_east", "There now" on the board, "Keep out" on the talk screen, closing with two taps, the report with a note.
+- **Not verified**:
+  - Between two phones. Dangers use the same signed chat entries as trips, which were tested between two phones (ADR-063).
+  - Sending the report with the share sheet. An iPhone.
