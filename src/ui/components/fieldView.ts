@@ -1,6 +1,8 @@
 import {
+  dangersAt,
   formatClock,
   isLate,
+  type Danger,
   type Headcount,
   type HeadcountRow,
   type HeadcountState,
@@ -74,6 +76,23 @@ export function tripRowText(t: Trip, nowSec: number): string {
   return isLate(t, nowSec)
     ? `late by ${formatDuration(Math.max(1, Math.floor((nowSec - t.backAt) / 60)))}${group}`
     : `back by ${formatClock(t.backAt, nowSec)}${group}`;
+}
+
+/** "just now", "20 min ago", "5 h ago", "3 days ago". */
+export function dangerAge(atSec: number, nowSec: number): string {
+  const days = Math.floor((nowSec - atSec) / 86_400);
+  return days < 2 ? formatAgo(atSec, nowSec) : `${days} days ago`;
+}
+
+export function dangerBoardTitle(dangers: readonly Danger[]): string {
+  if (dangers.length === 0) return 'No open dangers reported';
+  const stop = dangers.filter((d) => d.level === 'stop').length;
+  return `${dangers.length} open${stop > 0 ? ` · ${stop} keep out` : ''}`;
+}
+
+/** "Keep out" dangers for this person: of the whole site, or where their open trip goes. */
+export function dangersForSelf(dangers: readonly Danger[], ownTrip: Trip | null): Danger[] {
+  return dangersAt(dangers, ownTrip?.place ?? '').filter((d) => d.level === 'stop');
 }
 
 /** "tel:" link for the emergency number, or null when it holds no number. */

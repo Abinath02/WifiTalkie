@@ -1427,3 +1427,29 @@ Running record of significant architectural, tooling, and platform decisions.
 - **Not verified**:
   - A real restart of a phone. Android lists the receiver for it, and the same code ran after an update.
   - Lateness on battery in deep sleep. An iPhone.
+
+## ADR-065: Danger Board and Shift Report (`ios-danger-board`)
+
+- **Context**: The site info has one text about dangers, and only leaders write it (ADR-061). The person who sees loose rock or smells gas could only say so in the chat, where it scrolls away. Whoever goes there two hours later does not know. Shifts also hand over by memory.
+- **Decision**:
+  - **Anyone can report a danger**: what, where, and "Take care" or "Keep out". Every field has its usual dangers to tap, so gloves are enough for most of it. No place means the whole site.
+  - **Dangers are chat entries**, like trips: `danger:<id>:<care|stop>:<base64url JSON [what, place]>` and `safe:<id>`. Signed, encrypted and synced with no protocol change. An older app shows them as text.
+  - **Only the reporter or a leader can say that a danger is over.** Every phone checks that itself. A member cannot open a place that a leader has closed, and cannot replace the report of someone else.
+  - **The board works together with the trips** (ADR-063). Whoever plans a trip to that place sees the danger before leaving. The board shows who is there now. A person who is out at a "Keep out" place sees it on the talk screen, above everything else in that card.
+  - **Places are compared by whole words**, without capitals and punctuation: "Level 3" fits "level 3, north" but not "Level 30".
+  - **A danger does not end by itself.** It stays until someone closes it, and shows its age.
+  - **Shift report** for leaders: open dangers, dangers that are over, who is still out, the last check-ins, SOS and calls for help, and a note for the next shift, for the last 8, 12 or 24 hours. It is made on the phone from the chat log and is plain text to share or copy. The card says that WifiTalkie does not protect it after that.
+- **Limits**:
+  - An empty board does not mean that a place is safe. The card says so.
+  - A place in another spelling or language is not recognised. The board still shows the danger.
+  - A danger raises no siren. In the background it comes as a normal chat notification.
+  - A leader's "is over" counts only while that person is a leader in the team. After they get a new login card (ADR-062) or are removed, a danger that they closed for someone else is open again, until a leader closes it once more.
+  - After a restart the app looks back 2000 messages. An older open danger is then missing from the board.
+  - The report reads the main channel only, and at most about 2000 messages. It says so when that was not enough.
+- **Tests**:
+  - jest 542/542: forged and broken markers, who may close, order and clocks, places, 2000 newer messages, the report, both screens. No Kotlin or Swift code changed.
+  - Galaxy A16, release build, one phone without Wi-Fi: report a danger, see it after a restart of the app, the warning while planning a trip to "shaft_2_east", "There now" on the board, "Keep out" on the talk screen, closing with two taps, the report with a note.
+  - Galaxy A21s (member) and A16 (leader) on one Wi-Fi: dangers reach the other phone both ways, also as a notification in the background. The leader sees that the member is there now, the member sees "Keep out" on the talk screen and has no button to close it. Two dangers that the leader closed while the app on the A21s was stopped were gone there about a minute after it went online again.
+  - `smoke-2phones.ps1` passed.
+- **Not verified**:
+  - Sending the report with the share sheet. An iPhone. Use by a real team.

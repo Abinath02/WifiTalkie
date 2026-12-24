@@ -43,6 +43,8 @@ The role is the one a person usually needs in the team. The answer to the job qu
 | Headcount and roll call: "I'm OK", "Need help", who has not answered                        | Guide → Today and the talk screen                 |
 | Check-in reminders: the person when it is due, leaders 10 minutes later, until "Off duty"   | the check-in time is part of the site info        |
 | In/out board: who is below, at sea or on a path, how many people, back by when, who is late | Guide → Today; reminders also with the app closed |
+| Danger board: what is dangerous, where, "Keep out" or "Take care", and who is there now     | Guide → Today; also when a trip there is planned  |
+| Shift report for leaders: dangers, who is out, SOS, notes for the next shift                | Guide → Today, share or copy                      |
 | Tools: lightning, daylight, heat, cold and wind; the field's own first                      | Guide → Tools                                     |
 | Checklist before the work, can be sent to the team                                          | Guide → Today                                     |
 | First aid cards, the field's own first                                                      | Guide → First aid                                 |
@@ -79,7 +81,7 @@ First aid cards name their source and link to it.
 - **Cold water**: the "1-10-1" rule is common but disputed, so the app does not use it.
 - **Snake bites**: no tight tourniquet (WHO), although many people still learn it.
 
-**General knowledge, not taken from a page that was read**: the checklists, the quick messages, the list of actors and what they do, most of the "main dangers" notes, the Wi-Fi reach figures, and the warning that normal phones are not explosion-proof.
+**General knowledge, not taken from a page that was read**: the checklists, the quick messages, the usual dangers of the danger board, the list of actors and what they do, most of the "main dangers" notes, the Wi-Fi reach figures, and the warning that normal phones are not explosion-proof.
 
 ## 5. Before real use
 

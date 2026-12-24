@@ -254,6 +254,37 @@ describe('FieldWatcher (ADR-061)', () => {
     expect(t.reminders()).toHaveLength(1);
   });
 
+  it('warns of a danger, keeps it after many messages, and closes it (ADR-065)', async () => {
+    const t = setup();
+    expect(await t.watcher.reportDanger('  ', 'Shaft 2', 'stop')).toBe('Say what is dangerous.');
+    expect(await t.watcher.reportDanger('Gas', 'Shaft 2', 'stop')).toBeNull();
+    for (let i = 0; i < FIELD_DEEP_WINDOW + 5; i += 1) t.add(`m${i}`);
+    await t.watcher.refresh();
+    t.wait(FIELD_DEEP_EVERY_SEC + 1);
+    await t.watcher.refresh();
+    expect(t.status()?.dangers).toMatchObject([{ what: 'Gas', place: 'Shaft 2', level: 'stop' }]);
+    expect(await t.watcher.report(8, '')).toContain('KEEP OUT: Gas · Shaft 2');
+    expect(await t.watcher.endDanger('0000000a')).toBeNull();
+    expect(t.status()?.dangers).toEqual([]);
+    expect(await t.watcher.endDanger('0000000a')).toBeNull();
+    expect(await t.watcher.report(8, '')).toContain('Danger is over: Gas · Shaft 2');
+  });
+
+  it('reads only the time of the report, and says when that was too much', async () => {
+    const t = setup();
+    for (let i = 0; i < FIELD_WINDOW * 3; i += 1) t.add(`m${i}`);
+    t.wait(9 * 3600);
+    t.add('now');
+    await t.watcher.refresh();
+    t.reads.length = 0;
+    expect(await t.watcher.report(8, 'Pump 4 is off')).toContain('Pump 4 is off');
+    expect(t.reads).toEqual([0, 0]);
+    for (let i = 0; i < FIELD_DEEP_WINDOW + 5; i += 1) t.add(`n${i}`);
+    expect(await t.watcher.report(8, '')).toContain('too many messages');
+    t.setMain(null);
+    expect(await t.watcher.report(8, '')).toBeNull();
+  });
+
   it('says when a text is too long', async () => {
     const t = setup();
     expect(await t.watcher.publishSite({ ...SITE, notes: 'FAIL' })).toBe('That text is too long.');

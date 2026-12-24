@@ -1,10 +1,13 @@
 import { MemberRole } from '../core/identity';
 import {
+  dangerText,
   deriveFieldStatus,
   encodeFieldText,
   fieldReminders,
   parseFieldText,
+  shiftReport,
   type CheckInState,
+  type DangerLevel,
   type FieldMember,
   type FieldSignal,
   type FieldStatus,
@@ -66,11 +69,13 @@ function stillNeeded(m: PublicTimelineMessage, status: FieldStatus): boolean {
     if (last?.at === m.claimedAt) return true;
     return s.kind === 'checkIn' && s.rollId !== null && s.rollId === status.roll?.id;
   }
+  if (s.kind === 'danger') return status.dangers.some((d) => d.id === s.id);
   return s.kind === 'trip' && status.trips.some((t) => t.id === s.id);
 }
 
 /**
- * Reads roll calls, check-ins, trips and site info from the main channel's log (ADR-061) and sends them.
+ * Reads roll calls, check-ins, trips, dangers and site info from the main channel's log (ADR-061) and
+ * sends them.
  * Checks are coalesced, one at a time.
  */
 export class FieldWatcher {
@@ -201,5 +206,45 @@ export class FieldWatcher {
         ? { kind: 'tripEnd', id: t.id, own: true }
         : { kind: 'tripEnd', id: t.id, own: false, who: t.name }
     );
+  }
+
+  /** Warns the team (ADR-065). An empty place means the whole site. */
+  public reportDanger(what: string, place: string, level: DangerLevel): Promise<string | null> {
+    if (what.trim() === '') return Promise.resolve('Say what is dangerous.');
+    return this.send({ kind: 'danger', id: this.deps.randomId(), what, place, level });
+  }
+
+  /** The danger is over. Other phones accept it from the reporter and from leaders. */
+  public endDanger(id: string): Promise<string | null> {
+    const d = this.status?.dangers.find((x) => x.id === id);
+    if (d === undefined) return Promise.resolve(null);
+    return this.send({ kind: 'dangerEnd', id, text: dangerText(d) });
+  }
+
+  /** What happened in the last hours, as plain text (ADR-065). Null without a team. */
+  public async report(hours: number, note: string): Promise<string | null> {
+    await this.refresh();
+    const main = await this.deps.main();
+    if (main === null || this.status === null) return null;
+    const nowSec = this.deps.nowSec();
+    const fromSec = nowSec - hours * 3600;
+    const messages: PublicTimelineMessage[] = [];
+    let cursor: PublicTimelinePage['nextCursor'] | undefined;
+    let cut = false;
+    for (;;) {
+      const page = await this.deps.timeline(main.roomId, cursor, FIELD_WINDOW);
+      if (!page.ok) throw new Error('Messages could not be read');
+      messages.push(...page.value.messages);
+      const last = page.value.messages.at(-1);
+      const next = page.value.nextCursor;
+      if (next === null || last === undefined || last.claimedAt < fromSec) break;
+      if (messages.length >= FIELD_DEEP_WINDOW) {
+        cut = true;
+        break;
+      }
+      cursor = next;
+    }
+    const members = (await this.deps.members()).map(toFieldMember);
+    return shiftReport({ messages, members, status: this.status, fromSec, nowSec, note, cut });
   }
 }

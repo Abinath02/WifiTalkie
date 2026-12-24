@@ -1,3 +1,4 @@
+import { EMPTY_DANGERS, deriveDangers, openDangers, type Danger } from './dangers';
 import { EMPTY_TRIPS, deriveTrips, type Trip } from './trips';
 import { parseFieldText, type CheckInState, type FieldSignal, type SiteInfo } from './fieldText';
 
@@ -44,6 +45,8 @@ export interface FieldStatus {
   site: SiteRecord | null;
   /** Who is out (ADR-063). */
   trips: readonly Trip[];
+  /** What is dangerous now (ADR-065). */
+  dangers: readonly Danger[];
 }
 
 export const EMPTY_FIELD_STATUS: FieldStatus = {
@@ -51,6 +54,7 @@ export const EMPTY_FIELD_STATUS: FieldStatus = {
   lastCheckIn: new Map(),
   site: null,
   trips: EMPTY_TRIPS,
+  dangers: EMPTY_DANGERS,
 };
 
 function newerThan(a: FieldMessageLike, b: FieldMessageLike): boolean {
@@ -85,7 +89,8 @@ export function deriveFieldStatus(
       if (s.own) backs.push(m);
       continue;
     }
-    if (s.kind === 'trip') continue; // deriveTrips reads it
+    // deriveTrips and deriveDangers read these.
+    if (s.kind === 'trip' || s.kind === 'danger' || s.kind === 'dangerEnd') continue;
     if (!leaders.has(m.authorPeerId.toLowerCase())) continue;
     if (s.kind === 'rollEnd') ended.add(s.id);
     else if (s.kind === 'roll') {
@@ -143,6 +148,7 @@ export function deriveFieldStatus(
             at: site.m.claimedAt,
           },
     trips: deriveTrips(messages, members, nowSec),
+    dangers: openDangers(deriveDangers(messages, members)),
   };
 }
 
