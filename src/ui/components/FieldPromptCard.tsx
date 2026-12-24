@@ -3,11 +3,12 @@ import { StyleSheet, Text, View } from 'react-native';
 
 import { theme } from '../theme';
 import { CheckInButtons } from './CheckInButtons';
+import { TripButtons } from './TripBoardCard';
 import { useFieldActions } from './useFieldActions';
 
 const { colors, spacing, radii, typography } = theme;
 
-/** On the talk screen: a running roll call, or a check-in that is due (ADR-061). */
+/** On the talk screen: a running roll call, or a check-in or return that is due (ADR-061, ADR-063). */
 export function FieldPromptCard() {
   const actions = useFieldActions();
   const { prompt, error } = actions;
@@ -15,9 +16,17 @@ export function FieldPromptCard() {
   return (
     <View style={styles.card} testID="field-prompt">
       <Text style={styles.title}>
-        {prompt?.kind === 'roll' ? `📋 Roll call from ${prompt.by}` : 'Time to check in'}
+        {prompt?.kind === 'roll'
+          ? `📋 Roll call from ${prompt.by}`
+          : prompt?.kind === 'trip'
+            ? `Are you back${prompt.place ? ` from ${prompt.place}` : ''}?`
+            : 'Time to check in'}
       </Text>
-      <CheckInButtons actions={actions} compact />
+      {prompt?.kind === 'trip' ? (
+        <TripButtons actions={actions} compact />
+      ) : (
+        <CheckInButtons actions={actions} compact />
+      )}
       {error ? <Text style={styles.error}>{error}</Text> : null}
     </View>
   );

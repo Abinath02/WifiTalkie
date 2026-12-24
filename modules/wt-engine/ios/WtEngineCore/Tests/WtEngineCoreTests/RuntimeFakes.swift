@@ -422,11 +422,25 @@ final class FakeAlerts: AlertPoster {
   }
   var allowed = true
   var shown: [String: Alert] = [:]
+  var planned: [String: Int64] = [:]
+  var schedules = 0
   func post(id: String, kind: AlertKind, title: String, text: String) -> Bool {
     if allowed { shown[id] = Alert(kind: kind, title: title, text: text) }
     return allowed
   }
-  func remove(_ ids: [String]) { for i in ids { shown.removeValue(forKey: i) } }
+  func schedule(id: String, inMs: Int64, title: String, text: String) -> Bool {
+    if allowed {
+      planned[id] = inMs
+      schedules += 1
+    }
+    return allowed
+  }
+  func remove(_ ids: [String]) {
+    for i in ids {
+      shown.removeValue(forKey: i)
+      planned.removeValue(forKey: i)
+    }
+  }
 }
 
 /// The console's listeners and page. `browse` is a browser on the same Wi-Fi.

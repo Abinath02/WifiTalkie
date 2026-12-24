@@ -24,6 +24,10 @@
       android:name="com.abinath.wifitalkie.wtengine.engine.android.EngineService"
       android:exported="false"
       android:foregroundServiceType="microphone" />
+    <!-- Due-back reminders after the app was closed (ADR-063). -->
+    <receiver
+      android:name="com.abinath.wifitalkie.wtengine.engine.android.safety.ReminderReceiver"
+      android:exported="false" />
     <!-- Share copies of received files with other apps (ADR-044). -->
     <provider
       android:name="com.abinath.wifitalkie.wtengine.engine.android.files.WtBlobFileProvider"

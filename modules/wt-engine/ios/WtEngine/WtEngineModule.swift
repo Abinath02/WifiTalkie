@@ -488,6 +488,11 @@ public final class WtEngineModule: Module {
       self.engine.safety.cancelMessages()
       return true
     }
+
+    // Due-back reminders (ADR-063). Replaces the whole list. Text is chat content.
+    AsyncFunction("setReminders") { (params: [String: Any], promise: Promise) in
+      promise.resolve(self.engine.safety.setReminders(JsArgs(params)))
+    }
   }
 
   private func unsubscribeAll() {

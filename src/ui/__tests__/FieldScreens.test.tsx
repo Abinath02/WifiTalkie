@@ -1,9 +1,12 @@
 import React from 'react';
 import { fireEvent, render, waitFor } from '@testing-library/react-native';
 
-import { defaultSetup, EMPTY_FIELD_STATUS } from '../../core/fields';
+import { defaultSetup, EMPTY_FIELD_STATUS, type Trip } from '../../core/fields';
 import { useFieldStore } from '../../state/useFieldStore';
 import { useIdentityStore } from '../../state/useIdentityStore';
+import { useMapStore } from '../../state/useMapStore';
+import { useStormStore } from '../../state/useStormStore';
+import { FieldPromptCard } from '../components/FieldPromptCard';
 import { GuideScreen } from '../screens/GuideScreen';
 import { SetupScreen } from '../screens/SetupScreen';
 
@@ -53,6 +56,9 @@ const mockWatcher = {
   startRollCall: jest.fn(async () => null),
   endRollCall: jest.fn(async () => null),
   publishSite: jest.fn(async () => null),
+  startTrip: jest.fn(async () => null),
+  extendTrip: jest.fn(async () => null),
+  endTrip: jest.fn(async () => null),
 };
 jest.mock('../../services/linkSyncInstance', () => ({
   get fieldWatcher() {
@@ -83,6 +89,9 @@ beforeEach(() => {
     members: [],
   });
   useIdentityStore.setState({ publicState: null });
+  useMapStore.setState({ own: null, team: [] });
+  useStormStore.getState().clear();
+  jest.clearAllMocks();
 });
 
 describe('first-time questions screen', () => {
@@ -173,5 +182,139 @@ describe('guide screen', () => {
     const member = await render(<GuideScreen />);
     expect(member.queryByTestId('headcount-roll')).toBeNull();
     expect(member.queryByTestId('site-edit')).toBeNull();
+  });
+});
+
+describe('in/out board (ADR-063)', () => {
+  const boss = { peerIdHex: 'aa', name: 'Boss', isSelf: true, leads: true };
+  const now = () => Math.floor(Date.now() / 1000);
+  const trip = (over: Partial<Trip>): Trip => ({
+    id: '0000000a',
+    peerIdHex: 'bb',
+    name: 'Ravi',
+    isSelf: false,
+    place: 'Level 3',
+    people: 2,
+    startedAt: now() - 7200,
+    backAt: now() + 3600,
+    ...over,
+  });
+  const withTrips = (trips: Trip[], leads = true) => {
+    useIdentityStore.setState({ publicState: { status: 'admin' } as never });
+    useFieldStore.setState({
+      setup: defaultSetup('mine'),
+      members: [{ ...boss, leads }],
+      status: { ...EMPTY_FIELD_STATUS, trips },
+    });
+  };
+
+  it('is not there without a team', async () => {
+    const ui = await render(<GuideScreen />);
+    expect(ui.queryByTestId('trip-card')).toBeNull();
+  });
+
+  it('sends place, people and return time', async () => {
+    withTrips([]);
+    const ui = await render(<GuideScreen />);
+    expect(ui.getByText('Who is below')).toBeTruthy();
+    expect(ui.getByTestId('trip-summary').props.children).toBe('Nobody');
+    await fireEvent.press(ui.getByTestId('trip-open'));
+    await fireEvent.changeText(ui.getByTestId('trip-place'), 'Level 5');
+    await fireEvent.press(ui.getByTestId('trip-people-minus-1'));
+    await fireEvent.press(ui.getByTestId('trip-people-plus-1'));
+    await fireEvent.press(ui.getByTestId('trip-people-plus-1'));
+    await fireEvent.press(ui.getByTestId('trip-min-60'));
+    const before = now();
+    await fireEvent.press(ui.getByTestId('trip-start'));
+    expect(mockWatcher.startTrip).toHaveBeenCalledTimes(1);
+    const [place, people, backAt] = mockWatcher.startTrip.mock.calls[0] as unknown as [
+      string,
+      number,
+      number,
+    ];
+    expect([place, people]).toEqual(['Level 5', 3]);
+    expect(backAt - before - 3600).toBeLessThanOrEqual(2);
+    await waitFor(() => expect(ui.queryByTestId('trip-start')).toBeNull());
+
+    // The next trip starts empty.
+    await fireEvent.press(ui.getByTestId('trip-open'));
+    expect(ui.getByTestId('trip-place').props.value).toBe('');
+    expect(ui.getByTestId('trip-people-value').props.children).toBe('1');
+  });
+
+  it('a leader closes the trip of someone else with two taps, a member cannot', async () => {
+    withTrips([trip({ backAt: now() - 600 })]);
+    const ui = await render(<GuideScreen />);
+    expect(ui.getByTestId('trip-summary').props.children).toBe('2 people · 1 late');
+    expect(ui.getByText(/late by 10 min/)).toBeTruthy();
+    await fireEvent.press(ui.getByTestId('trip-close-0000000a'));
+    expect(mockWatcher.endTrip).not.toHaveBeenCalled();
+    await fireEvent.press(ui.getByTestId('trip-close-0000000a'));
+    expect(mockWatcher.endTrip).toHaveBeenCalledWith('0000000a');
+    await ui.unmount();
+    withTrips([trip({})], false);
+    const member = await render(<GuideScreen />);
+    expect(member.getByTestId('trip-0000000a')).toBeTruthy();
+    expect(member.queryByTestId('trip-close-0000000a')).toBeNull();
+  });
+
+  it('asks on the talk screen when the own trip is late', async () => {
+    withTrips([trip({ isSelf: true, backAt: now() + 60 })]);
+    const early = await render(<FieldPromptCard />);
+    expect(early.queryByTestId('field-prompt')).toBeNull();
+    await early.unmount();
+    withTrips([trip({ isSelf: true, backAt: now() - 60 })]);
+    const ui = await render(<FieldPromptCard />);
+    expect(ui.getByText('Are you back from Level 3?')).toBeTruthy();
+    await fireEvent.press(ui.getByTestId('trip-more'));
+    expect(mockWatcher.extendTrip).toHaveBeenCalledWith(30);
+    await fireEvent.press(ui.getByTestId('trip-back'));
+    expect(mockWatcher.endTrip).toHaveBeenCalledWith();
+  });
+});
+
+describe('tools (ADR-063)', () => {
+  const open = async () => {
+    const ui = await render(<GuideScreen />);
+    await fireEvent.press(ui.getByTestId('guide-tab-tools'));
+    return ui;
+  };
+
+  it('works out heat and cold from the buttons', async () => {
+    const ui = await open();
+    expect(ui.getByText('Feels like 37 °C (99 °F)')).toBeTruthy();
+    await fireEvent.press(ui.getByTestId('heat-temp-plus-5'));
+    expect(ui.getByText(/Danger: heatstroke/)).toBeTruthy();
+    for (let i = 0; i < 4; i += 1) await fireEvent.press(ui.getByTestId('cold-temp-minus-5'));
+    await fireEvent.press(ui.getByTestId('cold-wind-70'));
+    expect(ui.getByText(/Skin freezes in/)).toBeTruthy();
+    await fireEvent.press(ui.getByTestId('cold-wind-0'));
+    expect(ui.getByText('Feels like -30 °C (-22 °F)')).toBeTruthy();
+  });
+
+  it('measures lightning, and keeps the wait when the tab changes', async () => {
+    const ui = await open();
+    await fireEvent.press(ui.getByTestId('storm-flash'));
+    useStormStore.setState({ flashMs: Date.now() - 9000 });
+    await fireEvent.press(ui.getByTestId('storm-thunder'));
+    expect(ui.getByText('Lightning, about 3 km away')).toBeTruthy();
+    expect(ui.queryByTestId('storm-share')).toBeNull(); // no team
+    await fireEvent.press(ui.getByTestId('guide-tab-today'));
+    await fireEvent.press(ui.getByTestId('guide-tab-tools'));
+    expect(ui.getByText(/Go into a solid building/)).toBeTruthy();
+    await fireEvent.press(ui.getByTestId('storm-reset'));
+    expect(ui.queryByTestId('storm-result')).toBeNull();
+    // Thunder without a flash still starts the wait.
+    await fireEvent.press(ui.getByTestId('storm-thunder'));
+    expect(ui.getByTestId('storm-result')).toBeTruthy();
+  });
+
+  it('needs a position for the daylight', async () => {
+    const ui = await open();
+    expect(ui.getByTestId('daylight-none')).toBeTruthy();
+    await ui.unmount();
+    useMapStore.setState({ own: { lat: 7, lon: 80, accuracyM: 5, atMs: 0 } as never });
+    const located = await open();
+    expect(located.getByTestId('daylight-result')).toBeTruthy();
   });
 });

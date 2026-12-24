@@ -42,6 +42,7 @@ import WtEngineModule, {
   type EngineBlackboxList,
   type EngineBlackboxPlaybackState,
   type EngineMapFile,
+  type EngineReminder,
   type EngineMapImportResult,
   type EngineMapPrefs,
   type EngineBlobImportResult,
@@ -1134,6 +1135,25 @@ export async function postMessageNotification(params: {
     return await WtEngineModule.postMessageNotification(params);
   } catch {
     log.error('postMessageNotification threw');
+    return { ok: false, reason: 'NOTIFY_FAILED' };
+  }
+}
+
+let lastReminders: string | null = null;
+
+/** Replaces the planned notifications (ADR-063). Called on every message, so equal lists stop here. */
+export async function setReminders(items: EngineReminder[]): Promise<EngineNetActionResult> {
+  if (!WtEngineModule || typeof WtEngineModule.setReminders !== 'function') {
+    return { ok: false, reason: 'MODULE_UNAVAILABLE' };
+  }
+  const key = JSON.stringify(items);
+  if (key === lastReminders) return { ok: true };
+  lastReminders = key;
+  try {
+    return await WtEngineModule.setReminders({ items });
+  } catch {
+    lastReminders = null;
+    log.error('setReminders threw');
     return { ok: false, reason: 'NOTIFY_FAILED' };
   }
 }

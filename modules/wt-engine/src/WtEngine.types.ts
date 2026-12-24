@@ -363,6 +363,14 @@ export interface EngineBlackboxPlaybackState {
   durationMs: number;
 }
 
+/** A notification for a later time (ADR-063). The id changes when the time does. */
+export interface EngineReminder {
+  id: string;
+  atMs: number;
+  title: string;
+  text: string;
+}
+
 /** An imported offline map file (ADR-046). */
 export interface EngineMapFile {
   id: string;

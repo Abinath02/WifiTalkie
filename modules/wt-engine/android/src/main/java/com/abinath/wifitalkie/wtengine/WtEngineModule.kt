@@ -10,6 +10,7 @@ import com.abinath.wifitalkie.wtengine.engine.android.NotificationHelper
 import com.abinath.wifitalkie.wtengine.engine.android.WifiInfoReader
 import com.abinath.wifitalkie.wtengine.engine.android.files.BlobImporter
 import com.abinath.wifitalkie.wtengine.engine.core.crypto.Scrypt
+import com.abinath.wifitalkie.wtengine.engine.android.safety.ReminderScheduler
 import com.abinath.wifitalkie.wtengine.engine.android.safety.SafetyNotifications
 import com.abinath.wifitalkie.wtengine.engine.android.audio.BlackboxPlayer
 import com.abinath.wifitalkie.wtengine.engine.android.audio.PttFeedbackOptions
@@ -25,6 +26,7 @@ import com.abinath.wifitalkie.wtengine.engine.core.blackbox.BlackboxStore
 import com.abinath.wifitalkie.wtengine.engine.core.blackbox.BurstDirection
 import com.abinath.wifitalkie.wtengine.engine.core.EngineEvent
 import com.abinath.wifitalkie.wtengine.engine.core.protocol.ProtocolHelpers
+import com.abinath.wifitalkie.wtengine.engine.core.safety.Reminder
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -770,6 +772,26 @@ class WtEngineModule : Module() {
       }
       val posted = NotificationHelper.postMessage(context, key, title.take(80), text.take(400))
       promise.resolve(if (posted) mapOf("ok" to true) else mapOf("ok" to false, "reason" to "NOTIFICATIONS_OFF"))
+    }
+
+    // Due-back reminders (ADR-063). Replaces the whole list. Text is chat content.
+    AsyncFunction("setReminders") { params: Map<String, Any?>, promise: Promise ->
+      val context = appContext.reactContext
+      val items = params["items"] as? List<*>
+      if (context == null || items == null) {
+        promise.resolve(mapOf("ok" to false, "reason" to "INVALID_PARAMS"))
+        return@AsyncFunction
+      }
+      val list = items.mapNotNull { item ->
+        val m = item as? Map<*, *> ?: return@mapNotNull null
+        val id = m["id"] as? String ?: return@mapNotNull null
+        val atMs = (m["atMs"] as? Number)?.toLong() ?: return@mapNotNull null
+        val title = m["title"] as? String ?: return@mapNotNull null
+        val text = m["text"] as? String ?: return@mapNotNull null
+        Reminder(id.take(64), atMs, title.take(80), text.take(400))
+      }
+      ReminderScheduler.set(context, list)
+      promise.resolve(mapOf("ok" to true))
     }
 
     Function("cancelMessageNotifications") {

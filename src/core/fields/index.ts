@@ -4,4 +4,6 @@ export * from './firstAid';
 export * from './profiles';
 export * from './setup';
 export * from './sosLight';
+export * from './trips';
 export * from './types';
+export * from './weather';

@@ -41,6 +41,7 @@ export type {
   EngineBlackboxList,
   EngineBlackboxPlaybackState,
   EngineMapFile,
+  EngineReminder,
   EngineMapImportResult,
   EngineMapPrefs,
   EngineBlobImportResult,

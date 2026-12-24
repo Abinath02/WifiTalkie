@@ -1,6 +1,11 @@
-import { encodeFieldText, type FieldStatus, type SiteInfo } from '../../core/fields';
+import { encodeFieldText, type FieldStatus, type Reminder, type SiteInfo } from '../../core/fields';
 import type { PublicMember, PublicTimelineMessage } from '../chat';
-import { FIELD_DEEP_WINDOW, FIELD_WINDOW, FieldWatcher } from '../fieldWatcher';
+import {
+  FIELD_DEEP_EVERY_SEC,
+  FIELD_DEEP_WINDOW,
+  FIELD_WINDOW,
+  FieldWatcher,
+} from '../fieldWatcher';
 
 const BOSS: PublicMember = {
   peerIdHex: 'aa'.repeat(32),
@@ -22,8 +27,9 @@ function setup() {
   /** Newest first, like the real timeline. */
   let log: PublicTimelineMessage[] = [];
   let seq = 0;
-  let main: { roomId: number; teamId: string } | null = { roomId: 1, teamId: 't1' };
+  let main: { roomId: number; teamId: string } | null | 'broken' = { roomId: 1, teamId: 't1' };
   let status: FieldStatus | null = null;
+  let reminders: Reminder[] = [];
   const reads: number[] = [];
   let now = 1000;
   const add = (text: string) => {
@@ -43,7 +49,10 @@ function setup() {
     return m;
   };
   const watcher = new FieldWatcher({
-    main: async () => main,
+    main: async () => {
+      if (main === 'broken') throw new Error('key store');
+      return main;
+    },
     timeline: async (_room, cursor, limit) => {
       const from = cursor == null ? 0 : (cursor as unknown as { at: number }).at;
       reads.push(from);
@@ -66,14 +75,26 @@ function setup() {
     onStatus: (s) => {
       status = s;
     },
+    onReminders: (r) => {
+      reminders = r;
+    },
   });
   return {
     watcher,
     add,
     reads,
     status: () => status as FieldStatus | null,
+    reminders: () => reminders,
+    wait: (sec: number) => {
+      now += sec;
+    },
+    now: () => now,
     setMain: (m: typeof main) => {
       main = m;
+    },
+    insertOld: (text: string) => {
+      const m = add(text);
+      log = [...log.slice(1), { ...m, claimedAt: 1 }];
     },
     clear: () => {
       log = [];
@@ -133,6 +154,68 @@ describe('FieldWatcher (ADR-061)', () => {
     await t.watcher.refresh();
     expect(t.status()?.lastCheckIn.size).toBe(0);
     expect(await t.watcher.checkIn('ok')).toBe('Join a team first.');
+  });
+
+  it('leaves, takes more time, comes back; the reminders follow (ADR-063)', async () => {
+    const t = setup();
+    const backAt = t.now() + 3600;
+    expect(await t.watcher.startTrip('North path', 3, backAt)).toBeNull();
+    expect(t.status()?.trips).toMatchObject([{ place: 'North path', people: 3, backAt }]);
+    expect(t.reminders()).toMatchObject([{ atMs: backAt * 1000, title: 'Are you back?' }]);
+    expect(await t.watcher.extendTrip(30)).toBeNull();
+    expect(t.status()?.trips[0]?.backAt).toBe(backAt + 1800);
+    // Late already: the extra time counts from now.
+    t.wait(6000);
+    await t.watcher.extendTrip(30);
+    expect(t.status()?.trips[0]?.backAt).toBeGreaterThanOrEqual(t.now() - 1 + 1800);
+    expect(await t.watcher.endTrip()).toBeNull();
+    expect(t.status()?.trips).toEqual([]);
+    expect(t.reminders()).toEqual([]);
+    expect(t.status()?.lastCheckIn.get(BOSS.peerIdHex)?.state).toBe('ok');
+    expect(await t.watcher.extendTrip(30)).toBeNull();
+    expect(await t.watcher.endTrip('ffffffff')).toBeNull();
+  });
+
+  it('keeps an open trip after many messages and a restart', async () => {
+    const t = setup();
+    await t.watcher.startTrip('Level 3', 1, t.now() + 9000);
+    for (let i = 0; i < FIELD_WINDOW * 3; i += 1) t.add(`m${i}`);
+    await t.watcher.refresh();
+    expect(t.status()?.trips).toHaveLength(1);
+    const fresh = setup();
+    fresh.add(encodeFieldText({ kind: 'trip', id: '0000000b', place: '', people: 1, backAt: 9e6 }));
+    for (let i = 0; i < FIELD_WINDOW * 3; i += 1) fresh.add(`m${i}`);
+    await fresh.watcher.refresh();
+    expect(fresh.status()?.trips).toHaveLength(1);
+    // Ended in the window, while the start lies far behind it.
+    await fresh.watcher.endTrip();
+    expect(fresh.status()?.trips).toEqual([]);
+    for (let i = 0; i < FIELD_WINDOW + 1; i += 1) fresh.add(`n${i}`);
+    await fresh.watcher.refresh();
+    expect(fresh.status()?.trips).toEqual([]);
+  });
+
+  it('finds a trip that a late sync put behind the newest messages', async () => {
+    const t = setup();
+    for (let i = 0; i < FIELD_WINDOW + 50; i += 1) t.add(`m${i}`);
+    await t.watcher.refresh();
+    t.insertOld(
+      encodeFieldText({ kind: 'trip', id: '0000000c', place: '', people: 1, backAt: 9e6 })
+    );
+    await t.watcher.refresh();
+    expect(t.status()?.trips).toEqual([]);
+    t.wait(FIELD_DEEP_EVERY_SEC + 1);
+    await t.watcher.refresh();
+    expect(t.status()?.trips).toHaveLength(1);
+  });
+
+  it('keeps board and reminders when the identity cannot be read', async () => {
+    const t = setup();
+    await t.watcher.startTrip('', 1, t.now() + 900);
+    t.setMain('broken');
+    await t.watcher.refresh();
+    expect(t.status()?.trips).toHaveLength(1);
+    expect(t.reminders()).toHaveLength(1);
   });
 
   it('says when a text is too long', async () => {

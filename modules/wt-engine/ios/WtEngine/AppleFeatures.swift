@@ -63,6 +63,7 @@ final class AppleMotion: MotionSensor {
 final class AppleAlerts: NSObject, AlertPoster, UNUserNotificationCenterDelegate {
   private static let prealarm = "wt.prealarm"
   private static let alarm = "wt.alarm"
+  private static let reminder = "wt.reminder"
   private static let okAction = "wt.imOk"
 
   private let center = UNUserNotificationCenter.current()
@@ -77,6 +78,7 @@ final class AppleAlerts: NSObject, AlertPoster, UNUserNotificationCenterDelegate
     center.setNotificationCategories([
       UNNotificationCategory(identifier: Self.prealarm, actions: [ok], intentIdentifiers: []),
       UNNotificationCategory(identifier: Self.alarm, actions: [], intentIdentifiers: []),
+      UNNotificationCategory(identifier: Self.reminder, actions: [], intentIdentifiers: []),
     ])
     center.delegate = self
   }
@@ -93,6 +95,19 @@ final class AppleAlerts: NSObject, AlertPoster, UNUserNotificationCenterDelegate
     case .alarm: c.categoryIdentifier = Self.alarm
     }
     center.add(UNNotificationRequest(identifier: id, content: c, trigger: nil))
+    return true
+  }
+
+  func schedule(id: String, inMs: Int64, title: String, text: String) -> Bool {
+    guard permissions.current().postNotifications else { return false }
+    let c = UNMutableNotificationContent()
+    c.title = title
+    c.body = text
+    c.sound = .default
+    c.categoryIdentifier = Self.reminder
+    let trigger = UNTimeIntervalNotificationTrigger(
+      timeInterval: max(1, Double(inMs) / 1_000), repeats: false)
+    center.add(UNNotificationRequest(identifier: id, content: c, trigger: trigger))
     return true
   }
 

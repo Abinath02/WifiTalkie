@@ -35,17 +35,19 @@ The role is the one a person usually needs in the team. The answer to the job qu
 
 ## 3. What the app does for a field
 
-| Part                                                                                       | Where                                         |
-| ------------------------------------------------------------------------------------------ | --------------------------------------------- |
-| First-time questions: place, job, noise, talk mode, working alone, charging, large button  | at the first start; again with Guide → Change |
-| Switches set from the answers: noise filter, hands-free, man-down, battery saver (Android) | Settings shows and changes them               |
-| Site info: emergency number (tap to call), meeting point, hospital, notes, check-in time   | Guide → Today; admin and supervisors write it |
-| Headcount and roll call: "I'm OK", "Need help", who has not answered                       | Guide → Today and the talk screen             |
-| Checklist before the work, can be sent to the team                                         | Guide → Today                                 |
-| First aid cards, the field's own first                                                     | Guide → First aid                             |
-| Survival tips and an SOS light (Morse, under two flashes a second)                         | Guide → Survive                               |
-| Dangers, Wi-Fi limits, who does what                                                       | Guide → Notes                                 |
-| Quick messages; a tap fills the text field, it does not send                               | Chat                                          |
+| Part                                                                                        | Where                                             |
+| ------------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| First-time questions: place, job, noise, talk mode, working alone, charging, large button   | at the first start; again with Guide → Change     |
+| Switches set from the answers: noise filter, hands-free, man-down, battery saver (Android)  | Settings shows and changes them                   |
+| Site info: emergency number (tap to call), meeting point, hospital, notes, check-in time    | Guide → Today; admin and supervisors write it     |
+| Headcount and roll call: "I'm OK", "Need help", who has not answered                        | Guide → Today and the talk screen                 |
+| In/out board: who is below, at sea or on a path, how many people, back by when, who is late | Guide → Today; reminders also with the app closed |
+| Tools: lightning, daylight, heat, cold and wind; the field's own first                      | Guide → Tools                                     |
+| Checklist before the work, can be sent to the team                                          | Guide → Today                                     |
+| First aid cards, the field's own first                                                      | Guide → First aid                                 |
+| Survival tips and an SOS light (Morse, under two flashes a second)                          | Guide → Survive                                   |
+| Dangers, Wi-Fi limits, who does what                                                        | Guide → Notes                                     |
+| Quick messages; a tap fills the text field, it does not send                                | Chat                                              |
 
 Everything is inside the app and works without any network. The texts are in English only.
 
@@ -61,6 +63,14 @@ First aid cards name their source and link to it.
 - US National Weather Service: lightning. US National Park Service: outdoor emergency plan
 
 **Known only from the text that a web search showed**, because the site refused automated reading or the page was not opened: the Faculty of Pre-Hospital Care paper on crush injuries, the Wilderness Medical Society's frostbite guidance, US EPA, OSHA, NIOSH and CDC pages, RNLI, ready.gov, and the US Antarctic Program's field manual (check-in times, whiteout, stoves, crevasses). Cards that name one of these need a second look first.
+
+**Formulas and limits in the tools (ADR-063)**
+
+- Wind chill: [US National Weather Service](https://www.weather.gov/safety/cold-wind-chill-chart). A test checks its example, 0 °F at 15 mph feels like -19 °F.
+- Heat index: [NWS Weather Prediction Center](https://www.wpc.ncep.noaa.gov/html/heatindex_equation.shtml), with both corrections. The four classes: [NWS Amarillo](https://www.weather.gov/ama/heatindex).
+- Lightning, the 30 seconds and the 30 minutes: [NWS Shreveport](https://www.weather.gov/shv/swaw_spring_lightning).
+- Frostbite times: [Environment Canada](https://www.canada.ca/en/services/environment/weather/severeweather/wind-chill-index.html), **known only from the text that a web search showed**. The band from -48 to -54 was not in that text; "less than 5 minutes" follows from the band above it.
+- From general knowledge: the wind signs (Beaufort scale), the sunrise equation, and the usual trip times.
 
 **Three points where sources disagree**
 

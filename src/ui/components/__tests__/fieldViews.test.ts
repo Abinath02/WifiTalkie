@@ -1,5 +1,11 @@
 import { defaultSetup, FIELD_PROFILES } from '../../../core/fields';
-import { fieldPrompt, headcountRowText, headcountTitle, telUrl } from '../fieldView';
+import {
+  fieldPrompt,
+  formatDuration,
+  headcountRowText,
+  headcountTitle,
+  telUrl,
+} from '../fieldView';
 import { SETUP_STEPS, setupPage, setupSummary } from '../setupView';
 
 const glyphs =
@@ -60,12 +66,37 @@ describe('headcount texts', () => {
   });
 
   it('asks for a roll call answer even offline, for a check-in only when online and late', () => {
-    const base = { roll: null, sinceCheckInSec: null, checkInMin: 10, online: true };
+    const base = {
+      lateTrip: null,
+      roll: null,
+      sinceCheckInSec: null,
+      checkInMin: 10,
+      online: true,
+    };
     expect(
       fieldPrompt({ ...base, online: false, roll: { startedBy: 'X', answered: false } })
     ).toEqual({ kind: 'roll', by: 'X' });
     expect(fieldPrompt({ ...base, roll: { startedBy: 'X', answered: true } })).toBeNull();
     expect(fieldPrompt(base)).toEqual({ kind: 'due' });
+    // A late return comes after an open roll call and before a check-in.
+    const lateTrip = { place: 'Level 3' };
+    expect(fieldPrompt({ ...base, lateTrip })).toEqual({ kind: 'trip', place: 'Level 3' });
+    expect(fieldPrompt({ ...base, lateTrip, roll: { startedBy: 'X', answered: false } })).toEqual({
+      kind: 'roll',
+      by: 'X',
+    });
+    expect(fieldPrompt({ ...base, lateTrip, roll: { startedBy: 'X', answered: true } })?.kind).toBe(
+      'trip'
+    );
+    expect([0, 45, 60, 90, 480, 1440, 2880].map(formatDuration)).toEqual([
+      '0 min',
+      '45 min',
+      '1 h',
+      '1 h 30 min',
+      '8 h',
+      '1 day',
+      '2 days',
+    ]);
     expect(fieldPrompt({ ...base, sinceCheckInSec: 600 })).toBeNull();
     expect(fieldPrompt({ ...base, sinceCheckInSec: 601 })).toEqual({ kind: 'due' });
     expect(fieldPrompt({ ...base, online: false })).toBeNull();

@@ -1,4 +1,12 @@
-import type { Headcount, HeadcountRow, HeadcountState } from '../../core/fields';
+import {
+  formatClock,
+  isLate,
+  type Headcount,
+  type HeadcountRow,
+  type HeadcountState,
+  type Trip,
+  type TripBoard,
+} from '../../core/fields';
 import { formatAgo } from './sosView';
 
 const STATE_TEXT: Record<HeadcountState, string> = {
@@ -22,21 +30,46 @@ export function headcountTitle(h: Headcount, rollActive: boolean): string {
 }
 
 /** What the talk screen asks this phone's user, if anything. */
-export type FieldPrompt = { kind: 'roll'; by: string } | { kind: 'due' } | null;
+export type FieldPrompt =
+  { kind: 'roll'; by: string } | { kind: 'trip'; place: string } | { kind: 'due' } | null;
 
 export function fieldPrompt(input: {
   roll: { startedBy: string; answered: boolean } | null;
+  /** The own trip when its return time has passed. */
+  lateTrip: { place: string } | null;
   /** Seconds since the own last check-in, null when never. */
   sinceCheckInSec: number | null;
   checkInMin: number;
   online: boolean;
 }): FieldPrompt {
-  if (input.roll !== null) {
-    return input.roll.answered ? null : { kind: 'roll', by: input.roll.startedBy };
+  if (input.roll !== null && !input.roll.answered) {
+    return { kind: 'roll', by: input.roll.startedBy };
   }
-  if (!input.online || input.checkInMin <= 0) return null;
+  if (input.lateTrip !== null) return { kind: 'trip', place: input.lateTrip.place };
+  if (input.roll !== null || !input.online || input.checkInMin <= 0) return null;
   const { sinceCheckInSec: since } = input;
   return since === null || since > input.checkInMin * 60 ? { kind: 'due' } : null;
+}
+
+/** "45 min", "2 h", "1 h 30 min", "2 days". */
+export function formatDuration(minutes: number): string {
+  const m = Math.max(0, Math.round(minutes));
+  if (m >= 1440 && m % 1440 === 0) return m === 1440 ? '1 day' : `${m / 1440} days`;
+  if (m < 60) return `${m} min`;
+  return m % 60 === 0 ? `${m / 60} h` : `${Math.floor(m / 60)} h ${m % 60} min`;
+}
+
+export function tripBoardTitle(b: TripBoard): string {
+  if (b.trips.length === 0) return 'Nobody';
+  const people = `${b.people} ${b.people === 1 ? 'person' : 'people'}`;
+  return b.late > 0 ? `${people} · ${b.late} late` : people;
+}
+
+export function tripRowText(t: Trip, nowSec: number): string {
+  const group = t.people > 1 ? ` · ${t.people} people` : '';
+  return isLate(t, nowSec)
+    ? `late by ${formatDuration(Math.max(1, Math.floor((nowSec - t.backAt) / 60)))}${group}`
+    : `back by ${formatClock(t.backAt, nowSec)}${group}`;
 }
 
 /** "tel:" link for the emergency number, or null when it holds no number. */
