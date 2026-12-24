@@ -1420,5 +1420,10 @@ Running record of significant architectural, tooling, and platform decisions.
   - A phone that was restarted plans again only after it was unlocked once.
   - Times come from each phone's clock.
 - **Tests**:
-  - JESTLINE
-    PHONES
+  - jest 519/519, Kotlin 166/166, Swift 157/157 on Windows: who is reminded when, off duty, offline, 12 hours, too many people, a busy chat, no repeats.
+  - Galaxy A16 with the app updated and not opened: "Time to check in" came 13 seconds after its time. "Off duty" removed the prompt and the planned notice.
+  - Galaxy A21s and A16 in the background, connected to power: the reminder on the A21s came 1 second after its time, the leader's notice on the A16 3 seconds after its time. Going offline and online did not repeat it.
+  - `smoke-2phones.ps1` passed 3 of 3 times. All 20 frames arrived each time, 14 to 20 were played.
+- **Not verified**:
+  - A real restart of a phone. Android lists the receiver for it, and the same code ran after an update.
+  - Lateness on battery in deep sleep. An iPhone.
