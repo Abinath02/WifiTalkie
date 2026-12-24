@@ -12,17 +12,34 @@ data class Reminder(
 /** The planned notifications and their stored form. JS always sends the whole list. */
 object Reminders {
   const val MAX = 32
+  /** Ids of reminders about a teammate who did not check in (TEAM_REMINDER_PREFIX in JS). */
+  private const val TEAM_PREFIX = "team:"
   private const val FIELD = '\u001F'
   private const val RECORD = '\u001E'
 
+  /** How many ids of shown reminders are remembered. */
+  const val SHOWN_MAX = 100
+
+  /** Remembered after they left the list: teammates come back into it when this phone is online again. */
+  fun shown(before: List<String>, stored: List<Reminder>): List<String> =
+    (before + stored.filter { it.fired }.map { it.id }).distinct().takeLast(SHOWN_MAX)
+
   /** The new list. A reminder that was shown already is not shown again. */
-  fun merge(stored: List<Reminder>, wanted: List<Reminder>): List<Reminder> {
-    val shown = stored.filter { it.fired }.map { it.id }.toSet()
+  fun merge(
+    stored: List<Reminder>,
+    wanted: List<Reminder>,
+    before: List<String> = emptyList()
+  ): List<Reminder> {
+    val shown = shown(before, stored).toSet()
     return wanted.distinctBy { it.id }.take(MAX).map { it.copy(fired = it.id in shown) }
   }
 
-  fun due(list: List<Reminder>, nowMs: Long): List<Reminder> =
-    list.filter { !it.fired && it.atMs <= nowMs }
+  /**
+   * What to show now. Without a running app nobody heard the team, so nobody may be called late:
+   * those wait until JS has read the log and sends a new list.
+   */
+  fun due(list: List<Reminder>, nowMs: Long, appRuns: Boolean = true): List<Reminder> =
+    list.filter { !it.fired && it.atMs <= nowMs && (appRuns || !it.id.startsWith(TEAM_PREFIX)) }
 
   fun nextAtMs(list: List<Reminder>): Long? = list.filter { !it.fired }.minOfOrNull { it.atMs }
 

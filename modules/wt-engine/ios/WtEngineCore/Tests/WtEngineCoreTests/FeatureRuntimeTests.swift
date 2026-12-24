@@ -147,6 +147,13 @@ extension RuntimeTests {
     XCTAssertEqual(Array(a.alerts.planned.keys), ["wt.rem.c"])
     _ = set([])
     XCTAssertTrue(a.alerts.planned.isEmpty)
+    // Offline and online again: a shown one is not repeated, a planned one is planned again.
+    let count = a.alerts.schedules
+    _ = set([item("c", 0), item("d", 9e15)])
+    XCTAssertEqual(Array(a.alerts.planned.keys), ["wt.rem.d"])
+    _ = set([])
+    _ = set([item("d", 9e15)])
+    XCTAssertEqual(a.alerts.schedules, count + 2)
     XCTAssertEqual(reason(s.setReminders(JsArgs(nil))), "INVALID_PARAMS")
   }
 

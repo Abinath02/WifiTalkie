@@ -5,7 +5,7 @@ import type { HeadcountState } from '../../core/fields';
 import { fieldWatcher } from '../../services/linkSyncInstance';
 import { useFieldStore } from '../../state/useFieldStore';
 import { theme } from '../theme';
-import { CheckInButtons } from './CheckInButtons';
+import { CheckInButtons, OffDutyButton } from './CheckInButtons';
 import { headcountRowText, headcountTitle } from './fieldView';
 import { formatAgo } from './sosView';
 import { useFieldActions } from './useFieldActions';
@@ -18,6 +18,7 @@ const STATE_COLOR: Record<HeadcountState, string> = {
   missing: colors.warningAmber,
   late: colors.warningAmber,
   none: colors.textMuted,
+  off: colors.textMuted,
 };
 
 /** Who is safe: check-ins, and a roll call that a leader starts (ADR-061). */
@@ -46,6 +47,7 @@ export function HeadcountCard() {
           : ''}
       </Text>
       <CheckInButtons actions={actions} />
+      <OffDutyButton actions={actions} />
       {headcount.rows.map((r) => (
         <View key={r.peerIdHex} style={styles.row} testID={`headcount-${r.peerIdHex.slice(0, 8)}`}>
           <View style={[styles.dot, { backgroundColor: STATE_COLOR[r.state] }]} />

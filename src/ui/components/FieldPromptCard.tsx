@@ -2,7 +2,7 @@ import React from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
 import { theme } from '../theme';
-import { CheckInButtons } from './CheckInButtons';
+import { CheckInButtons, OffDutyButton } from './CheckInButtons';
 import { TripButtons } from './TripBoardCard';
 import { useFieldActions } from './useFieldActions';
 
@@ -27,6 +27,7 @@ export function FieldPromptCard() {
       ) : (
         <CheckInButtons actions={actions} compact />
       )}
+      {prompt?.kind === 'due' ? <OffDutyButton actions={actions} /> : null}
       {error ? <Text style={styles.error}>{error}</Text> : null}
     </View>
   );

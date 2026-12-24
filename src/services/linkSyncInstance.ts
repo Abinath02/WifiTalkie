@@ -15,6 +15,7 @@ import {
   cancelSosAlarm,
   devEnginePttDown,
   devEnginePttUp,
+  getEngineStatus,
   nativeBlobs,
   postMessageNotification,
   postSosAlarm,
@@ -212,12 +213,17 @@ export const fieldWatcher = new FieldWatcher({
   nowSec: () => Math.floor(Date.now() / 1000),
   randomId: () => bytesToHex(expoRandomSource.bytes(4)),
   onStatus: (status, members) => useFieldStore.getState().setStatus(status, members),
+  online: () => getEngineStatus().state === 'RUNNING',
   onReminders: (reminders) => void setReminders(reminders),
 });
 
 function startField(): void {
   chatService.subscribeTimeline(() => void fieldWatcher.refresh());
   keyDistService.subscribe(() => void fieldWatcher.refresh());
+  // Reminders about teammates depend on being online.
+  subscribeToEngineEvents((event) => {
+    if (event.type === 'state') void fieldWatcher.refresh();
+  });
   void fieldWatcher.refresh();
 }
 

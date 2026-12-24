@@ -185,6 +185,59 @@ describe('guide screen', () => {
   });
 });
 
+describe('off duty (ADR-064)', () => {
+  const boss = { peerIdHex: 'aa', name: 'Boss', isSelf: true, leads: true };
+  const now = () => Math.floor(Date.now() / 1000);
+  const withCheckIn = (checkInMin: number, state: 'ok' | 'off', agoSec: number) => {
+    useIdentityStore.setState({ publicState: { status: 'admin' } as never });
+    useFieldStore.setState({
+      setup: defaultSetup('mine'),
+      members: [boss],
+      status: {
+        ...EMPTY_FIELD_STATUS,
+        lastCheckIn: new Map([['aa', { state, at: now() - agoSec }]]),
+        site: {
+          by: 'Boss',
+          at: 1,
+          site: {
+            field: 'mine',
+            emergencyPhone: '',
+            meetingPoint: '',
+            medical: '',
+            notes: '',
+            checkInMin,
+          },
+        },
+      },
+    });
+  };
+
+  it('is offered with a check-in time, on the guide and when a check-in is due', async () => {
+    withCheckIn(30, 'ok', 3600);
+    const ui = await render(<FieldPromptCard />);
+    expect(ui.getByText('Time to check in')).toBeTruthy();
+    await fireEvent.press(ui.getByTestId('checkin-off'));
+    expect(mockWatcher.checkIn).toHaveBeenCalledWith('off');
+    await ui.unmount();
+    const guide = await render(<GuideScreen />);
+    expect(guide.getByTestId('checkin-off')).toBeTruthy();
+  });
+
+  it('is gone afterwards, and without a check-in time', async () => {
+    withCheckIn(30, 'off', 3600);
+    const prompt = await render(<FieldPromptCard />);
+    expect(prompt.queryByTestId('field-prompt')).toBeNull();
+    await prompt.unmount();
+    const ui = await render(<GuideScreen />);
+    expect(ui.queryByTestId('checkin-off')).toBeNull();
+    expect(ui.getByTestId('headcount-summary').props.children[0]).toBe('0 of 1 OK · 1 off duty');
+    await ui.unmount();
+    withCheckIn(0, 'ok', 3600);
+    const none = await render(<GuideScreen />);
+    expect(none.queryByTestId('checkin-off')).toBeNull();
+  });
+});
+
 describe('in/out board (ADR-063)', () => {
   const boss = { peerIdHex: 'aa', name: 'Boss', isSelf: true, leads: true };
   const now = () => Math.floor(Date.now() / 1000);

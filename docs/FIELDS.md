@@ -41,6 +41,7 @@ The role is the one a person usually needs in the team. The answer to the job qu
 | Switches set from the answers: noise filter, hands-free, man-down, battery saver (Android)  | Settings shows and changes them                   |
 | Site info: emergency number (tap to call), meeting point, hospital, notes, check-in time    | Guide → Today; admin and supervisors write it     |
 | Headcount and roll call: "I'm OK", "Need help", who has not answered                        | Guide → Today and the talk screen                 |
+| Check-in reminders: the person when it is due, leaders 10 minutes later, until "Off duty"   | the check-in time is part of the site info        |
 | In/out board: who is below, at sea or on a path, how many people, back by when, who is late | Guide → Today; reminders also with the app closed |
 | Tools: lightning, daylight, heat, cold and wind; the field's own first                      | Guide → Tools                                     |
 | Checklist before the work, can be sent to the team                                          | Guide → Today                                     |

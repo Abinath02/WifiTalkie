@@ -1384,7 +1384,7 @@ Running record of significant architectural, tooling, and platform decisions.
   - A trip reaches the others only while there is a link. Whoever leaves the Wi-Fi range first is not on the board. The card says so.
   - "Late" means that this phone has not heard "back". The person may be back without Wi-Fi.
   - A late trip starts no SOS and no siren.
-  - After a phone restart, Android reminders come only once the app was opened.
+  - After a phone restart, Android reminders come only once the app was opened. (Changed by ADR-064.)
   - A trip leaves the board a week after its return time.
   - An older app shows a trip as readable text without the board.
 - **Tests**:
@@ -1392,9 +1392,38 @@ Running record of significant architectural, tooling, and platform decisions.
   - Kotlin 164/164 and Swift 157/157: each reminder once, removed when the trip ends.
   - Galaxy A21s, release build: the tools, starting a trip, and the reminder with the app in the background and the screen off. It came within 10 seconds of the time.
   - Galaxy A21s and A16 on one Wi-Fi: a trip shows on both boards, "30 min more" and "I'm up" work, a leader ends a member's late trip with two taps, and the leader's notice disappears with it. Sunrise and sunset with a real position.
+  - Galaxy A16 with the app's process gone: the owner of the phone found both the reminder for the own trip and the leader's notice for the trip of the A21s.
   - `smoke-2phones.ps1`: chat passed in all 4 runs. The talk check failed in 3 of them with 14 frames instead of 15. In the last run the log shows that all 20 frames arrived and that the phone dropped 4 to 6 of them to catch up. The room was silent, and this branch changes no audio code.
   - GitHub Mac: the iPhone app compiles and starts in the simulator. The Swift tests did not run there, because GitHub had no Mac free; they ran on Windows.
 - **Not verified**:
-  - The reminder after the app was closed. Android had both alarms planned when the process was gone, but the laptop that watched the phones went to sleep before the time.
-  - The leader's notice at its planned time. It was seen for a trip that was already late when the phones linked.
+  - How late the two notices on the A16 came. The laptop that watched the phones was asleep at that time.
   - An iPhone. No team has used it at work.
+
+## ADR-064: Check-In Reminders and "Off Duty" (`ios-checkin-reminders`)
+
+- **Context**: The admin can ask everyone to check in every 30 or 60 minutes (ADR-061). The app asked only while it was open, and nobody was told when a person working alone went quiet. The reminders of ADR-063 already come with the app closed, but Android forgot them when the phone restarted.
+- **Decision**:
+  - **The clock of a person starts with their last "I'm OK"**, or with "back" from a trip. When the check-in is due, their phone reminds them. 10 minutes later the phones of leaders say "Ravi has not checked in", with the time of the last check-in and the place of an open trip.
+  - **"Off duty" stops it** until the next "I'm OK". Without it, everybody would be called late every evening, and people would learn to ignore the notice. It is one more check-in state, `in:off:-`. An older app shows the text "Off duty".
+  - Off duty is no answer to a roll call: someone who just left the shift can still be on the site.
+  - "Need help" plans nothing. The person is already at the top of the headcount.
+  - **A phone that is offline calls nobody late**, because it has not heard the check-ins. JS leaves teammates out of the list then. On Android a list from before the app was closed or the phone restarted is not used for teammates either; the ids start with `team:`. The own reminder always comes.
+  - **A notice that was shown is not repeated** when the phone goes offline and online again. Both platforms remember the last 100.
+  - **After a restart and after an update Android plans the reminders again** (`BOOT_COMPLETED`, `MY_PACKAGE_REPLACED`). iOS keeps its own.
+  - The newest check-in of each person, and a running roll call with its answers, are now kept when newer messages push them out of the 200 that are read. Before, a roll call vanished in a busy chat.
+  - `smoke-2phones.ps1` now asks for 15 received and 10 played frames instead of 15 played ones. The player drops frames to catch up, and the old limit failed in a silent room (ADR-063).
+- **Limits**:
+  - A person who never checked in gets no reminder. They show as late in the headcount.
+  - A leader who is online but out of reach of a teammate sees a wrong "has not checked in". The notice says that this can happen.
+  - On an iPhone the notice about a teammate can come while the app is suspended and has missed the check-in.
+  - A phone plans 32 notices at most. In a larger team with everyone late, some are missing; the headcount shows all.
+  - A phone that was restarted plans again only after it was unlocked once.
+  - Times come from each phone's clock.
+- **Tests**:
+  - jest 519/519, Kotlin 166/166, Swift 157/157 on Windows: who is reminded when, off duty, offline, 12 hours, too many people, a busy chat, no repeats.
+  - Galaxy A16 with the app updated and not opened: "Time to check in" came 13 seconds after its time. "Off duty" removed the prompt and the planned notice.
+  - Galaxy A21s and A16 in the background, connected to power: the reminder on the A21s came 1 second after its time, the leader's notice on the A16 3 seconds after its time. Going offline and online did not repeat it.
+  - `smoke-2phones.ps1` passed 3 of 3 times. All 20 frames arrived each time, 14 to 20 were played.
+- **Not verified**:
+  - A real restart of a phone. Android lists the receiver for it, and the same code ran after an update.
+  - Lateness on battery in deep sleep. An iPhone.

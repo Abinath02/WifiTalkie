@@ -21,6 +21,8 @@ export interface FieldActions {
   board: TripBoard;
   ownTrip: Trip | null;
   prompt: FieldPrompt;
+  /** The team checks in regularly and this person has not left yet. */
+  canLeave: boolean;
   nowSec: number;
   busy: boolean;
   error: string | null;
@@ -66,6 +68,7 @@ export function useFieldActions(): FieldActions {
             : { startedBy: status.roll.startedBy, answered: status.roll.answers.has(selfKey) },
         lateTrip: ownTrip !== null && isLate(ownTrip, nowSec) ? ownTrip : null,
         sinceCheckInSec: last === undefined ? null : nowSec - last.at,
+        offDuty: last?.state === 'off',
         checkInMin,
         online,
       });
@@ -92,6 +95,7 @@ export function useFieldActions(): FieldActions {
     board,
     ownTrip,
     prompt,
+    canLeave: hasTeam && checkInMin > 0 && last?.state !== 'off',
     nowSec,
     busy,
     error,

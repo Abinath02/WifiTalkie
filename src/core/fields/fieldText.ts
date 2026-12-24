@@ -16,7 +16,14 @@ import type { FieldId } from './types';
 
 const MARKER_PREFIX = `${SOS_MARKER_CHAR}WTFLD1:`;
 
-export type CheckInState = 'ok' | 'help';
+/** `off`: the shift is over, no more check-ins (ADR-064). An older app shows it as text. */
+export type CheckInState = 'ok' | 'help' | 'off';
+
+const CHECK_IN_TEXT: Record<CheckInState, string> = {
+  ok: '✅ Checked in: I am OK',
+  help: '⚠️ Checked in: I need help',
+  off: '👋 Off duty',
+};
 
 /** What everyone on the site must know. Written by the admin or a supervisor. */
 export interface SiteInfo {
@@ -106,8 +113,7 @@ export function encodeFieldText(sig: FieldSignal, nowSec?: number): string {
   if (sig.kind === 'checkIn') {
     if (sig.rollId !== null && !ROLL_ID_RE.test(sig.rollId))
       throw new RangeError('bad roll call id');
-    const human = sig.state === 'ok' ? '✅ Checked in: I am OK' : '⚠️ Checked in: I need help';
-    return `${human}\n${MARKER_PREFIX}in:${sig.state}:${sig.rollId ?? '-'}`;
+    return `${CHECK_IN_TEXT[sig.state]}\n${MARKER_PREFIX}in:${sig.state}:${sig.rollId ?? '-'}`;
   }
   if (sig.kind === 'trip') {
     if (!ROLL_ID_RE.test(sig.id) || !SECONDS_RE.test(String(sig.backAt)))
@@ -190,7 +196,7 @@ export function parseFieldText(text: string): FieldSignal | null {
   if (parts.length === 2 && (kind === 'roll' || kind === 'end') && ROLL_ID_RE.test(a)) {
     return { kind: kind === 'roll' ? 'roll' : 'rollEnd', id: a };
   }
-  if (parts.length === 3 && kind === 'in' && (a === 'ok' || a === 'help')) {
+  if (parts.length === 3 && kind === 'in' && (a === 'ok' || a === 'help' || a === 'off')) {
     if (b !== '-' && !ROLL_ID_RE.test(b)) return null;
     return { kind: 'checkIn', state: a, rollId: b === '-' ? null : b };
   }

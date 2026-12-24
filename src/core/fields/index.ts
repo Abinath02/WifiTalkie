@@ -1,3 +1,4 @@
+export * from './checkIns';
 export * from './fieldStatus';
 export * from './fieldText';
 export * from './firstAid';
