@@ -1449,6 +1449,7 @@ Running record of significant architectural, tooling, and platform decisions.
 - **Tests**:
   - jest 542/542: forged and broken markers, who may close, order and clocks, places, 2000 newer messages, the report, both screens. No Kotlin or Swift code changed.
   - Galaxy A16, release build, one phone without Wi-Fi: report a danger, see it after a restart of the app, the warning while planning a trip to "shaft_2_east", "There now" on the board, "Keep out" on the talk screen, closing with two taps, the report with a note.
+  - Galaxy A21s (member) and A16 (leader) on one Wi-Fi: dangers reach the other phone both ways, also as a notification in the background. The leader sees that the member is there now, the member sees "Keep out" on the talk screen and has no button to close it. Two dangers that the leader closed while the app on the A21s was stopped were gone there about a minute after it went online again.
+  - `smoke-2phones.ps1` passed.
 - **Not verified**:
-  - Between two phones. Dangers use the same signed chat entries as trips, which were tested between two phones (ADR-063).
-  - Sending the report with the share sheet. An iPhone.
+  - Sending the report with the share sheet. An iPhone. Use by a real team.
