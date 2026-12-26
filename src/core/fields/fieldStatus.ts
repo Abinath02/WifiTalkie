@@ -1,4 +1,5 @@
 import { EMPTY_DANGERS, deriveDangers, openDangers, type Danger } from './dangers';
+import { EMPTY_JOBS, deriveJobs, openJobs, type Job } from './jobs';
 import { EMPTY_TRIPS, deriveTrips, type Trip } from './trips';
 import { parseFieldText, type CheckInState, type FieldSignal, type SiteInfo } from './fieldText';
 
@@ -47,6 +48,8 @@ export interface FieldStatus {
   trips: readonly Trip[];
   /** What is dangerous now (ADR-065). */
   dangers: readonly Danger[];
+  /** What needs doing (ADR-067). */
+  jobs: readonly Job[];
 }
 
 export const EMPTY_FIELD_STATUS: FieldStatus = {
@@ -55,6 +58,7 @@ export const EMPTY_FIELD_STATUS: FieldStatus = {
   site: null,
   trips: EMPTY_TRIPS,
   dangers: EMPTY_DANGERS,
+  jobs: EMPTY_JOBS,
 };
 
 function newerThan(a: FieldMessageLike, b: FieldMessageLike): boolean {
@@ -89,8 +93,8 @@ export function deriveFieldStatus(
       if (s.own) backs.push(m);
       continue;
     }
-    // deriveTrips and deriveDangers read these.
-    if (s.kind === 'trip' || s.kind === 'danger' || s.kind === 'dangerEnd') continue;
+    // deriveTrips, deriveDangers and deriveJobs read the others.
+    if (s.kind !== 'roll' && s.kind !== 'rollEnd' && s.kind !== 'site') continue;
     if (!leaders.has(m.authorPeerId.toLowerCase())) continue;
     if (s.kind === 'rollEnd') ended.add(s.id);
     else if (s.kind === 'roll') {
@@ -149,6 +153,7 @@ export function deriveFieldStatus(
           },
     trips: deriveTrips(messages, members, nowSec),
     dangers: openDangers(deriveDangers(messages, members)),
+    jobs: openJobs(deriveJobs(messages, members)),
   };
 }
 

@@ -5,12 +5,15 @@
  */
 import {
   DANGER_WORDS,
+  JOB_WORDS,
   REPORT_HOURS,
   deriveHeadcount,
   isLate,
+  jobText,
   tripBoard,
   tripsAt,
   dangersAt,
+  keepOutAt,
   dangerText,
   type DangerLevel,
   type FieldMember,
@@ -22,6 +25,8 @@ import {
   dangerBoardTitle,
   headcountRowText,
   headcountTitle,
+  jobBoardTitle,
+  jobStateText,
   tripBoardTitle,
   tripRowText,
 } from '../ui/components/fieldView';
@@ -38,6 +43,8 @@ export interface ConsoleFieldSource {
     | 'reportDanger'
     | 'endDanger'
     | 'endTrip'
+    | 'askJob'
+    | 'moveJob'
     | 'report'
   >;
 }
@@ -81,6 +88,26 @@ export interface ConsoleFieldState {
     /** Usual dangers of the team's field, to tap instead of typing. */
     words: string[];
   };
+  jobs: {
+    title: string;
+    rows: {
+      id: string;
+      what: string;
+      place: string;
+      urgent: boolean;
+      text: string;
+      /** Who is on it. */
+      state: string;
+      /** Nobody is on it yet. */
+      free: boolean;
+      /** "Keep out" at that place. */
+      dangers: string[];
+      canClose: boolean;
+    }[];
+    words: string[];
+    /** Whom a leader can choose. Empty for others. */
+    people: { id: string; name: string }[];
+  };
   site: { lines: { label: string; text: string }[]; by: string; at: number } | null;
   reportHours: number[];
 }
@@ -117,6 +144,8 @@ export function consoleFieldState(
     attention.push(`Not back yet: ${t.name}${t.place ? `, ${t.place}` : ''}`);
   const missing = named('missing');
   if (missing.length > 0) attention.push(`No answer to the roll call: ${nameList(missing)}`);
+  const waiting = status.jobs.filter((j) => j.urgent && j.doers.length === 0);
+  if (waiting.length > 0) attention.push(`Nobody does it yet: ${nameList(waiting.map(jobText))}`);
   const late = named('late');
   if (late.length > 0) attention.push(`Check-in is late: ${nameList(late)}`);
 
@@ -170,6 +199,24 @@ export function consoleFieldState(
       })),
       words: [...DANGER_WORDS[site?.field ?? 'general']],
     },
+    jobs: {
+      title: jobBoardTitle(status.jobs),
+      rows: status.jobs.map((j) => ({
+        id: j.id,
+        what: j.what,
+        place: j.place,
+        urgent: j.urgent,
+        text: `${j.name}, ${dangerAge(j.at, nowSec)}`,
+        state: jobStateText(j),
+        free: j.doers.length === 0,
+        dangers: keepOutAt(status.dangers, j.place).map(dangerText),
+        canClose: canLead || j.isSelf,
+      })),
+      words: [...JOB_WORDS[site?.field ?? 'general']],
+      people: canLead
+        ? members.filter((m) => !m.isSelf).map((m) => ({ id: m.peerIdHex, name: m.name }))
+        : [],
+    },
     site: status.site === null ? null : { lines, by: status.site.by, at: status.site.at },
     reportHours: [...REPORT_HOURS],
   };
@@ -212,6 +259,22 @@ export async function consoleFieldAction(
       if (t === undefined) return { ok: false, error: 'That trip is already over.' };
       if (t.isSelf) return { ok: false, error: 'That person says so on the phone.' };
       return reply(await src.actions.endTrip(t.id));
+    }
+    case 'job': {
+      const who = str('for');
+      if (who !== '' && !canLead) return LEADERS_ONLY;
+      const { urgent } = body;
+      if (typeof urgent !== 'boolean') return { ok: false, error: 'Choose when.' };
+      return reply(
+        await src.actions.askJob(str('what'), str('place'), urgent, who === '' ? null : who)
+      );
+    }
+    case 'jobDone':
+    case 'jobCancel': {
+      const j = status.jobs.find((x) => x.id === body.id);
+      if (j === undefined) return { ok: false, error: 'That job is already closed.' };
+      if (!canLead && !j.isSelf) return LEADERS_ONLY;
+      return reply(await src.actions.moveJob(j.id, body.do === 'jobDone' ? 'done' : 'cancel'));
     }
     case 'roll':
       return canLead ? reply(await src.actions.startRollCall()) : LEADERS_ONLY;

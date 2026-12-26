@@ -246,7 +246,9 @@ describe('shift report', () => {
 
   it('says so when nothing happened, and when messages are missing', () => {
     const text = make([], '', true);
-    expect(text).toContain('Open dangers: 0\n\nDangers that are over: 0\n\nStill out: 0 people');
+    expect(text).toContain(
+      'Open dangers: 0\n\nDangers that are over: 0\n\nOpen jobs: 0\n\nJobs done: 0\n\nStill out: 0 people'
+    );
     expect(text).not.toContain('Notes for');
     expect(text).toContain('There were too many messages');
   });

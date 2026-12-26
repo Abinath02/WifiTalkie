@@ -1477,3 +1477,30 @@ Running record of significant architectural, tooling, and platform decisions.
   - `smoke-2phones.ps1` passed.
 - **Not verified**:
   - Copy and "Save as file". The console served by an iPhone in a browser. Firefox and Safari. Use by a real team.
+
+## ADR-067: Job Board (`ios-job-board`)
+
+- **Context**: "Bring water to Shaft 2" was only a voice call or a chat line. Nobody saw whether someone was doing it, two people went or nobody did, and the next shift did not hear of it.
+- **Decision**:
+  - **Anyone can ask for something**: what, where, and "When possible" or "Now". Every field has its usual requests to tap.
+  - **"I do it"** puts the name on the job, one tap. "Give it back" takes it off. More than one person may be on a job: two phones that were offline can both say "I do it", and then both names show. No phone has to decide who was first.
+  - **A leader can choose a person.** That person sees the job on the talk screen and answers "I do it" or "I cannot". After "I cannot" it is open for everybody. A choice by someone who is not a leader is ignored.
+  - **An urgent job that nobody does** is on the talk screen of everybody except the asker and those who are off duty. A roll call, a check-in and a late return come first, so the card stays small.
+  - **Closing**: "Done" by the asker, a leader, the chosen person or whoever took it. "Not needed" only by the asker or a leader. Every phone checks this itself.
+  - **Jobs are chat entries** like trips and dangers: `job:<id>:<now|later>:<base64url JSON [what, place, peer id or ""]>`, and `take`, `drop`, `done` and `cancel` with the id. Signed, encrypted and synced with no protocol change. An older app shows them as text.
+  - **It works together with the danger board** (ADR-065): a job at a "Keep out" place says so in the form, on the board, on the talk screen and on the console.
+  - **Shift report**: open jobs with who is on them, and jobs that were done.
+  - **Web console**: the same board. The person at the browser can ask and close, but not take a job, because the serving device is not the person. The yellow bar names urgent jobs that nobody does.
+- **Limits**:
+  - It is for work, not for emergencies. The card says so. A job raises no siren; in the background it comes as a normal chat notification.
+  - A job does not end by itself and has no time limit. It shows its age.
+  - A leader can choose a laptop hub by mistake. It is a team member, but it cannot answer.
+  - Any member can take a job and then say that it is done. The chat log shows who did.
+  - The limits of ADR-065 (main channel, look-back of 2000 messages, spelling of places, a leader who is no leader any more) are the same here.
+- **Tests**:
+  - jest 574/574: forged and broken markers, who may close or choose, giving back with a wrong clock, people who left the team, who is asked on the talk screen, 2000 newer messages, the report, both screens, the console rules, and two hubs over a real TCP link.
+  - Console in a browser, wide and at 375 px, with a throwaway team of two hubs on one laptop: ask, choose a person, "I do it" from the other side, closing with two presses, the yellow bar, the "Keep out" warning, the report, a member without the leader buttons, and HTML in a job shown as plain text.
+  - Galaxy A16 (admin), release build, with a laptop hub (member) on one Wi-Fi: an urgent job from the phone in the yellow bar of the laptop; one from the laptop on the talk screen of the phone with "Keep out"; "I do it", then the name on the laptop; both jobs still there after a restart of the app; "Done", "Not needed" and the report. While the phone was off duty it did not ask, as intended.
+  - No Kotlin or Swift code changed.
+- **Not verified**:
+  - Two phones with this version. A person chosen by a leader on a real phone ("For you", "I cannot"): only in jest. An iPhone. Use by a real team.

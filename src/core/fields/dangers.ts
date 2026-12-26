@@ -113,6 +113,11 @@ export function dangersAt(dangers: readonly Danger[], place: string): Danger[] {
   return dangers.filter((d) => d.place === '' || samePlace(d.place, place));
 }
 
+/** "Keep out" at exactly this place, without those of the whole site. */
+export function keepOutAt(dangers: readonly Danger[], place: string): Danger[] {
+  return dangers.filter((d) => d.level === 'stop' && samePlace(d.place, place));
+}
+
 /** Who went to the place of a danger. Nobody for the whole site: that is everyone. */
 export function tripsAt(trips: readonly Trip[], danger: Danger): Trip[] {
   return trips.filter((t) => samePlace(t.place, danger.place));

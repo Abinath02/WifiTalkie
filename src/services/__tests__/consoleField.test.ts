@@ -49,6 +49,8 @@ function make(messages: ReturnType<typeof say>[], hubRole: number = MemberRole.M
       reportDanger: log('danger'),
       endDanger: log('safe'),
       endTrip: log('back'),
+      askJob: log('job'),
+      moveJob: log('move'),
       report: async (hours, note) => {
         calls.push(['report', hours, note]);
         return 'the report';
@@ -134,6 +136,62 @@ describe('consoleFieldState', () => {
     };
     const s = consoleFieldState(src, 'laptop', NOW);
     expect(s).toMatchObject({ canLead: false, canCheckIn: false, attention: [], site: null });
+  });
+});
+
+describe('jobs on the console (ADR-067)', () => {
+  const ask = (by: string, id: string, urgent: boolean, forPeer: string | null = null) =>
+    say(by, 20, { kind: 'job', id, urgent, what: 'Bring water', place: 'Shaft 2', forPeer });
+  const take = (by: string, id: string) => say(by, 10, { kind: 'jobMove', id, move: 'take' });
+
+  it('shows them, and says when nobody does an urgent one', () => {
+    const jobs = [ask(MALA, '000000a1', true), ask(HUB, '000000a2', false), take(RAVI, '000000a2')];
+    const s = consoleFieldState(make([...DAY(), ...jobs]).src, 'laptop', NOW);
+    expect(s.attention).toContain('Nobody does it yet: Bring water · Shaft 2');
+    expect(s.jobs.title).toBe('2 open · 1 nobody yet');
+    expect(s.jobs.rows).toMatchObject([
+      { urgent: true, free: true, state: 'Nobody yet', canClose: false },
+      { urgent: false, free: false, state: 'Ravi is on it', canClose: true },
+    ]);
+    expect(s.jobs.rows[0].dangers).toEqual(['Gas · shaft 2, east']);
+    expect(s.jobs.words).toContain('Check the air');
+    expect(s.jobs.people).toEqual([]);
+    const taken = make([...jobs, take(RAVI, '000000a1')], MemberRole.ADMIN).src;
+    const led = consoleFieldState(taken, 'laptop', NOW);
+    expect(led.attention).toEqual([]);
+    expect(led.jobs.people.map((p) => p.name)).toEqual(['Ravi', 'Mala']);
+  });
+
+  it('lets anyone ask, and only the asker or a leader close', async () => {
+    const jobs = [ask(MALA, '000000a1', true), ask(HUB, '000000a2', false)];
+    const member = make(jobs);
+    const act = (m: typeof member, body: Record<string, unknown>) =>
+      consoleFieldAction(m.src, 'laptop', body);
+    const job = { do: 'job', what: 'Fuel', place: 'Gate', urgent: true, for: '' };
+    expect(await act(member, job)).toEqual({ ok: true });
+    expect(await act(member, { do: 'jobDone', id: '000000a2' })).toEqual({ ok: true });
+    for (const body of [
+      { ...job, for: RAVI },
+      { do: 'jobDone', id: '000000a1' },
+      { do: 'jobCancel', id: '000000a1' },
+    ])
+      expect(await act(member, body)).toMatchObject({ denied: true });
+    for (const body of [
+      { ...job, urgent: 'yes' },
+      { do: 'jobDone', id: 'gone' },
+    ])
+      expect(await act(member, body)).toMatchObject({ ok: false });
+    expect(member.calls).toEqual([
+      ['job', 'Fuel', 'Gate', true, null],
+      ['move', '000000a2', 'done'],
+    ]);
+    const leader = make(jobs, MemberRole.SUPERVISOR);
+    await act(leader, { ...job, for: RAVI });
+    await act(leader, { do: 'jobCancel', id: '000000a1' });
+    expect(leader.calls).toEqual([
+      ['job', 'Fuel', 'Gate', true, RAVI],
+      ['move', '000000a1', 'cancel'],
+    ]);
   });
 });
 

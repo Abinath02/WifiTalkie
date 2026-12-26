@@ -3,6 +3,7 @@ export * from './dangers';
 export * from './fieldStatus';
 export * from './fieldText';
 export * from './firstAid';
+export * from './jobs';
 export * from './profiles';
 export * from './setup';
 export * from './shiftReport';

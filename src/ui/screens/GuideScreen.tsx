@@ -20,6 +20,7 @@ import { useIdentityStore } from '../../state/useIdentityStore';
 import { DangerCard } from '../components/DangerCard';
 import { FieldTools } from '../components/FieldTools';
 import { HeadcountCard } from '../components/HeadcountCard';
+import { JobCard } from '../components/JobCard';
 import { KeyboardSpace } from '../components/KeyboardSpace';
 import { ShiftReportCard } from '../components/ShiftReportCard';
 import { SiteInfoCard } from '../components/SiteInfoCard';
@@ -107,6 +108,7 @@ export function GuideScreen() {
             ) : null}
             <HeadcountCard />
             <DangerCard />
+            <JobCard />
             <TripBoardCard />
             <SiteInfoCard />
             <Checklist profile={profile} />

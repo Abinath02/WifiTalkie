@@ -1,7 +1,8 @@
 /**
- * Field messages (ADR-061, ADR-063, ADR-065): roll call, check-in, site info, trips and dangers. Like
- * SOS, files and pins they ride in the signed chat log as CHAT_TEXT: readable lines first, then a marker line that starts with
- * U+2063, which the composer strips. An older app shows the readable part.
+ * Field messages (ADR-061, ADR-063, ADR-065, ADR-067): roll call, check-in, site info, trips,
+ * dangers and jobs. Like SOS, files and pins they ride in the signed chat log as CHAT_TEXT: readable
+ * lines first, then a marker line that starts with U+2063, which the composer strips. An older app
+ * shows the readable part.
  */
 import {
   base64UrlDecode,
@@ -39,6 +40,16 @@ export interface SiteInfo {
 /** `stop`: nobody goes there. `care`: go, but watch out. */
 export type DangerLevel = 'care' | 'stop';
 
+/** `cancel`: nobody needs it any more. */
+export type JobMove = 'take' | 'drop' | 'done' | 'cancel';
+
+const JOB_MOVE_TEXT: Record<JobMove, string> = {
+  take: '🙋 I do it',
+  drop: '↩️ I cannot do it',
+  done: '✅ Job done',
+  cancel: '✖️ Not needed any more',
+};
+
 export type FieldSignal =
   | { kind: 'roll'; id: string }
   | { kind: 'rollEnd'; id: string }
@@ -50,7 +61,19 @@ export type FieldSignal =
   | { kind: 'tripEnd'; id: string; own: false; who?: string }
   | { kind: 'danger'; id: string; level: DangerLevel; what: string; place: string }
   /** `text` names the danger for people who read the chat. */
-  | { kind: 'dangerEnd'; id: string; text?: string };
+  | { kind: 'dangerEnd'; id: string; text?: string }
+  /** `forPeer`: lower-case peer id of the chosen person. `forName` is only for the readable text. */
+  | {
+      kind: 'job';
+      id: string;
+      urgent: boolean;
+      what: string;
+      place: string;
+      forPeer: string | null;
+      forName?: string;
+    }
+  /** `text` names the job for people who read the chat. */
+  | { kind: 'jobMove'; id: string; move: JobMove; text?: string };
 
 export const SITE_LIMITS = {
   emergencyPhone: 30,
@@ -62,8 +85,10 @@ export const CHECK_IN_MAX_MIN = 24 * 60;
 export const TRIP_PLACE_MAX = 60;
 export const TRIP_PEOPLE_MAX = 99;
 export const DANGER_WHAT_MAX = 80;
+export const JOB_WHAT_MAX = 80;
 
 const ROLL_ID_RE = /^[0-9a-f]{8}$/;
+const PEER_ID_RE = /^[0-9a-f]{64}$/;
 const SECONDS_RE = /^[1-9]\d{0,9}$/;
 
 /** "14:30", with the date when it is not the day of `refSec`. In this phone's time zone. */
@@ -154,6 +179,26 @@ export function encodeFieldText(sig: FieldSignal, nowSec?: number): string {
     const text = cleanField(sig.text ?? '', DANGER_WHAT_MAX + TRIP_PLACE_MAX + 10);
     return `✅ Danger is over${text ? `: ${text}` : ''}\n${MARKER_PREFIX}safe:${sig.id}`;
   }
+  if (sig.kind === 'job') {
+    const what = cleanField(sig.what, JOB_WHAT_MAX);
+    const place = cleanField(sig.place, TRIP_PLACE_MAX);
+    const forPeer = sig.forPeer?.toLowerCase() ?? '';
+    if (!ROLL_ID_RE.test(sig.id) || what === '' || (forPeer !== '' && !PEER_ID_RE.test(forPeer)))
+      throw new RangeError('bad job');
+    const forName = forPeer === '' ? '' : cleanField(sig.forName ?? '', TRIP_PLACE_MAX);
+    const human = [
+      `${sig.urgent ? '❗ Job, now' : '🛠️ Job'}: ${what}`,
+      ...(place ? [place] : []),
+      ...(forName ? [`for ${forName}`] : []),
+    ].join(' · ');
+    const data = base64UrlEncode(utf8ToBytes(JSON.stringify([what, place, forPeer])));
+    return `${human}\n${MARKER_PREFIX}job:${sig.id}:${sig.urgent ? 'now' : 'later'}:${data}`;
+  }
+  if (sig.kind === 'jobMove') {
+    if (!ROLL_ID_RE.test(sig.id)) throw new RangeError('bad job');
+    const text = cleanField(sig.text ?? '', JOB_WHAT_MAX + TRIP_PLACE_MAX + 10);
+    return `${JOB_MOVE_TEXT[sig.move]}${text ? `: ${text}` : ''}\n${MARKER_PREFIX}${sig.move}:${sig.id}`;
+  }
   const site = cleanSiteInfo(sig.site);
   const json = JSON.stringify([
     site.field,
@@ -225,6 +270,35 @@ export function parseFieldText(text: string): FieldSignal | null {
   }
   if (parts.length === 2 && kind === 'safe' && ROLL_ID_RE.test(a)) {
     return { kind: 'dangerEnd', id: a };
+  }
+  if (
+    parts.length === 2 &&
+    (kind === 'take' || kind === 'drop' || kind === 'done' || kind === 'cancel') &&
+    ROLL_ID_RE.test(a)
+  ) {
+    return { kind: 'jobMove', id: a, move: kind };
+  }
+  if (
+    parts.length === 4 &&
+    kind === 'job' &&
+    ROLL_ID_RE.test(a) &&
+    (b === 'now' || b === 'later')
+  ) {
+    const v = parseArray(c, 3);
+    if (v === null) return null;
+    const [w, place, forPeer] = v;
+    if (typeof w !== 'string' || typeof place !== 'string' || typeof forPeer !== 'string')
+      return null;
+    const what = cleanField(w, JOB_WHAT_MAX);
+    if (what === '' || (forPeer !== '' && !PEER_ID_RE.test(forPeer))) return null;
+    return {
+      kind: 'job',
+      id: a,
+      urgent: b === 'now',
+      what,
+      place: cleanField(place, TRIP_PLACE_MAX),
+      forPeer: forPeer === '' ? null : forPeer,
+    };
   }
   if (
     parts.length === 4 &&

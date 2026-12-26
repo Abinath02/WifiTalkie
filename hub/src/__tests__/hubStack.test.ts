@@ -145,6 +145,24 @@ describe('hub stack', () => {
       report: expect.stringMatching(/KEEP OUT: Gas · Shaft 2[^]*Pump off/),
     });
 
+    // Job board (ADR-067): the leader chooses the hub, the hub's own request is closed by the leader.
+    const pick = admin.fieldState().jobs.people[0];
+    expect(pick.name).toBe('Hub');
+    const job = { do: 'job', what: 'Fix pump', place: 'Shaft 2', urgent: true, for: pick.id };
+    expect(await admin.fieldAction(job)).toEqual({ ok: true });
+    const fix = await waitFor(() => member.fieldState().jobs.rows[0]);
+    expect(fix).toMatchObject({ state: 'For Hub, no answer yet', canClose: false });
+    expect(fix.dangers).toEqual(['Gas · Shaft 2']);
+    expect(await member.fieldAction(job)).toMatchObject({ denied: true });
+    expect(await member.fieldAction({ ...job, what: 'Bring water', for: '' })).toEqual({
+      ok: true,
+    });
+    const water = await waitFor(() =>
+      admin.fieldState().jobs.rows.find((j) => j.what === 'Bring water')
+    );
+    expect(await admin.fieldAction({ do: 'jobDone', id: water.id })).toEqual({ ok: true });
+    await waitFor(() => member.fieldState().jobs.rows.length === 1);
+
     const st = await member.consoleState();
     expect(st.hub.status).toBe('member');
     expect(st.hub.teamName).toBe('Test Team');

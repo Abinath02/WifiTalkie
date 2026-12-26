@@ -1,4 +1,5 @@
-// Site board of the web console (ADR-066): people, trips, dangers, shift report. All text is set
+// Site board of the web console (ADR-066): people, trips, dangers, jobs (ADR-067),
+// shift report. All text is set
 // with textContent (never innerHTML) because names and places come from teammates.
 (function () {
   'use strict';
@@ -9,6 +10,7 @@
   let api = null;
   let data = null;
   let level = 'care';
+  let when = 'later';
   let hours = 12;
   let busy = false;
   // The button that was pressed once and waits for the second press. Kept here because a new
@@ -87,7 +89,7 @@
     return b;
   }
 
-  function row(cls, title, lines, button) {
+  function row(cls, title, lines, buttons) {
     let li = el('li', cls);
     let who = el('div', 'who');
     who.appendChild(el('div', 'name', title));
@@ -95,7 +97,13 @@
       if (l.text) who.appendChild(el('div', l.warn ? 'status warn' : 'status', l.text));
     });
     li.appendChild(who);
-    if (button) li.appendChild(button);
+    if (buttons && buttons.length) {
+      let box = el('div', 'row-actions');
+      buttons.forEach(function (b) {
+        box.appendChild(b);
+      });
+      li.appendChild(box);
+    }
     return li;
   }
 
@@ -123,22 +131,63 @@
             { text: d.text },
             { text: d.here.length ? 'There now: ' + d.here.join(', ') : '', warn: true },
           ],
-          d.canClose ? confirmButton('safe' + d.id, 'It is over', { do: 'safe', id: d.id }) : null
+          d.canClose ? [confirmButton('safe' + d.id, 'It is over', { do: 'safe', id: d.id })] : []
         )
       );
     });
   }
 
-  function renderWords() {
-    let words = $('danger-words');
+  function renderJobs() {
+    $('job-title').textContent = data.jobs.title;
+    let list = $('job-list');
+    clear(list);
+    data.jobs.rows.forEach(function (j) {
+      list.appendChild(
+        row(
+          j.urgent ? 'd-care' : '',
+          (j.urgent ? 'Now: ' : '') + j.what + (j.place ? ' · ' + j.place : ''),
+          [
+            { text: 'asked by ' + j.text },
+            { text: j.state, warn: j.urgent && j.free },
+            { text: j.dangers.length ? 'Keep out there: ' + j.dangers.join('; ') : '', warn: true },
+          ],
+          j.canClose
+            ? [
+                confirmButton('jobDone' + j.id, 'Done', { do: 'jobDone', id: j.id }),
+                confirmButton('jobCancel' + j.id, 'Not needed', { do: 'jobCancel', id: j.id }),
+              ]
+            : []
+        )
+      );
+    });
+  }
+
+  function renderJobPeople() {
+    let box = $('job-for');
+    let chosen = box.value;
+    clear(box);
+    [{ id: '', name: 'Anyone' }].concat(data.jobs.people).forEach(function (p) {
+      let o = el('option', '', p.name);
+      o.value = p.id;
+      box.appendChild(o);
+    });
+    // Someone who left the team is no choice any more.
+    box.value = chosen;
+    if (box.selectedIndex < 0) box.value = '';
+    show('job-for', data.jobs.people.length > 0);
+  }
+
+  /** Usual words to tap; then the place comes next. */
+  function renderWords(name, list) {
+    let words = $(name + '-words');
     clear(words);
-    data.dangers.words.forEach(function (w) {
+    list.forEach(function (w) {
       let b = el('button', '', w);
       b.type = 'button';
       b.disabled = busy;
       b.addEventListener('click', function () {
-        $('danger-what').value = w;
-        $('danger-place').focus();
+        $(name + '-what').value = w;
+        $(name + '-place').focus();
       });
       words.appendChild(b);
     });
@@ -157,7 +206,7 @@
             { text: t.text, warn: t.late },
             { text: t.dangers.length ? 'Danger there: ' + t.dangers.join('; ') : '', warn: true },
           ],
-          t.canClose ? confirmButton('back' + t.id, 'Is back', { do: 'back', id: t.id }) : null
+          t.canClose ? [confirmButton('back' + t.id, 'Is back', { do: 'back', id: t.id })] : []
         )
       );
     });
@@ -249,7 +298,14 @@
     if (!data) return;
     draw('attention', data.attention, renderAttention);
     draw('dangers', [data.dangers.title, data.dangers.rows], renderDangers);
-    draw('words', data.dangers.words, renderWords);
+    draw('words', data.dangers.words, function () {
+      renderWords('danger', data.dangers.words);
+    });
+    draw('jobs', [data.jobs.title, data.jobs.rows], renderJobs);
+    draw('jobWords', data.jobs.words, function () {
+      renderWords('job', data.jobs.words);
+    });
+    draw('jobPeople', data.jobs.people, renderJobPeople);
     draw('trips', data.trips, renderTrips);
     draw('people', data.headcount, renderPeople);
     draw('actions', [data.roll, data.canLead, data.canCheckIn], renderPeopleActions);
@@ -257,14 +313,52 @@
     draw('report', [data.canLead, data.reportHours, hours], renderReport);
   }
 
-  function setLevel(next) {
-    level = next;
-    document.querySelectorAll('#danger-level button').forEach(function (b) {
-      let on = b.dataset.level === level;
-      b.classList.toggle('active', on);
-      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  function press(selector, on) {
+    document.querySelectorAll(selector).forEach(function (b) {
+      b.classList.toggle('active', on(b));
+      b.setAttribute('aria-pressed', on(b) ? 'true' : 'false');
     });
   }
+
+  function setLevel(next) {
+    level = next;
+    press('#danger-level button', function (b) {
+      return b.dataset.level === level;
+    });
+  }
+
+  function setWhen(next) {
+    when = next;
+    press('#job-when button', function (b) {
+      return b.dataset.when === when;
+    });
+  }
+
+  function clearJobForm() {
+    $('job-what').value = '';
+    $('job-place').value = '';
+    $('job-for').value = '';
+    setWhen('later');
+  }
+
+  document.querySelectorAll('#job-when button').forEach(function (b) {
+    b.addEventListener('click', function () {
+      setWhen(b.dataset.when);
+    });
+  });
+
+  $('job-form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    act({
+      do: 'job',
+      what: $('job-what').value,
+      place: $('job-place').value,
+      urgent: when === 'now',
+      for: $('job-for').value,
+    }).then(function (r) {
+      if (r) clearJobForm();
+    });
+  });
 
   document.querySelectorAll('#danger-level button').forEach(function (b) {
     b.addEventListener('click', function () {
@@ -355,9 +449,18 @@
     drawn = {};
     armed = null;
     clearTimeout(armedTimer);
-    ['danger-list', 'trip-list', 'people-list', 'site-info', 'attention'].forEach(function (id) {
+    [
+      'danger-list',
+      'job-list',
+      'job-for',
+      'trip-list',
+      'people-list',
+      'site-info',
+      'attention',
+    ].forEach(function (id) {
       clear($(id));
     });
+    clearJobForm();
     $('report-text').textContent = '';
     $('report-note').value = '';
     $('danger-what').value = '';

@@ -4,6 +4,7 @@ import {
   deriveFieldStatus,
   encodeFieldText,
   fieldReminders,
+  jobText,
   parseFieldText,
   shiftReport,
   type CheckInState,
@@ -11,6 +12,7 @@ import {
   type FieldMember,
   type FieldSignal,
   type FieldStatus,
+  type JobMove,
   type Reminder,
   type SiteInfo,
 } from '../core/fields';
@@ -70,12 +72,13 @@ function stillNeeded(m: PublicTimelineMessage, status: FieldStatus): boolean {
     return s.kind === 'checkIn' && s.rollId !== null && s.rollId === status.roll?.id;
   }
   if (s.kind === 'danger') return status.dangers.some((d) => d.id === s.id);
+  if (s.kind === 'job' || s.kind === 'jobMove') return status.jobs.some((j) => j.id === s.id);
   return s.kind === 'trip' && status.trips.some((t) => t.id === s.id);
 }
 
 /**
- * Reads roll calls, check-ins, trips, dangers and site info from the main channel's log (ADR-061) and
- * sends them.
+ * Reads roll calls, check-ins, trips, dangers, jobs and site info from the main channel's log
+ * (ADR-061) and sends them.
  * Checks are coalesced, one at a time.
  */
 export class FieldWatcher {
@@ -219,6 +222,35 @@ export class FieldWatcher {
     const d = this.status?.dangers.find((x) => x.id === id);
     if (d === undefined) return Promise.resolve(null);
     return this.send({ kind: 'dangerEnd', id, text: dangerText(d) });
+  }
+
+  /** Asks the team for something (ADR-067). A choice of a person counts only from leaders. */
+  public async askJob(
+    what: string,
+    place: string,
+    urgent: boolean,
+    forPeer: string | null
+  ): Promise<string | null> {
+    if (what.trim() === '') return 'Say what needs doing.';
+    const members = forPeer === null ? [] : (await this.deps.members()).map(toFieldMember);
+    const chosen = members.find((m) => m.peerIdHex === forPeer);
+    if (forPeer !== null && chosen === undefined) return 'That person is not in the team any more.';
+    return this.send({
+      kind: 'job',
+      id: this.deps.randomId(),
+      what,
+      place,
+      urgent,
+      forPeer,
+      forName: chosen?.name,
+    });
+  }
+
+  /** "I do it", "I cannot", "Done" or "Not needed". Other phones check who may say what. */
+  public moveJob(id: string, move: JobMove): Promise<string | null> {
+    const j = this.status?.jobs.find((x) => x.id === id);
+    if (j === undefined) return Promise.resolve('That job is already closed.');
+    return this.send({ kind: 'jobMove', id, move, text: jobText(j) });
   }
 
   /** What happened in the last hours, as plain text (ADR-065). Null without a team. */

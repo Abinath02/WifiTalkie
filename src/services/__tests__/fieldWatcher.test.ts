@@ -270,6 +270,26 @@ describe('FieldWatcher (ADR-061)', () => {
     expect(await t.watcher.report(8, '')).toContain('Danger is over: Gas · Shaft 2');
   });
 
+  it('asks for something, keeps it after many messages, and closes it (ADR-067)', async () => {
+    const t = setup();
+    expect(await t.watcher.askJob(' ', '', false, null)).toBe('Say what needs doing.');
+    expect(await t.watcher.askJob('Fix pump', '', false, 'ee'.repeat(32))).toMatch(/not in the/);
+    expect(await t.watcher.askJob('Fix pump', 'Shaft 2', true, BOSS.peerIdHex)).toBeNull();
+    const id = t.status()?.jobs[0].id ?? '';
+    expect(await t.watcher.moveJob(id, 'take')).toBeNull();
+    for (let i = 0; i < FIELD_DEEP_WINDOW + 5; i += 1) t.add(`m${i}`);
+    await t.watcher.refresh();
+    t.wait(FIELD_DEEP_EVERY_SEC + 1);
+    await t.watcher.refresh();
+    expect(t.status()?.jobs).toMatchObject([
+      { what: 'Fix pump', urgent: true, doers: [{ name: BOSS.name }] },
+    ]);
+    expect(await t.watcher.moveJob(id, 'done')).toBeNull();
+    expect(t.status()?.jobs).toEqual([]);
+    expect(await t.watcher.moveJob(id, 'done')).toBe('That job is already closed.');
+    expect(await t.watcher.report(8, '')).toContain('Job done: Fix pump · Shaft 2');
+  });
+
   it('reads only the time of the report, and says when that was too much', async () => {
     const t = setup();
     for (let i = 0; i < FIELD_WINDOW * 3; i += 1) t.add(`m${i}`);

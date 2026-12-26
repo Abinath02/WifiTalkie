@@ -6,6 +6,7 @@ import {
   type Headcount,
   type HeadcountRow,
   type HeadcountState,
+  type Job,
   type Trip,
   type TripBoard,
 } from '../../core/fields';
@@ -93,6 +94,27 @@ export function dangerBoardTitle(dangers: readonly Danger[]): string {
 /** "Keep out" dangers for this person: of the whole site, or where their open trip goes. */
 export function dangersForSelf(dangers: readonly Danger[], ownTrip: Trip | null): Danger[] {
   return dangersAt(dangers, ownTrip?.place ?? '').filter((d) => d.level === 'stop');
+}
+
+export function jobBoardTitle(jobs: readonly Job[]): string {
+  if (jobs.length === 0) return 'No open jobs';
+  const free = jobs.filter((j) => j.doers.length === 0).length;
+  return `${jobs.length} open${free > 0 ? ` · ${free} nobody yet` : ''}`;
+}
+
+/** "Nobody yet", "Kumar is on it", "For Kumar, no answer yet". With `you`, this phone's user is "you". */
+export function jobStateText(j: Job, you = false): string {
+  const nameOf = (p: { name: string; isSelf: boolean }) => (you && p.isSelf ? 'you' : p.name);
+  if (j.doers.length > 0) {
+    const names = j.doers.map(nameOf).join(', ');
+    const text = `${names} ${j.doers.length > 1 || names === 'you' ? 'are' : 'is'} on it`;
+    return text.startsWith('you') ? `Y${text.slice(1)}` : text;
+  }
+  const p = j.forPerson;
+  if (p === null) return 'Nobody yet';
+  return j.cannot.includes(p.peerIdHex.toLowerCase())
+    ? `Nobody yet, ${nameOf(p)} cannot do it`
+    : `For ${nameOf(p)}, no answer yet`;
 }
 
 /** "tel:" link for the emergency number, or null when it holds no number. */
