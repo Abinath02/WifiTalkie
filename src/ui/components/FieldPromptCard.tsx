@@ -1,10 +1,11 @@
 import React from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
-import { dangerText } from '../../core/fields';
+import { dangerText, jobText, keepOutAt } from '../../core/fields';
 import { theme } from '../theme';
 import { CheckInButtons, OffDutyButton } from './CheckInButtons';
 import { dangersForSelf } from './fieldView';
+import { JobAnswer } from './JobCard';
 import { TripButtons } from './TripBoardCard';
 import { useFieldActions } from './useFieldActions';
 
@@ -12,13 +13,16 @@ const { colors, spacing, radii, typography } = theme;
 
 /**
  * On the talk screen: a place to keep out of (ADR-065), a running roll call, or a check-in or return
- * that is due (ADR-061, ADR-063).
+ * that is due (ADR-061, ADR-063), or a job for this person (ADR-067).
  */
 export function FieldPromptCard() {
   const actions = useFieldActions();
   const { prompt, error } = actions;
   const keepOut = dangersForSelf(actions.dangers, actions.ownTrip);
-  if (prompt === null && error === null && keepOut.length === 0) return null;
+  // One question at a time: the card must stay small.
+  const job = prompt === null ? actions.askedJob : null;
+  if (prompt === null && job === null && error === null && keepOut.length === 0) return null;
+  const jobDangers = job === null ? [] : keepOutAt(actions.dangers, job.place);
   return (
     <View style={styles.card} testID="field-prompt">
       {keepOut.length > 0 ? (
@@ -26,7 +30,20 @@ export function FieldPromptCard() {
           {`⛔ Keep out: ${dangerText(keepOut[0])}${keepOut.length > 1 ? ` (and ${keepOut.length - 1} more)` : ''}`}
         </Text>
       ) : null}
-      {prompt !== null || error !== null ? (
+      {job !== null ? (
+        <>
+          <Text style={styles.title} numberOfLines={2} testID="field-job">
+            {`${job.urgent ? '❗ Now' : '🛠️ For you'}: ${jobText(job)} (${job.name})`}
+          </Text>
+          {jobDangers.length > 0 ? (
+            <Text style={styles.danger} numberOfLines={2} testID="field-job-danger">
+              {`⛔ Keep out: ${dangerText(jobDangers[0])}`}
+            </Text>
+          ) : null}
+          <JobAnswer job={job} actions={actions} />
+        </>
+      ) : null}
+      {prompt !== null || (error !== null && job === null) ? (
         <>
           <Text style={styles.title}>
             {prompt?.kind === 'roll'

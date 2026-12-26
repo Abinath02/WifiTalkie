@@ -104,7 +104,8 @@ button:disabled {
 }
 
 input,
-textarea {
+textarea,
+.stack select {
   font: inherit;
   color: var(--text);
   background: var(--bg);
@@ -597,6 +598,13 @@ h3 {
 
 .site-grid .roster .name {
   overflow-wrap: anywhere;
+}
+
+.row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
 }
 
 .site-grid .d-stop {

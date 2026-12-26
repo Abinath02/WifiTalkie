@@ -3,9 +3,12 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   deriveHeadcount,
   isLate,
+  jobForSelf,
   tripBoard,
   type Danger,
+  type FieldMember,
   type Headcount,
+  type Job,
   type Trip,
   type TripBoard,
 } from '../../core/fields';
@@ -22,6 +25,10 @@ export interface FieldActions {
   board: TripBoard;
   ownTrip: Trip | null;
   dangers: readonly Danger[];
+  jobs: readonly Job[];
+  /** A job this person should answer now (ADR-067). */
+  askedJob: Job | null;
+  members: readonly FieldMember[];
   prompt: FieldPrompt;
   /** The team checks in regularly and this person has not left yet. */
   canLeave: boolean;
@@ -97,6 +104,9 @@ export function useFieldActions(): FieldActions {
     board,
     ownTrip,
     dangers: status.dangers,
+    jobs: status.jobs,
+    askedJob: !hasTeam || last?.state === 'off' ? null : jobForSelf(status.jobs, selfKey),
+    members,
     prompt,
     canLeave: hasTeam && checkInMin > 0 && last?.state !== 'off',
     nowSec,

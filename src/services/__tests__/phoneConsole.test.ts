@@ -96,6 +96,8 @@ function source(over: Partial<ConsoleSource> = {}) {
         reportDanger: async (what) => (what === '' ? 'Say what is dangerous.' : null),
         endDanger: async () => null,
         endTrip: async () => null,
+        askJob: async () => null,
+        moveJob: async () => null,
         report: async () => null,
       },
     },

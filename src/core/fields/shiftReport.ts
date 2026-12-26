@@ -12,6 +12,7 @@ import {
   type HeadcountState,
 } from './fieldStatus';
 import { cleanField, fieldDisplayText, formatClock, parseFieldText } from './fieldText';
+import { deriveJobs, jobText, openJobs, type Job } from './jobs';
 import { isLate } from './trips';
 
 export const REPORT_HOURS: readonly number[] = [8, 12, 24];
@@ -78,6 +79,36 @@ export function shiftReport(input: ShiftReportInput): string {
     ids.add(s.id);
     fixed.push(`${fieldDisplayText(m.text)} (${nameOf(m)}, ${clock(m.claimedAt)})`);
   }
+  const jobs = deriveJobs(messages, members);
+  const jobKey = (j: Job) => `${j.peerIdHex.toLowerCase()}:${j.id}`;
+  const knownJobs = new Set(jobs.map(jobKey));
+  const todo = openJobs([...jobs, ...status.jobs.filter((j) => !knownJobs.has(jobKey(j)))]);
+  const jobLine = (j: Job) => {
+    const who =
+      j.doers.length > 0
+        ? `on it: ${j.doers.map((d) => d.name).join(', ')}`
+        : j.forPerson !== null
+          ? `for ${j.forPerson.name}, not started`
+          : 'nobody yet';
+    return `${j.urgent ? 'NOW: ' : ''}${jobText(j)} (${j.name}, ${clock(j.at)}; ${who})`;
+  };
+  const done = jobs
+    .flatMap((j) => (j.closed?.done && j.closed.at >= fromSec ? [{ j, end: j.closed }] : []))
+    .sort((a, b) => a.end.at - b.end.at)
+    .map(({ j, end }) => {
+      // A leader may close a job that others did: name them, not only the leader.
+      const by = j.doers.map((d) => d.name);
+      const who = by.length === 0 || by.includes(end.by) ? [] : [`closed by ${end.by}`];
+      return `${jobText(j)} (${[...(by.length > 0 ? by : [end.by]), ...who].join(', ')}, ${clock(end.at)})`;
+    });
+  // Asked before the messages that were read: the message still names the job.
+  const jobIds = new Set(jobs.map((j) => j.id));
+  for (const m of during) {
+    const s = parseFieldText(m.text);
+    if (s?.kind !== 'jobMove' || s.move !== 'done' || jobIds.has(s.id)) continue;
+    jobIds.add(s.id);
+    done.push(`${fieldDisplayText(m.text)} (${nameOf(m)}, ${clock(m.claimedAt)})`);
+  }
   const people = status.trips.reduce((n, t) => n + t.people, 0);
   // A finished roll call says nothing now, so count the last check-ins.
   const count = deriveHeadcount(
@@ -100,6 +131,8 @@ export function shiftReport(input: ShiftReportInput): string {
     `${clock(fromSec)} to ${clock(nowSec)}, made ${formatClock(nowSec, 0)}`,
     ...section(`Open dangers: ${open.length}`, open.map(dangerLine)),
     ...section(`Dangers that are over: ${fixed.length}`, fixed),
+    ...section(`Open jobs: ${todo.length}`, todo.map(jobLine)),
+    ...section(`Jobs done: ${done.length}`, done),
     ...section(
       `Still out: ${people} ${people === 1 ? 'person' : 'people'}`,
       status.trips.map(

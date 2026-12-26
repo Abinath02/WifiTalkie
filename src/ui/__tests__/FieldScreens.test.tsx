@@ -1,7 +1,13 @@
 import React from 'react';
 import { fireEvent, render, waitFor } from '@testing-library/react-native';
 
-import { defaultSetup, EMPTY_FIELD_STATUS, type Danger, type Trip } from '../../core/fields';
+import {
+  defaultSetup,
+  EMPTY_FIELD_STATUS,
+  type Danger,
+  type Job,
+  type Trip,
+} from '../../core/fields';
 import { useFieldStore } from '../../state/useFieldStore';
 import { useIdentityStore } from '../../state/useIdentityStore';
 import { useMapStore } from '../../state/useMapStore';
@@ -61,6 +67,8 @@ const mockWatcher = {
   endTrip: jest.fn(async () => null),
   reportDanger: jest.fn(async () => null),
   endDanger: jest.fn(async () => null),
+  askJob: jest.fn(async () => null),
+  moveJob: jest.fn(async () => null),
   report: jest.fn(async (): Promise<string | null> => 'REPORT TEXT'),
 };
 jest.mock('../../services/linkSyncInstance', () => ({
@@ -444,6 +452,124 @@ describe('danger board (ADR-065)', () => {
     withDangers([], [], false);
     const member = await render(<GuideScreen />);
     expect(member.queryByTestId('report-card')).toBeNull();
+  });
+});
+
+describe('job board (ADR-067)', () => {
+  const ME = { peerIdHex: 'aa', name: 'Boss', isSelf: true };
+  const RAVI = { peerIdHex: 'bb', name: 'Ravi', isSelf: false };
+  const job = (over: Partial<Job>): Job => ({
+    id: '0000000a',
+    ...RAVI,
+    what: 'Bring water',
+    place: 'Shaft 2',
+    urgent: false,
+    forPerson: null,
+    at: Math.floor(Date.now() / 1000) - 300,
+    doers: [],
+    cannot: [],
+    closed: null,
+    ...over,
+  });
+  const withJobs = (jobs: Job[], leads = true, more: object = {}) => {
+    useIdentityStore.setState({ publicState: { status: 'admin' } as never });
+    useFieldStore.setState({
+      setup: defaultSetup('mine'),
+      members: [
+        { ...ME, leads },
+        { ...RAVI, leads: false },
+      ],
+      status: { ...EMPTY_FIELD_STATUS, jobs, ...more },
+    });
+  };
+
+  it('asks for something; only a leader chooses a person', async () => {
+    withJobs([]);
+    const ui = await render(<GuideScreen />);
+    expect(ui.getByTestId('job-summary').props.children).toBe('No open jobs');
+    await fireEvent.press(ui.getByTestId('job-open'));
+    await fireEvent.press(ui.getByTestId('job-send'));
+    expect(mockWatcher.askJob).not.toHaveBeenCalled();
+    await fireEvent.press(ui.getByTestId('job-word-Check the air'));
+    await fireEvent.changeText(ui.getByTestId('job-place'), 'Level 3');
+    await fireEvent.press(ui.getByTestId('job-now'));
+    await fireEvent.press(ui.getByTestId('job-for-bb'));
+    await fireEvent.press(ui.getByTestId('job-send'));
+    expect(mockWatcher.askJob).toHaveBeenCalledWith('Check the air', 'Level 3', true, 'bb');
+    await waitFor(() => expect(ui.queryByTestId('job-send')).toBeNull());
+    await ui.unmount();
+    withJobs([], false);
+    const member = await render(<GuideScreen />);
+    await fireEvent.press(member.getByTestId('job-open'));
+    expect(member.queryByTestId('job-for-bb')).toBeNull();
+  });
+
+  it('takes a job with one tap and closes it with two', async () => {
+    withJobs([job({})], false);
+    const ui = await render(<GuideScreen />);
+    expect(ui.getByTestId('job-state-0000000a').props.children).toBe('Nobody yet');
+    expect(ui.queryByTestId('job-done-0000000a')).toBeNull();
+    expect(ui.queryByTestId('job-cannot-0000000a')).toBeNull();
+    await fireEvent.press(ui.getByTestId('job-take-0000000a'));
+    expect(mockWatcher.moveJob).toHaveBeenLastCalledWith('0000000a', 'take');
+    await ui.unmount();
+    withJobs([job({ doers: [ME] })], false);
+    const mine = await render(<GuideScreen />);
+    expect(mine.getByTestId('job-state-0000000a').props.children).toBe('You are on it');
+    expect(mine.queryByTestId('job-take-0000000a')).toBeNull();
+    expect(mine.queryByTestId('job-cancel-0000000a')).toBeNull();
+    await fireEvent.press(mine.getByTestId('job-done-0000000a'));
+    expect(mockWatcher.moveJob).toHaveBeenCalledTimes(1);
+    await fireEvent.press(mine.getByTestId('job-done-0000000a'));
+    expect(mockWatcher.moveJob).toHaveBeenLastCalledWith('0000000a', 'done');
+  });
+
+  it('lets a leader call it off and others help', async () => {
+    withJobs([job({ doers: [RAVI] })]);
+    const ui = await render(<GuideScreen />);
+    expect(ui.getByTestId('job-state-0000000a').props.children).toBe('Ravi is on it');
+    expect(ui.getByText('I help')).toBeTruthy();
+    await fireEvent.press(ui.getByTestId('job-cancel-0000000a'));
+    await fireEvent.press(ui.getByTestId('job-cancel-0000000a'));
+    expect(mockWatcher.moveJob).toHaveBeenCalledWith('0000000a', 'cancel');
+  });
+
+  it('asks the chosen person on the talk screen, who may say no', async () => {
+    withJobs([job({ forPerson: ME })], false);
+    const ui = await render(<FieldPromptCard />);
+    expect(ui.getByTestId('field-job').props.children).toBe(
+      '🛠️ For you: Bring water · Shaft 2 (Ravi)'
+    );
+    await fireEvent.press(ui.getByTestId('job-cannot-0000000a'));
+    expect(mockWatcher.moveJob).toHaveBeenCalledWith('0000000a', 'drop');
+    await ui.unmount();
+    withJobs([job({ forPerson: ME, cannot: ['aa'] })], false);
+    const no = await render(<FieldPromptCard />);
+    expect(no.queryByTestId('field-prompt')).toBeNull();
+    await no.unmount();
+    const guide = await render(<GuideScreen />);
+    expect(guide.getByTestId('job-state-0000000a').props.children).toBe(
+      'Nobody yet, you cannot do it'
+    );
+    expect(guide.getByText('I can do it now')).toBeTruthy();
+  });
+
+  it('stays quiet for normal jobs, off duty, and behind a roll call', async () => {
+    const urgent = job({ urgent: true });
+    const roll = { id: '0000000b', startedBy: 'Ravi', startedAt: 1, answers: new Map() };
+    const off = new Map([['aa', { state: 'off', at: 1 }]]);
+    for (const [j, more, text] of [
+      [urgent, {}, true],
+      [job({}), {}, false],
+      [urgent, { lastCheckIn: off }, false],
+      [urgent, { roll }, false],
+    ] as [Job, object, boolean][]) {
+      withJobs([j], false, more);
+      const ui = await render(<FieldPromptCard />);
+      expect(ui.queryByTestId('field-job') !== null).toBe(text);
+      expect(ui.queryByTestId('job-cannot-0000000a')).toBeNull();
+      await ui.unmount();
+    }
   });
 });
 
