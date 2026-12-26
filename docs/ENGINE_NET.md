@@ -268,6 +268,8 @@ In Step 5c-2b, a discovered peer entry in `PeerTable` is considered **alive** if
 2. **Open authenticated link (`linkOpen == true`)**: Native currently holds an `ESTABLISHED` TCP link associated with that `peerId`.
 3. **Fallback TTL (`nowMs - lastSeenMs < peerTtlMs`, default `30_000 ms`)**: Applies when neither (1) nor (2) holds (for example after `onServiceLost` or link close). `lastSeenMs` is refreshed by NSD updates **and** by any authenticated UDP packet (`PacketCrypto.openPacket` succeeded) arriving from the peer's exact `(ip, udpPort)` (addresses are still discovery-only; a UDP packet from a mismatched source never mutates `PeerTable` and increments `addressMismatches`).
 
+A link can open before discovery has found the peer. Its marks (`authenticated`, `linkOpen`) then wait in `PeerTable` until the peer is added (ADR-073).
+
 **Network-change reset**: `EngineRuntime` registers a `ConnectivityManager.NetworkCallback` for `TRANSPORT_WIFI`. When the active Wi-Fi network is lost or switches to a different network/IPv4 address:
 
 - `EngineCore.onNetworkChanged()` clears all stale peer addresses from `PeerTable` (`peers` event emitted).

@@ -39,6 +39,7 @@ sealed class PeerUpsertResult {
  * - Enforces cap of `maxPeers` (default 64): prunes expired first, then evicts the least
  *   recently seen unauthenticated peer; if all entries are authenticated, rejects newcomers.
  * - Preserves `authenticated` across discovery refreshes.
+ * - A peer can connect before discovery finds it: its marks wait here until it is added.
  * - Addresses are modified ONLY via discovery (`upsertDiscovered`); incoming UDP source
  *   mismatches are counted without mutating any peer entry.
  */
@@ -67,6 +68,9 @@ class PeerTable(
   }
 
   private val peers = LinkedHashMap<String, PeerEntry>()
+  /** Marks of peers that are not in the table yet. */
+  private val earlyAuthenticated = HashSet<String>()
+  private val earlyLinkOpen = HashSet<String>()
   private var addressMismatchCount: Long = 0L
   private var collisionEventsCount: Long = 0L
 
@@ -156,10 +160,10 @@ class PeerTable(
       udpPort = record.udpPort,
       tcpPort = record.tcpPort,
       lastSeenMs = nowMs,
-      authenticated = false,
+      authenticated = earlyAuthenticated.remove(record.peerIdHex),
       shortIdCollision = collides,
       nsdPresent = nsdPresent,
-      linkOpen = false
+      linkOpen = earlyLinkOpen.remove(record.peerIdHex)
     )
     peers[record.peerIdHex] = entry
     if (collides) {
@@ -172,8 +176,13 @@ class PeerTable(
     )
   }
 
+  /** False when discovery has not found the peer yet; the mark is kept for then. */
   fun markAuthenticated(peerIdHex: String, authenticated: Boolean = true): Boolean {
-    val existing = peers[peerIdHex] ?: return false
+    val existing = peers[peerIdHex]
+    if (existing == null) {
+      keepEarly(earlyAuthenticated, peerIdHex, authenticated)
+      return false
+    }
     if (existing.authenticated != authenticated) {
       peers[peerIdHex] = existing.copy(authenticated = authenticated)
     }
@@ -195,7 +204,11 @@ class PeerTable(
     nowMs: Long,
     clearNsdOnClose: Boolean = false
   ): Boolean {
-    val existing = peers[peerIdHex] ?: return false
+    val existing = peers[peerIdHex]
+    if (existing == null) {
+      keepEarly(earlyLinkOpen, peerIdHex, open)
+      return false
+    }
     val nextNsd = if (!open && clearNsdOnClose) false else existing.nsdPresent
     val changed = existing.linkOpen != open || existing.nsdPresent != nextNsd
     peers[peerIdHex] = existing.copy(
@@ -210,6 +223,9 @@ class PeerTable(
    * Drops all cached peer addresses after a local Wi-Fi network change so peers re-resolve cleanly.
    */
   fun onNetworkChanged(): List<PeerEntry> {
+    // Every link was closed before this.
+    earlyAuthenticated.clear()
+    earlyLinkOpen.clear()
     if (peers.isEmpty()) {
       return emptyList()
     }
@@ -268,6 +284,12 @@ class PeerTable(
 
   fun clear() {
     peers.clear()
+    earlyAuthenticated.clear()
+    earlyLinkOpen.clear()
+  }
+
+  private fun keepEarly(marks: HashSet<String>, peerIdHex: String, on: Boolean) {
+    if (!on) marks.remove(peerIdHex) else if (marks.size < maxPeers) marks.add(peerIdHex)
   }
 
   private fun recomputeCollisionForShortId(shortIdHex: String) {

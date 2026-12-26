@@ -25,7 +25,8 @@ public enum PeerUpsertResult: Equatable, Sendable {
 
 /// Bounded per-team peer table keyed by full peerId hex: ignores foreign teams and itself, flags
 /// shortId collisions, expires after the TTL (unless NSD-present or link-open), evicts the least
-/// recently seen unauthenticated peer when full. Addresses change only via discovery.
+/// recently seen unauthenticated peer when full. Addresses change only via discovery. A peer can
+/// connect before discovery finds it: its marks wait here until it is added.
 public final class PeerTable {
   public static let maxPeers = 64
   public static let defaultPeerTtlMs: Int64 = 30_000
@@ -35,6 +36,9 @@ public final class PeerTable {
   public let peerTtlMs: Int64
   public let maxPeers: Int
   private var peers: [String: PeerEntry] = [:]
+  /// Marks of peers that are not in the table yet.
+  private var earlyAuthenticated: Set<String> = []
+  private var earlyLinkOpen: Set<String> = []
   public private(set) var addressMismatches: Int64 = 0
   public private(set) var shortIdCollisionEvents: Int64 = 0
 
@@ -101,14 +105,19 @@ public final class PeerTable {
     if collides { shortIdCollisionEvents += 1 }
     peers[r.peerIdHex] = PeerEntry(
       peerIdHex: r.peerIdHex, shortIdHex: sid, ip: ip, udpPort: r.udpPort, tcpPort: r.tcpPort,
-      lastSeenMs: nowMs, authenticated: false, shortIdCollision: collides, nsdPresent: nsdPresent, linkOpen: false)
+      lastSeenMs: nowMs, authenticated: earlyAuthenticated.remove(r.peerIdHex) != nil, shortIdCollision: collides,
+      nsdPresent: nsdPresent, linkOpen: earlyLinkOpen.remove(r.peerIdHex) != nil)
     if collides { recomputeCollision(sid) }
     return .added(peers[r.peerIdHex]!, evictedPeerIdHex: evicted)
   }
 
+  /// False when discovery has not found the peer yet; the mark is kept for then.
   @discardableResult
   public func markAuthenticated(_ peerIdHex: String, _ authenticated: Bool = true) -> Bool {
-    guard var e = peers[peerIdHex] else { return false }
+    guard var e = peers[peerIdHex] else {
+      keepEarly(&earlyAuthenticated, peerIdHex, authenticated)
+      return false
+    }
     e.authenticated = authenticated
     peers[peerIdHex] = e
     return true
@@ -123,7 +132,10 @@ public final class PeerTable {
   }
 
   public func markLinkOpen(_ peerIdHex: String, open: Bool, nowMs: Int64, clearNsdOnClose: Bool = false) -> Bool {
-    guard var e = peers[peerIdHex] else { return false }
+    guard var e = peers[peerIdHex] else {
+      keepEarly(&earlyLinkOpen, peerIdHex, open)
+      return false
+    }
     let nextNsd = (!open && clearNsdOnClose) ? false : e.nsdPresent
     let changed = e.linkOpen != open || e.nsdPresent != nextNsd
     e.linkOpen = open
@@ -136,7 +148,7 @@ public final class PeerTable {
   /// Drops every cached address after a Wi-Fi change so peers re-resolve.
   public func onNetworkChanged() -> [PeerEntry] {
     let dropped = Array(peers.values)
-    peers.removeAll()
+    clear() // every link was closed before this
     return dropped
   }
 
@@ -172,7 +184,15 @@ public final class PeerTable {
     return true
   }
 
-  public func clear() { peers.removeAll() }
+  public func clear() {
+    peers.removeAll()
+    earlyAuthenticated.removeAll()
+    earlyLinkOpen.removeAll()
+  }
+
+  private func keepEarly(_ marks: inout Set<String>, _ peerIdHex: String, _ on: Bool) {
+    if !on { marks.remove(peerIdHex) } else if marks.count < maxPeers { marks.insert(peerIdHex) }
+  }
 
   private func recomputeCollision(_ sid: String) {
     let matching = peers.values.filter { $0.shortIdHex == sid }
