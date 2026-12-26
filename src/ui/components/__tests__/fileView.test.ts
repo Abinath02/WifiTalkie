@@ -1,4 +1,4 @@
-import { fileBubbleView, photoBox } from '../fileView';
+import { fileBubbleView, keepDaysLabel, photoBox, storageUsageText } from '../fileView';
 
 jest.mock('../../../services/engine', () => ({}));
 
@@ -43,9 +43,22 @@ describe('fileBubbleView', () => {
     }
   });
 
-  it('never offers to download your own missing file', () => {
-    expect(fileBubbleView({ ref: small, isSelf: true, status: null, uri: null }).action).toBe(
-      'none'
+  it('offers deleted files for a tap: small ones and your own', () => {
+    const v = { status: 'Tap to download · 195 KB', action: 'download', progress: null };
+    const base = { ref: small, status: null, uri: null };
+    expect(fileBubbleView({ ...base, isSelf: false, auto: false })).toEqual(v);
+    expect(fileBubbleView({ ...base, isSelf: true })).toEqual(v);
+    expect(fileBubbleView({ ...base, isSelf: false }).status).toBe('Checking…');
+  });
+});
+
+describe('storage settings', () => {
+  it('names the choices and the space used', () => {
+    expect([7, 0].map(keepDaysLabel)).toEqual(['7 days', 'Always']);
+    expect(storageUsageText({ files: 0, bytes: 0 })).toBe('Nothing stored on this phone');
+    expect(storageUsageText({ files: 1, bytes: 2048 })).toBe('1 file · 2 KB on this phone');
+    expect(storageUsageText({ files: 12, bytes: 3_565_158 })).toBe(
+      '12 files · 3.4 MB on this phone'
     );
   });
 });

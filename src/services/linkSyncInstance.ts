@@ -1,5 +1,6 @@
 import { AppState } from 'react-native';
 
+import type { TimelineKey } from '../core/log';
 import { bytesToHex } from '../core/protocol';
 import { encodeFileText, type FileRef, type FileKind } from '../core/files';
 import type { SosReason } from '../core/sos';
@@ -34,9 +35,11 @@ import { linkService } from './link';
 import { LinkSyncService } from './linkSync';
 import { MessageNotifier } from './messageNotifier';
 import { PhoneHubService } from './phoneHub';
+import { prefsStore } from './prefs';
 import { expoRandomSource } from './random';
 import { expoSecureStore } from './secureStore';
 import { sendSosSignal, SosWatcher } from './sos';
+import { FileStorage } from './storage';
 
 const FIRE_ROOM_ID = 1;
 
@@ -233,6 +236,25 @@ export const fileTransferService = new FileTransferService({
   store: blobStoreFromNative(nativeBlobs),
 });
 
+/** Clean-up of stored photos and files (ADR-068). */
+export const fileStorage = new FileStorage<TimelineKey>({
+  list: () => nativeBlobs.list(),
+  remove: (hash) => nativeBlobs.remove(hash),
+  clear: () => nativeBlobs.clear(),
+  forget: (hashes) => {
+    fileTransferService.forget(hashes);
+    useFilesStore.getState().forget(hashes);
+  },
+  isActive: (hash) => fileTransferService.isActive(hash),
+  roomIds: heldRoomIds,
+  page: async (roomId, cursor, limit) => {
+    const res = await chatService.timeline(roomId, cursor ?? undefined, limit);
+    return res.ok ? { messages: res.value.messages, next: res.value.nextCursor } : null;
+  },
+  prefs: prefsStore,
+  nowMs: () => Date.now(),
+});
+
 const fileWatcher = new FileWatcher({
   roomIds: heldRoomIds,
   latest: async (roomId) => {
@@ -240,6 +262,7 @@ const fileWatcher = new FileWatcher({
     return res.ok ? res.value.messages : [];
   },
   ensure: (ref, author) => fileTransferService.ensure(ref, author),
+  mayFetch: (claimedAt) => fileStorage.mayAutoDownload(claimedAt),
 });
 
 /** Reads a stored file's URI into the store (for display). */
@@ -313,6 +336,10 @@ function startFiles(): void {
     useFilesStore.getState().setStatus(hash, status);
     if (status.state === 'complete') void loadFileUri(hash);
   });
-  chatService.subscribeTimeline(() => void fileWatcher.refresh());
+  chatService.subscribeTimeline(() => {
+    void fileWatcher.refresh();
+    void fileStorage.cleanIfDue();
+  });
   void fileWatcher.refresh();
+  void fileStorage.cleanIfDue();
 }

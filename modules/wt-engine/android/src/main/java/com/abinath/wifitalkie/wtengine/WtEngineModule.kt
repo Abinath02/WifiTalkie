@@ -539,6 +539,23 @@ class WtEngineModule : Module() {
       BlobImporter.store(context).finish(hash)
     }
 
+    AsyncFunction("blobList") {
+      val context = appContext.reactContext ?: return@AsyncFunction null
+      BlobImporter.store(context).list().map {
+        mapOf("hash" to it.hash, "size" to it.size, "atMs" to it.atMs, "complete" to it.complete)
+      }
+    }
+
+    AsyncFunction("blobRemove") { hash: String ->
+      val context = appContext.reactContext ?: return@AsyncFunction false
+      BlobImporter.store(context).remove(hash)
+    }
+
+    AsyncFunction("blobClear") {
+      val context = appContext.reactContext ?: return@AsyncFunction 0
+      BlobImporter.clear(context)
+    }
+
     AsyncFunction("blobImportImage") { params: Map<String, Any?> ->
       val context = appContext.reactContext ?: return@AsyncFunction mapOf("ok" to false, "reason" to "NO_CONTEXT")
       val uri = params["uri"] as? String ?: return@AsyncFunction mapOf("ok" to false, "reason" to "INVALID_PARAMS")

@@ -12,6 +12,8 @@ export interface FilesStoreState {
   lastError: string | null;
   setStatus: (hash: string, status: FileStatus) => void;
   setUri: (hash: string, uri: string) => void;
+  /** Files deleted from this phone (all when omitted). */
+  forget: (hashes?: readonly string[]) => void;
   setPreparing: (preparing: boolean, error?: string | null) => void;
 }
 
@@ -22,5 +24,16 @@ export const useFilesStore = create<FilesStoreState>((set) => ({
   lastError: null,
   setStatus: (hash, status) => set((s) => ({ statuses: { ...s.statuses, [hash]: status } })),
   setUri: (hash, uri) => set((s) => ({ uris: { ...s.uris, [hash]: uri } })),
+  forget: (hashes) =>
+    set((s) => {
+      if (hashes === undefined) return { statuses: {}, uris: {} };
+      const statuses = { ...s.statuses };
+      const uris = { ...s.uris };
+      for (const hash of hashes) {
+        delete statuses[hash];
+        delete uris[hash];
+      }
+      return { statuses, uris };
+    }),
   setPreparing: (preparing, error = null) => set({ preparing, lastError: error }),
 }));

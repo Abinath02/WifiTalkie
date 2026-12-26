@@ -17,6 +17,8 @@ export function fileBubbleView(input: {
   isSelf: boolean;
   status: FileStatus | null;
   uri: string | null;
+  /** False when small files wait for a tap too (deleted to save space, ADR-068). */
+  auto?: boolean;
 }): FileBubbleView {
   const size = formatBytes(input.ref.size);
   if (input.uri !== null || input.status?.state === 'complete') {
@@ -33,11 +35,22 @@ export function fileBubbleView(input: {
     return { status: 'Waiting for a teammate who has it', action: 'retry', progress: null };
   }
   if (st === 'failed') return { status: 'Download failed', action: 'retry', progress: null };
-  if (input.isSelf) return { status: 'Not on this phone', action: 'none', progress: null };
-  if (input.ref.size > AUTO_DOWNLOAD_MAX_BYTES) {
+  if (input.isSelf || input.auto === false || input.ref.size > AUTO_DOWNLOAD_MAX_BYTES) {
     return { status: `Tap to download · ${size}`, action: 'download', progress: null };
   }
   return { status: 'Checking…', action: 'download', progress: null };
+}
+
+/** "7 days", "Always". */
+export function keepDaysLabel(days: number): string {
+  return days === 0 ? 'Always' : `${days} days`;
+}
+
+/** "12 files · 3.4 MB on this phone". */
+export function storageUsageText(usage: { files: number; bytes: number }): string {
+  if (usage.bytes === 0) return 'Nothing stored on this phone';
+  const files = `${usage.files} ${usage.files === 1 ? 'file' : 'files'}`;
+  return `${files} · ${formatBytes(usage.bytes)} on this phone`;
 }
 
 /** Display size for a photo inside a bubble of `maxWidth`, keeping its aspect ratio. */

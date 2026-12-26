@@ -45,6 +45,7 @@ export type {
   EngineMapImportResult,
   EngineMapPrefs,
   EngineBlobImportResult,
+  EngineBlobItem,
   EngineBlobStat,
   EngineWifiInfo,
   EnginePeerSnapshot,

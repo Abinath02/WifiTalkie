@@ -886,7 +886,7 @@ Running record of significant architectural, tooling, and platform decisions.
   - That GPS data is gone from the sent photo (blobs are in app-private storage of a release build); it follows from the re-encode, not from a device check.
   - The lost-chunk retry on a device: after the fix no chunk was lost (unit tests only).
   - Taking a photo with the camera, the 10 MB limit, and getting a file from a third teammate after the author goes offline (two phones only).
-  - Old blobs are never deleted yet; storage grows with every file seen.
+  - Old blobs are never deleted yet; storage grows with every file seen. (Changed by ADR-068.)
 
 ## ADR-045: Blackbox Recording (`blackbox`, roadmap step 13)
 
@@ -1504,3 +1504,32 @@ Running record of significant architectural, tooling, and platform decisions.
   - No Kotlin or Swift code changed.
 - **Not verified**:
   - Two phones with this version. A person chosen by a leader on a real phone ("For you", "I cannot"): only in jest. An iPhone. Use by a real team.
+
+## ADR-068: Clean-up of Photos and Files (`ios-storage`)
+
+- **Context**: Every photo and file that a phone saw stayed on it for good (ADR-044). After months in the field the storage is full. "Replace the account on this phone" also promised to delete the files of the old team, but only its messages went.
+- **Decision**:
+  - **Files from teammates are deleted after a time**: 7, 30 or 90 days, or never. 90 days is the default. The time counts from when the file came to this phone.
+  - **The message stays.** The bubble shows "Tap to download" with the size, and a tap gets the file again from any linked teammate who has it.
+  - **Files that this phone sent are never deleted by the clock.** They may be the only copy, and teammates can get theirs back from here. A file that no readable message names stays too, because nobody could bring it back.
+  - **Nothing that was deleted comes back by itself.** A phone only fetches the files of messages that are newer than the chosen time and newer than the last "Delete all". Older ones wait for a tap, also when they arrive late.
+  - **"Delete all"** asks first, then deletes everything, sent files too. It says that a file no teammate has is gone for good.
+  - **Unfinished downloads** go after a day, unless they still run. What an import that was cut off left behind goes at the next start.
+  - **A change of team deletes the files** of the old team.
+  - **Settings, "Photos and files"**: how many files, how much space, the time to keep them, "Delete all". A shorter time asks first, because it deletes at once.
+  - The clean-up runs when the app starts, and with new messages at most every 6 hours. If the settings or a channel cannot be read, it deletes nothing.
+  - No protocol change. The native stores of Android and iPhone got `blobList`, `blobRemove` and `blobClear`.
+- **Limits**:
+  - There is no limit by size. A team that sends very many photos should choose a shorter time.
+  - Sent files stay until "Delete all".
+  - The time of a message comes from the clock of its author. With a wrong clock a file may wait for a tap, or be fetched once more after it was deleted.
+  - "Deleted" means the normal delete of the system. The files were never encrypted at rest (ADR-044).
+  - Recordings (ADR-045) and maps (ADR-046) have their own settings. A change of team does not delete them.
+- **Tests**:
+  - jest 586/586: what is deleted and what stays, the whole log and not only its newest page, a channel or settings that cannot be read, late messages, "Delete all", a running download that is deleted, and the same file fetched again.
+  - Kotlin 168/168 and Swift 158/158 (on Windows) with the new calls of the stores.
+  - Galaxy A16, a separate copy of the release build with its own data (made debuggable, to see and age its files), with a laptop teammate on one Wi-Fi: a photo in a message from 100 days ago waited for a tap and came with it. After the files were aged and the app restarted, the teammate's old photo and an unfinished download were gone, and the file this phone had sent was still there. "30 days" asked first and deleted a photo aged to 67 days. After "Delete all" nothing came back by itself, one tapped photo did, and a new photo came without a tap. After "Replace the account" no file of the old team was left.
+  - The normal build was then installed over the older version on the A16: its 4 files were still there.
+- **Not verified**:
+  - An iPhone: the Swift store ran only in tests on Windows, the calls from the app never.
+  - Two phones with this version. A phone with thousands of messages: how long the look through the log takes. Files that got old by real time.

@@ -180,3 +180,10 @@ Login and accounts (ADR-062) added three keys:
 | `login_entered_v1` | `1` once the login page was passed. Without it, and without a team, the app opens on the login page                                                                                                  |
 | `login_locked_v1`  | `1` after "Log out", removed by the right password. If the password check is missing or unreadable, the app opens                                                                                    |
 | `accounts_v1`      | Admin's phone only: `{ teamId, accounts: [{ peerIdHex, username, name, field, role, createdAt, expiresAt, seenAt }] }`. No password, key or card. Lost with the phone: a restored admin starts empty |
+
+Clean-up of photos and files (ADR-068) added two keys:
+
+| Key                 | Value                                                                                                                         |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `files.keepDays`    | `7`, `30`, `90` or `0` (always). Without it, 90                                                                               |
+| `files.clearedAtMs` | When "Delete all" was used last. Files of messages up to then are fetched only on a tap. Removed when the phone leaves a team |

@@ -341,6 +341,16 @@ export interface EngineBlobStat {
   uri: string | null;
 }
 
+/** A file in the blob store (ADR-068). */
+export interface EngineBlobItem {
+  hash: string;
+  size: number;
+  /** When it came to this phone. */
+  atMs: number;
+  /** False for a download that is not finished. */
+  complete: boolean;
+}
+
 /** One recorded talk burst (ADR-045). */
 export interface EngineBlackboxBurst {
   id: string;

@@ -23,6 +23,14 @@ public final class BlobStore: @unchecked Sendable {
     public var size: Int64
   }
 
+  /// `atMs`: when it came to this phone. Not `complete`: a download that is not finished.
+  public struct Item: Equatable, Sendable {
+    public var hash: String
+    public var size: Int64
+    public var atMs: Int64
+    public var complete: Bool
+  }
+
   private let dir: URL
   private let maxBytes: Int64
   private let lock = NSLock()
@@ -67,6 +75,30 @@ public final class BlobStore: @unchecked Sendable {
     let n = Int(min(Int64(length), total - offset))
     guard (try? h.seek(toOffset: UInt64(offset))) != nil, let d = try? h.read(upToCount: n), d.count == n else { return nil }
     return [UInt8](d)
+  }
+
+  /// Everything stored here (ADR-068).
+  public func list() -> [Item] {
+    lock.lock()
+    defer { lock.unlock() }
+    let names = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
+    return names.compactMap { name in
+      let part = name.hasSuffix(".part")
+      let hash = part ? String(name.dropLast(5)) : name
+      let f = dir.appendingPathComponent(name)
+      guard isHash(hash), let n = size(f) else { return nil }
+      let at = (try? fm.attributesOfItem(atPath: f.path))?[.modificationDate] as? Date
+      return Item(hash: hash, size: n, atMs: Int64((at?.timeIntervalSince1970 ?? 0) * 1000), complete: !part)
+    }
+  }
+
+  /// Deletes a file and its unfinished download. False when there was nothing or it stayed.
+  public func remove(_ hash: String) -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    guard isHash(hash) else { return false }
+    let part = (try? fm.removeItem(at: partFile(hash))) != nil
+    return (try? fm.removeItem(at: dir.appendingPathComponent(hash))) != nil || part
   }
 
   /// Starts (or restarts) a download of `size` bytes.
@@ -127,6 +159,9 @@ public final class BlobStore: @unchecked Sendable {
     let done = dir.appendingPathComponent(hash)
     if size(done) == nil {
       do { try Data(bytes).write(to: done, options: .atomic) } catch { return nil }
+    } else {
+      // Sent again: it counts as new, so that a clean-up does not take it at once.
+      try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: done.path)
     }
     return Put(hash: hash, size: Int64(bytes.count))
   }

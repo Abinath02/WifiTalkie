@@ -54,6 +54,41 @@ final class FilesTests: XCTestCase {
     XCTAssertNil(files.shareCopy(hash: String(repeating: "0", count: 64), name: "x"))
   }
 
+  func testListRemoveAndClear() throws {
+    let dir = tmp.appendingPathComponent("blobs")
+    let share = tmp.appendingPathComponent("share")
+    let store = BlobStore(dir: dir)
+    let files = FileImports(store: store, shareDir: share)
+    let hash = try XCTUnwrap(store.putBytes([1, 2, 3])).hash
+    let part = String(repeating: "ab", count: 32)
+    XCTAssertTrue(store.begin(part, size: 9))
+    try Data([1]).write(to: dir.appendingPathComponent("notes.txt"))
+    let old = Date(timeIntervalSince1970: 1_000)
+    try FileManager.default.setAttributes(
+      [.modificationDate: old], ofItemAtPath: dir.appendingPathComponent(hash).path)
+
+    let items = store.list().sorted { $0.size < $1.size }
+    XCTAssertEqual(items.map(\.hash), [hash, part])
+    XCTAssertEqual(items.map(\.size), [3, 9])
+    XCTAssertEqual(items.map(\.complete), [true, false])
+    XCTAssertEqual(items[0].atMs, 1_000_000)
+    XCTAssertEqual(files.list().count, 2)
+    // Sent again: new again.
+    _ = store.putBytes([1, 2, 3])
+    XCTAssertGreaterThan(try XCTUnwrap(store.list().first { $0.complete }).atMs, 1_000_000)
+
+    XCTAssertTrue(store.remove(part))
+    XCTAssertFalse(store.remove(part))
+    XCTAssertFalse(store.remove("notes.txt"))
+    XCTAssertFalse(store.remove("../blobs/notes.txt"))
+    XCTAssertNotNil(files.shareCopy(hash: hash, name: "a"))
+    XCTAssertEqual(files.clear(), 1)
+    XCTAssertEqual(store.list(), [])
+    XCTAssertEqual(store.stat(hash).state, "missing")
+    XCTAssertFalse(FileManager.default.fileExists(atPath: share.path))
+    XCTAssertTrue(FileManager.default.fileExists(atPath: dir.appendingPathComponent("notes.txt").path))
+  }
+
   func testSafeNames() {
     XCTAssertEqual(FileImports.safeName("a/b\\c:d\u{1}"), "a_b_c_d_")
     for n in ["", "  ", ".", "..", "..."] { XCTAssertEqual(FileImports.safeName(n), "file", n) }

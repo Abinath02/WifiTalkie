@@ -209,6 +209,39 @@ describe('FileTransferService', () => {
     expect(b.sent).toBe(0);
   });
 
+  it('forgets a deleted file: a running download ends, and a tap gets it again', async () => {
+    const net = new Net();
+    const a = new Phone('aa', net);
+    const b = new Phone('bb', net);
+    const data = bytes(FILE_CHUNK_BYTES * 9);
+    const hash = a.store.put(data);
+    const ref = { hash, size: data.byteLength };
+    net.connect('aa', 'bb');
+    await b.service.ensure(ref, 'aa');
+    expect(b.service.isActive(hash)).toBe(true);
+    b.service.forget();
+    b.store.partial.clear();
+    const seen: FileStatus[] = [];
+    b.service.subscribe((_h, s) => seen.push(s));
+    await settle();
+    expect(b.service.isActive(hash)).toBe(false);
+    expect(b.service.getStatus(hash)).toBeNull();
+    expect(seen).toEqual([]);
+    expect(b.store.complete.size).toBe(0);
+
+    await b.service.ensure(ref, 'aa');
+    await settle();
+    expect(b.store.complete.get(hash)).toEqual(data);
+
+    // Deleted later: known as gone, and it can come back once more.
+    b.store.complete.clear();
+    b.service.forget([hash]);
+    expect(b.service.getStatus(hash)).toBeNull();
+    await b.service.ensure(ref, 'aa');
+    await settle();
+    expect(b.store.complete.get(hash)).toEqual(data);
+  });
+
   it('waits without links and resumes when one comes up', async () => {
     const net = new Net();
     const a = new Phone('aa', net);

@@ -8,12 +8,16 @@ export interface FileMessageLike {
   authorPeerId: string;
   isSelf: boolean;
   text: string;
+  /** Unix seconds. */
+  claimedAt: number;
 }
 
 export interface FileWatcherDeps {
   roomIds: () => Promise<number[]>;
   latest: (roomId: number) => Promise<FileMessageLike[]>;
   ensure: (ref: FileRef, authorPeerHex: string | null) => Promise<FileState>;
+  /** False for messages whose files wait for a tap (ADR-068). */
+  mayFetch: (claimedAtSec: number) => Promise<boolean>;
 }
 
 /**
@@ -48,8 +52,9 @@ export class FileWatcher {
       for (const m of await this.deps.latest(roomId)) {
         const parsed = parseFileText(m.text);
         if (parsed === null || seen.has(parsed.ref.hash)) continue;
-        seen.add(parsed.ref.hash);
         if (!m.isSelf && parsed.ref.size > AUTO_DOWNLOAD_MAX_BYTES) continue;
+        if (!(await this.deps.mayFetch(m.claimedAt))) continue;
+        seen.add(parsed.ref.hash);
         await this.deps.ensure(parsed.ref, m.isSelf ? null : m.authorPeerId);
       }
     }
