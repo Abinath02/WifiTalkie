@@ -8,9 +8,16 @@ import { useSosStore } from '../state/useSosStore';
 
 import { chatService, type PublicMember } from './chat';
 import { ConsoleData, type ConsoleTalker } from './consoleData';
-import { consoleNative, subscribeToEngineEvents } from './engine';
+import { watchFileStates } from './consoleFiles';
+import { consoleNative, nativeBlobs, subscribeToEngineEvents } from './engine';
 import { identityService } from './identity';
-import { fieldWatcher, keyDistService, phoneHubService } from './linkSyncInstance';
+import {
+  fieldWatcher,
+  fileStorage,
+  fileTransferService,
+  keyDistService,
+  phoneHubService,
+} from './linkSyncInstance';
 import { geoShareService } from './mapService';
 import { PhoneConsoleService } from './phoneConsole';
 import { expoSecureStore } from './secureStore';
@@ -61,6 +68,13 @@ const consoleData = new ConsoleData({
     },
     actions: fieldWatcher,
   },
+  files: {
+    status: (hash) => fileTransferService.getStatus(hash),
+    stored: async (hash) => (await nativeBlobs.stat(hash)).state === 'complete',
+    mayAutoDownload: (claimedAtSec) => fileStorage.mayAutoDownload(claimedAtSec),
+    fetch: (ref, author) => fileTransferService.ensure(ref, author),
+    sent: (hash, size) => fileTransferService.markComplete(hash, size),
+  },
   net: () => {
     const snap = useEngineStore.getState().netSnapshot;
     return {
@@ -104,6 +118,7 @@ export function startPhoneConsole(): void {
   geoShareService.subscribe(() => phoneConsoleService.notify('map'));
   phoneHubService.subscribe(() => phoneConsoleService.notify('state'));
   useSosStore.subscribe(() => phoneConsoleService.notify('state'));
+  watchFileStates(fileTransferService, () => phoneConsoleService.notify('chat'));
   useFieldStore.subscribe((s, prev) => {
     if (s.status !== prev.status || s.members !== prev.members) phoneConsoleService.notify('field');
   });

@@ -11,6 +11,7 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.abinath.wifitalkie.wtengine.engine.android.audio.AudioPipeline
+import com.abinath.wifitalkie.wtengine.engine.android.files.BlobImporter
 import com.abinath.wifitalkie.wtengine.engine.android.floor.PrefsFloorSeqStore
 import com.abinath.wifitalkie.wtengine.engine.android.audio.CuePlayer
 import com.abinath.wifitalkie.wtengine.engine.android.audio.BlackboxPlayer
@@ -544,7 +545,8 @@ object EngineRuntime {
       },
       voice = { ws -> attachConsoleSocket(ws, handler) },
       log = { msg -> Log.i("WtConsole", msg) },
-      pin = pin
+      pin = pin,
+      files = BlobImporter.store(appContext)
     )
     try {
       val bind = InetAddress.getByName(ip)

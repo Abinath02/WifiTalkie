@@ -19,6 +19,13 @@ import {
   type ConsoleFieldSource,
   type ConsoleFieldState,
 } from './consoleField';
+import {
+  consoleFile,
+  parseUploadMeta,
+  uploadText,
+  type ConsoleFile,
+  type ConsoleFileSource,
+} from './consoleFiles';
 import type { EnginePeerSnapshot } from './engine';
 import type { TeamPosition } from './geoShare';
 import type { BridgeHubStatus } from './hubBridge';
@@ -34,6 +41,8 @@ export interface ConsoleMessage {
   claimedAt: number;
   kind: 'text' | 'sos' | 'pin' | 'file';
   text: string;
+  /** Photo or file (ADR-069), on `file` messages. */
+  file?: ConsoleFile;
 }
 
 export interface ConsoleState {
@@ -108,6 +117,8 @@ export interface ConsoleSource {
   positions(): TeamPosition[];
   /** The site board (ADR-066). */
   field: ConsoleFieldSource;
+  /** Photos and files (ADR-069). */
+  files: ConsoleFileSource;
   net(): { ip: string; tcpPort: number; udpPort: number; links: number };
   /** Laptop hub only: a previewed invite while joining. */
   pinned?(): { teamName: string; fingerprint: string } | null;
@@ -218,9 +229,44 @@ export class ConsoleData {
   public async timeline(roomId: number, limit = 100): Promise<ConsoleMessage[] | null> {
     const res = await this.src.chat.timeline(roomId, undefined, Math.min(Math.max(limit, 1), 200));
     if (!res.ok) return null;
-    return res.value.messages
-      .map((m) => toConsoleMessage(m, this.src.selfLabel))
-      .sort((a, b) => a.claimedAt - b.claimedAt);
+    const rows = await Promise.all(
+      res.value.messages.map(async (m) => {
+        const row = toConsoleMessage(m, this.src.selfLabel);
+        const file = row.kind === 'file' ? await consoleFile(this.src.files, m) : null;
+        return file === null ? row : { ...row, file };
+      })
+    );
+    return rows.sort((a, b) => a.claimedAt - b.claimedAt);
+  }
+
+  /** The browser wants a file that is not on this device: a big one, or one that was deleted. */
+  public async fetchFile(
+    roomId: number,
+    hash: string
+  ): Promise<{ ok: true } | { ok: false; error: string }> {
+    const res = await this.src.chat.timeline(roomId, undefined, 200);
+    // Size and author come from the signed message, not from the browser.
+    for (const m of res.ok ? res.value.messages : []) {
+      const ref = parseFileText(m.text)?.ref;
+      if (ref?.hash !== hash) continue;
+      await this.src.files.fetch(ref, m.isSelf ? null : m.authorPeerId);
+      return { ok: true };
+    }
+    return { ok: false, error: 'That file is not in this channel any more.' };
+  }
+
+  /** Sends a file that the console server has put into the store. `meta`: see ConsoleUpload. */
+  public async sendFile(
+    meta: string,
+    put: { hash: string; size: number }
+  ): Promise<{ ok: true } | { ok: false; error: string }> {
+    const upload = parseUploadMeta(meta);
+    const text = upload === null ? null : uploadText(upload, put);
+    if (upload === null || text === null)
+      return { ok: false, error: 'That file could not be sent.' };
+    const res = await this.send(upload.roomId, text);
+    if (res.ok) this.src.files.sent(put.hash, put.size);
+    return res;
   }
 
   public async sendText(
@@ -238,7 +284,14 @@ export class ConsoleData {
     ) {
       return { ok: false, error: 'That message format is reserved.' };
     }
-    const res = await this.src.chat.sendText(roomId, clean);
+    return this.send(roomId, clean);
+  }
+
+  private async send(
+    roomId: number,
+    text: string
+  ): Promise<{ ok: true } | { ok: false; error: string }> {
+    const res = await this.src.chat.sendText(roomId, text);
     if (!res.ok)
       return {
         ok: false,

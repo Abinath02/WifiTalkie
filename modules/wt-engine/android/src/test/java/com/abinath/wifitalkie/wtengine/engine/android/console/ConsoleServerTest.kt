@@ -3,6 +3,7 @@ package com.abinath.wifitalkie.wtengine.engine.android.console
 import com.abinath.wifitalkie.wtengine.engine.core.console.LoginGuard
 import com.abinath.wifitalkie.wtengine.engine.core.console.SelfCert
 import com.abinath.wifitalkie.wtengine.engine.core.console.WsConnection
+import com.abinath.wifitalkie.wtengine.engine.core.files.BlobStore
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStream
@@ -16,6 +17,7 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManagerFactory
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -27,10 +29,13 @@ class ConsoleServerTest {
   private val apiCalls = LinkedBlockingQueue<ConsoleServer.ApiRequest>()
   private val attached = LinkedBlockingQueue<WsConnection>()
   private var server: ConsoleServer? = null
+  private val folder: File = createTempDir()
+  private val blobs = BlobStore(folder)
 
   @After
   fun tearDown() {
     server?.close()
+    folder.deleteRecursively()
   }
 
   private fun start(pin: String = "123456", guard: LoginGuard = LoginGuard()): Int {
@@ -43,7 +48,8 @@ class ConsoleServerTest {
       voice = { ws -> attached.offer(ws) },
       log = {},
       pin = pin,
-      guard = guard
+      guard = guard,
+      files = blobs
     )
     server = s
     return s.listen(0, bindAddress = loopback)
@@ -138,6 +144,77 @@ class ConsoleServerTest {
     // Logout ends the session.
     assertEquals(200, request(port, "POST", "/api/logout", "{}", cookie = cookie).status)
     assertEquals(401, request(port, "GET", "/api/state", cookie = cookie).status)
+  }
+
+  private class Raw(val status: Int, val head: String, val body: ByteArray)
+
+  private fun raw(port: Int, line: String, headers: List<String>, body: ByteArray? = null): Raw {
+    Socket(loopback, port).use { s ->
+      s.soTimeout = 5_000
+      val all = listOf(line, "Host: 127.0.0.1:$port") + headers +
+        listOfNotNull(body?.let { "Content-Length: ${it.size}" })
+      s.getOutputStream().write((all.joinToString("\r\n") + "\r\n\r\n").toByteArray())
+      // The server may answer and hang up without reading a body it does not want.
+      if (body != null) runCatching { s.getOutputStream().write(body) }
+      val got = s.getInputStream().readBytes()
+      val gap = (0..got.size - 4).first { String(got, it, 4, Charsets.ISO_8859_1) == "\r\n\r\n" }
+      val head = String(got, 0, gap, Charsets.ISO_8859_1)
+      return Raw(head.split(' ')[1].toInt(), head, got.copyOfRange(gap + 4, got.size))
+    }
+  }
+
+  @Test
+  fun filesGoBetweenTheBrowserAndTheStore() {
+    val port = start()
+    val login = "Cookie: ${login(port)}"
+    fun get(hash: String, vararg h: String) = raw(port, "GET /api/file?hash=$hash HTTP/1.1", h.toList())
+    fun post(body: ByteArray, vararg h: String) = raw(port, "POST /api/file HTTP/1.1", h.toList(), body)
+
+    val photo = byteArrayOf(-1, 0xD8.toByte(), -1) + ByteArray(600_000) { (it * 31).toByte() }
+    assertEquals(200, post(photo, login, "X-File-Meta: ab\"c").status)
+    val hash = blobs.list().single().hash
+    val asked = apiCalls.poll(1, TimeUnit.SECONDS)
+    assertEquals("/api/file", asked?.path)
+    assertEquals("{\"hash\":\"$hash\",\"size\":${photo.size},\"meta\":\"ab\\\"c\"}", asked?.body)
+
+    val shown = get(hash, login)
+    assertEquals(200, shown.status)
+    assertArrayEquals(photo, shown.body)
+    assertTrue(shown.head.contains("Content-Type: image/jpeg\r\n"))
+    assertTrue(shown.head.contains("Content-Security-Policy: default-src 'none'; sandbox"))
+    // A page from a teammate is saved, never opened.
+    val page = blobs.putBytes("<html><script>1</script>".toByteArray())!!
+    val saved = get(page.hash, login)
+    assertTrue(saved.head.contains("Content-Type: application/octet-stream\r\n"))
+    assertTrue(saved.head.contains("Content-Disposition: attachment"))
+    for (bad in listOf("", "../x", "0".repeat(64), hash + "0")) assertEquals(404, get(bad, login).status)
+
+    val meta = "X-File-Meta: ab"
+    val few = byteArrayOf(1, 2, 3)
+    assertEquals(401, get(hash).status)
+    assertEquals(401, post(few, meta).status)
+    assertEquals(403, post(few, login, meta, "Origin: http://evil.example").status)
+    assertEquals(400, post(few, login).status)
+    assertEquals(400, post(ByteArray(0), login, meta).status)
+    assertEquals(400, raw(port, "POST /api/file HTTP/1.1", listOf(login, meta, "Content-Length: 10485761")).status)
+    assertEquals(2, blobs.list().size)
+    assertTrue(apiCalls.isEmpty())
+  }
+
+  @Test
+  fun anUploadThatBreaksOffLeavesNothing() {
+    val port = start()
+    val cookie = login(port)
+    Socket(loopback, port).use { s ->
+      s.getOutputStream().write(
+        ("POST /api/file HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nCookie: $cookie\r\nX-File-Meta: ab\r\n" +
+          "Content-Length: 1000\r\n\r\nabc").toByteArray()
+      )
+      s.shutdownOutput()
+      assertEquals(-1, s.getInputStream().read())
+    }
+    assertEquals(0, folder.listFiles()!!.size)
+    assertTrue(apiCalls.isEmpty())
   }
 
   @Test

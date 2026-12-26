@@ -10,6 +10,7 @@ import { createServer as createTlsServer } from 'node:https';
 import type { Duplex } from 'node:stream';
 import { extname, join, normalize, sep } from 'node:path';
 
+import { FILE_MAX_BYTES } from '../../../src/core/files';
 import type { Hub, HubTopic } from '../hubApp';
 
 import { isLocalAddress, LoginGuard } from './loginGuard';
@@ -34,6 +35,15 @@ const MIME: Record<string, string> = {
   '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml',
 };
+
+/** The image types a console shows; everything else is only saved, never opened as a page. */
+function imageType(b: Buffer): string | null {
+  const at = (i: number, text: string) => b.toString('latin1', i, i + text.length) === text;
+  if (at(0, '\xff\xd8\xff')) return 'image/jpeg';
+  if (at(0, '\x89PNG\r\n\x1a\n')) return 'image/png';
+  if (at(0, 'GIF8')) return 'image/gif';
+  return at(0, 'RIFF') && at(8, 'WEBP') ? 'image/webp' : null;
+}
 
 function isTls(req: IncomingMessage): boolean {
   return (req.socket as { encrypted?: boolean }).encrypted === true;
@@ -196,6 +206,9 @@ export class ConsoleServer {
       this.json(res, 200, hub.fieldState());
       return;
     }
+    if (path === '/api/file' && req.method === 'GET')
+      return this.sendFile(url.searchParams.get('hash') ?? '', res);
+    if (path === '/api/file' && req.method === 'POST') return this.takeFile(req, res);
     if (req.method !== 'POST') {
       this.json(res, 404, { error: 'Not found' });
       return;
@@ -209,6 +222,10 @@ export class ConsoleServer {
         if (!Number.isInteger(room) || room < 1 || room > 255)
           return this.json(res, 400, { error: 'Bad channel' });
         const r = await hub.sendText(room, str('text'));
+        return this.json(res, r.ok ? 200 : 400, r);
+      }
+      case '/api/file/get': {
+        const r = await hub.fetchFile(Number(body.roomId), str('hash'));
         return this.json(res, r.ok ? 200 : 400, r);
       }
       case '/api/field': {
@@ -317,17 +334,47 @@ export class ConsoleServer {
     }
   }
 
-  private async readJson(req: IncomingMessage): Promise<Record<string, unknown> | null> {
-    if (!(req.headers['content-type'] ?? '').includes('application/json')) return null;
+  /** A photo or file (ADR-069). It comes from a teammate, so a browser must never run it. */
+  private sendFile(hash: string, res: ServerResponse): void {
+    const bytes = this.opts.hub.files.readAll(hash);
+    if (bytes === null) return this.json(res, 404, { error: 'That file is not on this hub.' });
+    const image = imageType(bytes);
+    res.writeHead(200, {
+      'Content-Type': image ?? 'application/octet-stream',
+      'Content-Length': bytes.length,
+      'Content-Security-Policy': "default-src 'none'; sandbox",
+      'Content-Disposition': image === null ? 'attachment' : 'inline',
+    });
+    res.end(bytes);
+  }
+
+  private async takeFile(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const meta = req.headers['x-file-meta'];
+    const bytes = typeof meta === 'string' ? await this.readBody(req, FILE_MAX_BYTES) : null;
+    if (typeof meta !== 'string' || bytes === null)
+      return this.json(res, 400, { error: 'Bad request body' });
+    const r = await this.opts.hub.sendFile(meta, bytes);
+    this.json(res, r.ok ? 200 : 400, r);
+  }
+
+  /** Null when the body is larger than `max`. */
+  private async readBody(req: IncomingMessage, max: number): Promise<Buffer | null> {
     const chunks: Buffer[] = [];
     let size = 0;
     for await (const chunk of req) {
       size += (chunk as Buffer).length;
-      if (size > MAX_BODY_BYTES) return null;
+      if (size > max) return null;
       chunks.push(chunk as Buffer);
     }
+    return Buffer.concat(chunks);
+  }
+
+  private async readJson(req: IncomingMessage): Promise<Record<string, unknown> | null> {
+    if (!(req.headers['content-type'] ?? '').includes('application/json')) return null;
+    const bytes = await this.readBody(req, MAX_BODY_BYTES);
+    if (bytes === null) return null;
     try {
-      const v: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      const v: unknown = JSON.parse(bytes.toString('utf8'));
       return v !== null && typeof v === 'object' && !Array.isArray(v)
         ? (v as Record<string, unknown>)
         : null;

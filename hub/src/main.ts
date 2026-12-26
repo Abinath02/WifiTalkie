@@ -3,6 +3,7 @@
  *
  *   npm run hub -- [--ip 192.168.1.20] [--web 7300] [--tcp 50015] [--udp 50005] [--data DIR] [--verbose]
  *                  [--bridge <peerId>@host:port ...] [--public-host NAME]
+ *                  [--keep-files 7|30|90|0]
  */
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -14,6 +15,7 @@ import { parseArgs } from 'node:util';
 import qrcode from 'qrcode-generator';
 
 import { setLogLevel } from '../../src/core/logger';
+import { KEEP_DAYS_CHOICES } from '../../src/services/storage';
 
 import { isDnsName, isIpv4, loadOrMakeCert } from './http/selfCert';
 import { ConsoleServer } from './http/server';
@@ -84,6 +86,7 @@ async function main(): Promise<void> {
       verbose: { type: 'boolean', default: false },
       bridge: { type: 'string', multiple: true },
       'public-host': { type: 'string' },
+      'keep-files': { type: 'string' },
     },
   });
   setLogLevel(values.verbose ? 'debug' : 'warn');
@@ -108,6 +111,13 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
+  const keepFiles = values['keep-files'];
+  const keepDays = KEEP_DAYS_CHOICES.find((d) => String(d) === keepFiles);
+  if (keepFiles !== undefined && keepDays === undefined) {
+    console.error('--keep-files must be 7, 30 or 90 (days), or 0 to keep files always');
+    process.exit(1);
+  }
+
   const bridges: BridgeTarget[] = [];
   for (const code of values.bridge ?? []) {
     const t = parseBridgeCode(code);
@@ -126,6 +136,7 @@ async function main(): Promise<void> {
     instanceSuffix: stableInstanceSuffix(dataDir),
     log,
     bridges,
+    keepDays,
   });
   await hub.start();
 

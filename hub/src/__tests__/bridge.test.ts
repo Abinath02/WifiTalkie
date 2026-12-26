@@ -4,6 +4,7 @@
  * member Y. X and Y are hubs with the bridge switched off, standing in for phones. X and Y never
  * see each other; chat, floor and voice must cross A <-> B.
  */
+import { randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -158,6 +159,18 @@ describe('hub bridge', () => {
       async () => (await x.timeline(1))?.some((m) => m.text === 'site 2 here'),
       'chat at site 1'
     );
+
+    // A photo crosses too: each hub keeps it and hands it on (ADR-069).
+    const photo = randomBytes(100_000);
+    const meta = { roomId: 1, kind: 'photo', name: 'p.jpg', width: 4, height: 3, caption: '' };
+    const header = Buffer.from(JSON.stringify(meta)).toString('base64url');
+    expect(await x.sendFile(header, photo)).toEqual({ ok: true });
+    const seen = await waitFor(
+      async () => (await y.timeline(1))?.find((m) => m.file?.action === 'open'),
+      'photo at site 2',
+      25_000
+    );
+    expect(y.files.readAll(seen.file?.hash ?? '')?.equals(photo)).toBe(true);
 
     // Presence: A's console shows Yara (site 2) as online via the bridge.
     const st = await waitFor(async () => {

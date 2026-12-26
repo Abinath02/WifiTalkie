@@ -38,7 +38,7 @@ final class EngineHost {
         settings: settings, counters: KeychainSettings(service: "wt.counters"), locks: NoLocks(),
         features: EngineFeatures(
           blackbox: BlackboxStore(dir: DataFolder.url("wt_blackbox")), motion: AppleMotion(queue.raw), alerts: alerts,
-          console: AppleConsole(queue.raw, dir: DataFolder.url("wt_console"))),
+          console: AppleConsole(queue.raw, dir: DataFolder.url("wt_console"), blobs: blobs)),
         permissions: { permissions.current() },
         osVersion: ProcessInfo.processInfo.operatingSystemVersion.majorVersion, wallMs: wallMs))
     audio = AudioPipeline(queue: queue, clock: clock, settings: settings, device: AppleAudio())

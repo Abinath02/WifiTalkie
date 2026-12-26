@@ -67,12 +67,14 @@
   }
 
   window.HubField.init(api);
+  window.HubFiles.init(api, refreshState);
 
   // ---------- login ----------
 
   function showLogin() {
     window.HubVoice.stop();
     window.HubField.reset();
+    window.HubFiles.reset();
     if (events) {
       events.close();
       events = null;
@@ -284,7 +286,8 @@
       r.data.messages.forEach(function (m) {
         let li = el('li', (m.isSelf ? 'self ' : '') + 'k-' + m.kind);
         li.appendChild(el('div', 'meta', m.author + ' · ' + timeText(m.claimedAt)));
-        li.appendChild(el('div', '', m.text));
+        if (m.file) window.HubFiles.render(li, m.file, wanted);
+        else li.appendChild(el('div', '', m.text));
         list.appendChild(li);
       });
       if (r.data.messages.length === 0)
@@ -308,15 +311,24 @@
     stickBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 60;
   });
 
+  let sending = false;
   $('send-form').addEventListener('submit', function (e) {
     e.preventDefault();
     let input = $('send-text');
     let text = input.value;
-    if (!text.trim() || room === null) return;
+    let files = window.HubFiles;
+    if (room === null || sending || !(text.trim() || files.picked())) return;
     $('send-error').textContent = '';
+    sending = true;
     input.disabled = true;
-    api('/api/chat', { roomId: room, text: text }).then(function (r) {
+    $('send-go').textContent = files.picked() ? 'Sending…' : 'Send';
+    let sent = files.picked()
+      ? files.send(room, text)
+      : api('/api/chat', { roomId: room, text: text });
+    sent.then(function (r) {
+      sending = false;
       input.disabled = false;
+      $('send-go').textContent = 'Send';
       if (!r.ok) {
         $('send-error').textContent = r.data.error || 'Could not send';
         return;

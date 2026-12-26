@@ -1533,3 +1533,31 @@ Running record of significant architectural, tooling, and platform decisions.
 - **Not verified**:
   - An iPhone: the Swift store ran only in tests on Windows, the calls from the app never.
   - Two phones with this version. A phone with thousands of messages: how long the look through the log takes. Files that got old by real time.
+
+## ADR-069: Photos and Files on the Web Console (`ios-console-photos`)
+
+- **Context**: The web console showed a photo as one line of text ("Photo (240 KB)"). The person at the laptop, who often runs the site, could neither see nor send one. The laptop hub did not keep files at all, so a bridged site got the message of a photo but never the photo (ADR-050).
+- **Decision**:
+  - **The laptop hub is a full member for files.** `FileStore` is the Node twin of the phones' store: `<hash>`, `<hash>.part`, checked by SHA-256, names checked. The app's own `FileTransferService`, `FileWatcher` and `FileStorage` run on it unchanged. So the hub also hands files to teammates who were apart from the sender, and to a bridged site.
+  - **The clean-up of ADR-068 counts for the hub too**: 90 days, or `--keep-files 7|30|90|0`.
+  - **Chat**: photos are shown, a click makes one large. Other files are links to save. A file that is not on the serving device says so, with "Get it" or "Try again". The size and the author come from the signed message, not from the browser.
+  - **Sending**: paperclip, drop, or paste. The browser makes a photo at most 1600 px and a new JPEG, as the phones do, which drops EXIF and with it the place. Anything else goes unchanged, and the page says "sent unchanged".
+  - **API**, the same on the laptop, Android and iPhone: `GET /api/file?hash=`, `POST /api/file` (the bytes as body, `X-File-Meta` = base64url JSON with channel, kind, name, type, size in pixels and caption), `POST /api/file/get`. On a phone the bytes go straight between the browser and the native store. JS only sends the message.
+  - **A teammate's file never runs in the console.** Only JPEG, PNG, GIF and WebP, recognised by their first bytes, are shown. Everything else is `application/octet-stream` and `attachment`. Every file has `default-src 'none'; sandbox` and `nosniff`.
+  - **Uploads need the login first.** The 10 MB limit counts only for this route, and only after the PIN session and the same-origin check. For all others it stays 16 KB.
+  - Consoles are told when a file starts, waits or arrives, not for every part of it. Photos that are on the page are not loaded again with each new message.
+  - `hub/tsconfig.json` has `erasableSyntaxOnly`: Node runs the TypeScript as it is, and one shared file used syntax that jest accepts and Node does not. The hub did not start.
+- **Limits**:
+  - The hub's files are not encrypted on the laptop, like its chat.
+  - A picture that the browser cannot read (HEIC in most browsers) goes as a file, with the place stored in it.
+  - Everyone with the PIN can save every file of the channels.
+  - One file per message. No upload progress.
+- **Tests**:
+  - jest 600/600: the store, uploads and what is refused, login and same-origin, a page from a teammate that is only saved, a photo from the browser over a real link to another hub, and a photo that crosses the bridge between two sites.
+  - Kotlin 170/170 and Swift 159/159 (on Windows): files in both directions, limits, refusals; on Kotlin also an upload that breaks off.
+  - Laptop hub and Galaxy A21s on one Wi-Fi, with a browser on the laptop: a 3000 px photo with an EXIF block arrived on the phone at 1600 px without it; a 5 MB file waited for a tap and came; 11 MB was refused. Two files deleted from the hub's folder came back from the phone after a restart.
+  - Console served by the A21s, opened on the laptop through adb (USB): a photo with a Tamil caption and a 10 MB file went up, the file came back the same byte for byte, and "Get it" on the laptop hub fetched it from the phone over Wi-Fi in 23 seconds.
+- **Not verified**:
+  - An iPhone: the Swift server ran only in tests. Its new code around the store has not run at all.
+  - The phone's console over Wi-Fi with files, over HTTPS, or on a slow network. Firefox and Safari.
+  - The file dialog of the paperclip by hand: the test put the file into the field, dropped and pasted it by script.

@@ -360,6 +360,78 @@ extension RuntimeTests {
     XCTAssertEqual(ConsoleServer.makePin(High()), "390786")
   }
 
+  func testConsoleSendsAndTakesFiles() {
+    bringUp(a)
+    _ = startConsole(a)
+    let cookie = logIn(a)
+    let login = "Cookie: \(cookie)\r\n"
+    var asked: [JsMap] = []
+    let stop = a.runtime.console.addListener { [unowned self] e in
+      guard e.str("type") == "request" else { return }
+      asked.append(e)
+      a.runtime.console.respond(id: e.i64("id"), status: 200, body: "{\"ok\":true}")
+    }
+    defer { stop() }
+
+    /// Everything the phone sent back to `head` and `body`, as bytes.
+    func raw(_ head: String, _ body: [UInt8] = []) -> (status: Int, head: String, body: [UInt8]) {
+      let s = a.console.browse()!
+      s.send(Array("\(head)\r\n".utf8)) { _ in }
+      var rest = body[...]
+      while !rest.isEmpty {
+        s.send(Array(rest.prefix(200_000))) { _ in }
+        rest = rest.dropFirst(200_000)
+      }
+      lan.queue.run(500)
+      let all = s.other!.sent.flatMap { $0 }
+      let gap = (0..<max(0, all.count - 3)).first { Array(all[$0..<($0 + 4)]) == [13, 10, 13, 10] } ?? all.count
+      let text = String(decoding: all[..<gap], as: UTF8.self)
+      return (Int(text.split(separator: " ").dropFirst().first ?? "") ?? 0, text, Array(all.dropFirst(gap + 4)))
+    }
+    func get(_ hash: String, _ extra: String) -> (status: Int, head: String, body: [UInt8]) {
+      raw("GET /api/file?hash=\(hash) HTTP/1.1\r\nHost: \(host(a))\r\n\(extra)")
+    }
+    func post(_ bytes: [UInt8], _ extra: String) -> (status: Int, head: String, body: [UInt8]) {
+      raw("POST /api/file HTTP/1.1\r\nHost: \(host(a))\r\nContent-Length: \(bytes.count)\r\n\(extra)", bytes)
+    }
+
+    // Larger than one piece, in both directions.
+    let photo: [UInt8] = [0xFF, 0xD8, 0xFF] + (0..<600_000).map { UInt8(truncatingIfNeeded: $0 &* 31) }
+    let sent = post(photo, login + "X-File-Meta: ab\"c\r\n")
+    XCTAssertEqual(sent.status, 200)
+    let put = BlobStore.Put(hash: a.console.blobs.list().first?.hash ?? "", size: Int64(photo.count))
+    XCTAssertEqual(asked.last?.str("path"), "/api/file")
+    XCTAssertEqual(
+      asked.last?.str("body"), "{\"hash\":\"\(put.hash)\",\"size\":\(put.size),\"meta\":\"ab\\\"c\"}")
+
+    let shown = get(put.hash, login)
+    XCTAssertEqual(shown.status, 200)
+    XCTAssertEqual(shown.body, photo)
+    XCTAssertTrue(shown.head.contains("Content-Type: image/jpeg\r\n"))
+    XCTAssertTrue(shown.head.contains("Content-Security-Policy: default-src 'none'; sandbox"))
+    // A page from a teammate is saved, never opened.
+    let page = a.console.blobs.putBytes(Array("<html><script>1</script>".utf8))!
+    let saved = get(page.hash, login)
+    XCTAssertTrue(saved.head.contains("Content-Type: application/octet-stream\r\n"))
+    XCTAssertTrue(saved.head.contains("Content-Disposition: attachment"))
+    for hash in ["", "../x", String(repeating: "0", count: 64), put.hash + "0"] {
+      XCTAssertEqual(get(hash, login).status, 404, hash)
+    }
+
+    XCTAssertEqual(asked.count, 1)
+    XCTAssertEqual(get(put.hash, "").status, 401)
+    let meta = "X-File-Meta: ab\r\n"
+    XCTAssertEqual(post([1, 2, 3], meta).status, 401)
+    XCTAssertEqual(post([1, 2, 3], login + meta + "Origin: http://evil.example\r\n").status, 403)
+    XCTAssertEqual(post([1, 2, 3], login).status, 400)
+    XCTAssertEqual(post([], login + meta).status, 400)
+    XCTAssertEqual(post([UInt8](repeating: 1, count: 10 * 1024 * 1024 + 1), login + meta).status, 400)
+    XCTAssertEqual(a.console.blobs.list().count, 2)
+    XCTAssertEqual(asked.count, 1)
+    XCTAssertEqual(http(a, "POST", "/api/file/get", body: "{\"roomId\":1}", cookie: cookie).status, 200)
+    XCTAssertEqual(asked.last?.str("path"), "/api/file/get")
+  }
+
   func testRequestHeadersAreLimited() {
     let line = "GET / HTTP/1.1\r\nX: "
     func step(_ size: Int, end: String) -> HttpRequestReader.Step {

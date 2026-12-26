@@ -3,6 +3,7 @@
  * invite -> join request -> welcome steps a phone uses, both find each other over a fake mDNS
  * bus, link over real TCP on 127.0.0.1 (real handshake + SecureChannel), and chat syncs.
  */
+import { randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { request, type IncomingHttpHeaders } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -17,18 +18,24 @@ import { FakeMdnsBus } from '../testing/fakeMdnsBus';
 /** Small HTTP client (the jest-expo preset replaces global fetch with a mock). */
 function http(
   url: string,
-  init: { method?: string; headers?: Record<string, string>; body?: string } = {}
-): Promise<{ status: number; headers: IncomingHttpHeaders; json: () => unknown }> {
+  init: { method?: string; headers?: Record<string, string>; body?: string | Buffer } = {}
+): Promise<{
+  status: number;
+  headers: IncomingHttpHeaders;
+  bytes: Buffer;
+  json: () => unknown;
+}> {
   return new Promise((resolve, reject) => {
     const req = request(url, { method: init.method ?? 'GET', headers: init.headers }, (res) => {
       const chunks: Buffer[] = [];
       res.on('data', (c: Buffer) => chunks.push(c));
       res.on('end', () => {
-        const text = Buffer.concat(chunks).toString('utf8');
+        const bytes = Buffer.concat(chunks);
         resolve({
           status: res.statusCode ?? 0,
           headers: res.headers,
-          json: () => JSON.parse(text),
+          bytes,
+          json: () => JSON.parse(bytes.toString('utf8')),
         });
       });
     });
@@ -225,6 +232,69 @@ describe('hub stack', () => {
       expect((await post({ do: 'rollEnd' }, { cookie })).status).toBe(403);
       expect((await post(danger, { cookie, Origin: 'http://evil.example' })).status).toBe(403);
       expect((await http(`${base}/%2e%2e/package.json`)).status).toBe(404);
+
+      // Photos and files (ADR-069): from the browser to the hub, over the link, and shown again.
+      const upload = (bytes: Buffer, headers: Record<string, string>, over: object = {}) =>
+        http(`${base}/api/file`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'X-File-Meta': Buffer.from(
+              JSON.stringify({
+                roomId: 1,
+                kind: 'photo',
+                name: 'rock.jpg',
+                mime: 'image/jpeg',
+                width: 40,
+                height: 30,
+                caption: 'Loose rock',
+                ...over,
+              })
+            ).toString('base64url'),
+            ...headers,
+          },
+          body: bytes,
+        });
+      const photo = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), randomBytes(120_000)]);
+      expect((await upload(photo, {})).status).toBe(401);
+      expect((await upload(photo, { cookie, Origin: 'http://evil.example' })).status).toBe(403);
+      expect((await upload(photo, { cookie, 'X-File-Meta': 'x' })).status).toBe(400);
+      expect((await upload(Buffer.alloc(0), { cookie })).status).toBe(400);
+      expect((await upload(photo, { cookie })).status).toBe(200);
+      const shown = await waitFor(async () =>
+        (await admin.timeline(1))?.find((m) => m.file?.action === 'open')
+      );
+      expect(shown.file).toMatchObject({ kind: 'photo', name: 'rock.jpg', caption: 'Loose rock' });
+      const hash = shown.file?.hash ?? '';
+      expect(admin.files.readAll(hash)?.equals(photo)).toBe(true);
+      const file = (h: string, headers: Record<string, string> = { cookie }) =>
+        http(`${base}/api/file?hash=${h}`, { headers });
+      const got = await file(hash);
+      expect(got.bytes.equals(photo)).toBe(true);
+      expect(got.headers).toMatchObject({
+        'content-type': 'image/jpeg',
+        'content-security-policy': "default-src 'none'; sandbox",
+        'x-content-type-options': 'nosniff',
+        'cache-control': 'no-store',
+      });
+      expect((await file(hash, {})).status).toBe(401);
+      for (const bad of ['', '..%2f..%2fsecrets.json', '0'.repeat(64)])
+        expect((await file(bad)).status).toBe(404);
+
+      // A page is saved, never opened, whatever its sender calls it.
+      const page = Buffer.from('<script>alert(1)</script>');
+      const asFile = { kind: 'file', name: 'a.html', mime: 'text/html', caption: '' };
+      expect((await upload(page, { cookie }, asFile)).status).toBe(200);
+      const rows = (await member.timeline(1)) ?? [];
+      const mine = rows.find((m) => m.file?.name === 'a.html');
+      expect((await file(mine?.file?.hash ?? '')).headers).toMatchObject({
+        'content-type': 'application/octet-stream',
+        'content-disposition': 'attachment',
+      });
+
+      // Deleted here, the leader still has it.
+      expect(await member.files.remove(hash)).toBe(true);
+      expect((await file(hash)).status).toBe(404);
     } finally {
       server.close();
     }

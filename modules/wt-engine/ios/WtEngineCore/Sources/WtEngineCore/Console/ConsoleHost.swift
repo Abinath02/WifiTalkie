@@ -18,6 +18,10 @@ public protocol ConsolePlatform: AnyObject {
   func certificate(ip: String, nowMs: Int64) -> SelfCert?
   /// A file of the console page.
   func asset(_ path: String) -> [UInt8]?
+  /// The photos and files of the chat (ADR-044).
+  var blobs: BlobStore { get }
+  /// Stores a file from the browser. `done` is called on the engine queue.
+  func store(_ bytes: [UInt8], _ done: @escaping (BlobStore.Put?) -> Void)
 }
 
 protocol ConsoleEngine: ConsoleVoiceEngine {
@@ -155,7 +159,8 @@ public final class ConsoleHost: @unchecked Sendable {
       nowMs: { [clock] in clock.nowMs() })
     let server = ConsoleServer(
       queue: queue, random: random, nowMs: wallMs, pin: pin, guardian: guardian,
-      asset: { [platform] path in platform.asset(path) },
+      asset: { [platform] path in platform.asset(path) }, blobs: platform.blobs,
+      store: { [platform] bytes, done in platform.store(bytes, done) },
       api: { [weak self] req, answer in self?.ask(req, answer) },
       voice: { [weak voice] channel in
         guard let voice else { return channel.close(code: 1_001) }

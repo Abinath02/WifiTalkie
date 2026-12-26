@@ -485,6 +485,13 @@ final class FakeConsole: ConsolePlatform {
   func certificate(ip: String, nowMs: Int64) -> SelfCert? { hasCertificate ? try? SelfCert.make(ip: ip, nowMs: nowMs) : nil }
   func asset(_ path: String) -> [UInt8]? { page[path].map { Array($0.utf8) } }
 
+  let folder = FileManager.default.temporaryDirectory.appendingPathComponent("wt-console-\(UUID().uuidString)")
+  lazy var blobs = BlobStore(dir: folder)
+  func store(_ bytes: [UInt8], _ done: @escaping (BlobStore.Put?) -> Void) {
+    phone.lan.queue.after(2) { [blobs] in done(blobs.putBytes(bytes)) }
+  }
+  deinit { try? FileManager.default.removeItem(at: folder) }
+
   func browse(secure: Bool = false, from: String = "10.0.0.50") -> FakeStream? {
     guard let l = open.last(where: { $0.secure == secure && $0.ip == phone.ip }) else { return nil }
     let (a, b) = FakeStream.pair(phone.lan)
