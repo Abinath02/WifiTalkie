@@ -13,8 +13,11 @@ import androidx.core.app.NotificationManagerCompat
 object NotificationHelper {
   const val CHANNEL_ID = "wt_engine"
   const val NOTIFICATION_ID = 1001
-  const val DEFAULT_TITLE = "WifiTalkie Engine"
-  const val DEFAULT_TEXT = "Background voice engine active"
+  const val DEFAULT_TITLE = "WifiTalkie is online"
+  const val DEFAULT_TEXT = "Talk, SOS and alarms reach you, also when the app is closed."
+
+  const val HANDS_FREE_PAUSED_TEXT =
+    "Talk, SOS and alarms reach you. Hands-free talk is paused until you open the app."
 
   /** Chat message alerts while the app is in the background (ADR-041). */
   const val MESSAGES_CHANNEL_ID = "wt_messages"
@@ -107,6 +110,14 @@ object NotificationHelper {
     }
   }
 
+  /** Another text on the notification of the running engine. */
+  fun updateText(context: Context, text: String) {
+    runCatching {
+      NotificationManagerCompat.from(context)
+        .notify(NOTIFICATION_ID, buildNotification(context, text = text))
+    }
+  }
+
   fun buildNotification(
     context: Context,
     title: String? = null,
@@ -139,12 +150,14 @@ object NotificationHelper {
     val builder = NotificationCompat.Builder(context, CHANNEL_ID)
       .setContentTitle(resolvedTitle)
       .setContentText(resolvedText)
+      .setStyle(NotificationCompat.BigTextStyle().bigText(resolvedText))
       .setSmallIcon(smallIcon)
+      .setOnlyAlertOnce(true)
       .setOngoing(true)
       .setPriority(NotificationCompat.PRIORITY_LOW)
       .setCategory(NotificationCompat.CATEGORY_SERVICE)
       .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-      .addAction(0, "Stop", stopPendingIntent)
+      .addAction(0, "Go offline", stopPendingIntent)
 
     if (contentPendingIntent != null) {
       builder.setContentIntent(contentPendingIntent)

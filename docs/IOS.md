@@ -28,7 +28,7 @@ Allow **Local Network** when iOS asks, or the phone finds nobody. If you tapped 
 
 ## 4. What to expect
 
-- **In the background** the app should stay reachable while it is online, because it keeps the speaker running silently. That costs some battery; tap Stop when you are done. Swiping the app away ends it.
+- **In the background** the app should stay reachable while it is online, because it keeps the speaker running silently. That costs some battery; tap Stop when you are done. Swiping the app away ends it: then no SOS and no alarm reaches the phone, and nothing says so. Android stays online (ADR-072).
 - **After a phone call** sound should come back by itself. If it does not, open the app once.
 - **The orange dot** (microphone in use) is lit only while you talk, or all the time with hands-free talk on.
 - **Bluetooth**: you hear teammates in the headphones, but they hear you through the iPhone's own microphone.

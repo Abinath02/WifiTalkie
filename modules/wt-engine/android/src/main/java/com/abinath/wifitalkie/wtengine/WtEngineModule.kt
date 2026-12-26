@@ -89,6 +89,8 @@ class WtEngineModule : Module() {
       unsubscribeConsoleEvents = null
     }
 
+    OnActivityEntersForeground { EngineRuntime.onAppOpened() }
+
     // ---- phone-served web console (ADR-053) ----
 
     AsyncFunction("startConsole") { params: Map<String, Any?>, promise: Promise ->

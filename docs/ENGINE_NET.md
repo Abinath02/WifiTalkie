@@ -171,7 +171,7 @@ TCP connections carry the authenticated peer session channel (`docs/SESSION.md`)
 Open question from ADR-012 / ADR-019: _"Should native persist room keys so the service can restart without JS?"_
 
 - **Answer for v1: NO** (recorded in **ADR-022**).
-- Because `EngineService` uses `START_NOT_STICKY` and `onTaskRemoved -> stop`, the native engine never restarts headlessly without JS. On a JS reload (e.g. dev reload or activity recreation while the process stays alive), `EngineRuntime` is a process-wide singleton, so the in-memory `RoomKeyring` survives intact. On cold start, JS reads keys from `expo-secure-store` and pushes them over the bridge via `setRoomKey`. Native persistence via Android Keystore will be revisited only if headless service restart is ever added in a future version.
+- The native engine never restarts headlessly without JS: when Android ends the process, the service only comes back to say that the phone is offline (ADR-072). On a JS reload (e.g. dev reload or activity recreation while the process stays alive), `EngineRuntime` is a process-wide singleton, so the in-memory `RoomKeyring` survives intact. On cold start, JS reads keys from `expo-secure-store` and pushes them over the bridge via `setRoomKey`. Native persistence via Android Keystore will be revisited only if headless service restart is ever added in a future version.
 
 ---
 

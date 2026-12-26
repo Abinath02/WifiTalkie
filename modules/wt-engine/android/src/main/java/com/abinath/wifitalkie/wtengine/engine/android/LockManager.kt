@@ -13,8 +13,8 @@ class LockManager(context: Context) : LockSet {
     const val MULTICAST_LOCK_TAG = "wt:mcast"
 
     /**
-     * 4-hour safety timeout on PARTIAL_WAKE_LOCK to bound accidental battery drain.
-     * Periodic renewal will be added in the audio milestone.
+     * 4-hour safety timeout on PARTIAL_WAKE_LOCK to bound accidental battery drain. The engine
+     * renews it while it is online (ADR-072).
      */
     const val WAKE_LOCK_TIMEOUT_MS = 4L * 60L * 60L * 1000L
   }
@@ -63,6 +63,13 @@ class LockManager(context: Context) : LockSet {
         releaseLocked()
         throw t
       }
+    }
+  }
+
+  /** Starts the timeout of the wake lock again. Without it a phone slept after four hours. */
+  fun renew() {
+    synchronized(lock) {
+      if (held) runCatching { wakeLock?.acquire(WAKE_LOCK_TIMEOUT_MS) }
     }
   }
 
