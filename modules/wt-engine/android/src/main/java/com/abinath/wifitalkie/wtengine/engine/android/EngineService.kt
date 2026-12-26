@@ -21,14 +21,22 @@ class EngineService : Service() {
   override fun onBind(intent: Intent?): IBinder? = null
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-    if (intent?.action == ACTION_IM_OK) {
+    if (intent == null) {
+      // Android ended the app and started only this service again (ADR-072).
+      if (!EngineRuntime.isStopped()) return START_STICKY
+      OfflineNotice.check(this)
+      stopSelf(startId)
+      return START_NOT_STICKY
+    }
+
+    if (intent.action == ACTION_IM_OK) {
       EngineRuntime.safetyImOk(applicationContext)
       // Only stop if this start did not find the engine running in the foreground.
       if (!EngineRuntime.isOnline()) stopSelf(startId)
       return START_NOT_STICKY
     }
 
-    if (intent?.action == ACTION_STOP) {
+    if (intent.action == ACTION_STOP) {
       EngineRuntime.requestStop(applicationContext, reason = "notification_stop")
       stopSelf(startId)
       return START_NOT_STICKY
@@ -44,8 +52,8 @@ class EngineService : Service() {
       return START_NOT_STICKY
     }
 
-    val title = intent?.getStringExtra(EXTRA_NOTIFICATION_TITLE)
-    val text = intent?.getStringExtra(EXTRA_NOTIFICATION_TEXT)
+    val title = intent.getStringExtra(EXTRA_NOTIFICATION_TITLE)
+    val text = intent.getStringExtra(EXTRA_NOTIFICATION_TEXT)
     val notification = NotificationHelper.buildNotification(this, title, text)
 
     try {
@@ -70,7 +78,8 @@ class EngineService : Service() {
     }
 
     EngineRuntime.onServiceForegroundStarted(this)
-    return START_NOT_STICKY
+    // Not to go online again by itself, but to say that the phone is offline.
+    return START_STICKY
   }
 
   fun stopForegroundAndSelf() {
@@ -80,8 +89,9 @@ class EngineService : Service() {
     stopSelf()
   }
 
+  /** Swiped away from the recent apps: stays online (ADR-072). */
   override fun onTaskRemoved(rootIntent: Intent?) {
-    EngineRuntime.onServiceTaskRemoved(this)
+    EngineRuntime.onAppSwipedAway()
     super.onTaskRemoved(rootIntent)
   }
 

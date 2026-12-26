@@ -112,6 +112,8 @@ object EngineRuntime {
 
   private var stateMachine: EngineStateMachine? = null
   private var lockManager: LockManager? = null
+  /** Hands-free talk is on, but the app was swiped away (ADR-072); engine thread only. */
+  private var handsFreePaused = false
   /** Man-down monitor (ADR-042); engine thread only. */
   private var manDownMonitor: ManDownMonitor? = null
   private var engineThread: HandlerThread? = null
@@ -1194,6 +1196,7 @@ object EngineRuntime {
         }
         val enteredRunning = sm.onStarted()
         if (enteredRunning) {
+          OfflineNotice.online(appContext)
           refreshNetSnapshotOnEngineThread()
           resolveStartCallbacks(StartResult.Success)
         } else {
@@ -1246,6 +1249,7 @@ object EngineRuntime {
   ) {
     val appContext = context.applicationContext
     val sm = ensureStateMachine(appContext)
+    OfflineNotice.stoppedByUser(appContext)
 
     if (sm.snapshot().state == EngineState.STOPPED) {
       onComplete()
@@ -1266,8 +1270,61 @@ object EngineRuntime {
     }
   }
 
-  fun onServiceTaskRemoved(service: EngineService) {
-    requestStop(service.applicationContext, reason = "task_removed")
+  /**
+   * The app left the recent apps (ADR-072). The engine stays online for SOS and alarms, but the
+   * microphone closes: no finger is on the talk button any more, and nobody expects a closed app
+   * to listen. A console that talks for this phone goes on.
+   */
+  fun onAppSwipedAway() {
+    val handler = synchronized(guard) { engineHandler } ?: return
+    handler.post {
+      val core = engineCore ?: return@post
+      if (!netActive.get()) return@post
+      if (VoicePrefs.current().vox) {
+        handsFreePaused = true
+        audioPipeline?.setVox(false)
+        service()?.let {
+          NotificationHelper.updateText(it, NotificationHelper.HANDS_FREE_PAUSED_TEXT)
+        }
+      }
+      for (state in core.listRoomFloorStates()) {
+        val room = state.config.roomId
+        if (state.status == FloorStatus.TALKING && !isConsoleRoomOnEngineThread(room)) {
+          releaseOnEngineThread(room)
+        }
+      }
+    }
+  }
+
+  /** The app is on the screen again. */
+  fun onAppOpened() {
+    val handler = synchronized(guard) { engineHandler } ?: return
+    handler.post {
+      if (!handsFreePaused) return@post
+      handsFreePaused = false
+      if (!netActive.get()) return@post
+      if (VoicePrefs.current().vox) audioPipelineOnEngineThread(handler).setVox(true)
+      service()?.let { NotificationHelper.updateText(it, NotificationHelper.DEFAULT_TEXT) }
+    }
+  }
+
+  private fun service(): EngineService? = synchronized(guard) { activeService }
+
+  /** Neither online nor on the way. */
+  fun isStopped(): Boolean =
+    synchronized(guard) { stateMachine }?.snapshot()?.state.let {
+      it == null || it == EngineState.STOPPED
+    }
+
+  /** The CPU is awake while the lock is held, so this timer comes on time. */
+  private val stayOnline = object : Runnable {
+    override fun run() {
+      if (!netActive.get()) return
+      val (handler, locks) = synchronized(guard) { engineHandler to lockManager }
+      locks?.renew()
+      service()?.let { OfflineNotice.moveAlarm(it.applicationContext) }
+      handler?.postDelayed(this, OfflineNotice.MOVE_ALARM_MS)
+    }
   }
 
   fun onServiceDestroyed(service: EngineService) {
@@ -1457,6 +1514,9 @@ object EngineRuntime {
       }
     )
     netActive.set(true)
+    handsFreePaused = false
+    handler.removeCallbacks(stayOnline)
+    handler.postDelayed(stayOnline, OfflineNotice.MOVE_ALARM_MS)
     floorCues.reset()
     if (SafetyPrefs.manDownEnabled(appContext)) startManDownOnEngineThread(appContext, handler)
     listenRoomId = ListenRoomPrefs.get(appContext)
@@ -1472,7 +1532,7 @@ object EngineRuntime {
     Thread({
       RnNoise.load(appContext)
       handler.post {
-        if (netActive.get() && VoicePrefs.current().vox) {
+        if (netActive.get() && !handsFreePaused && VoicePrefs.current().vox) {
           audioPipelineOnEngineThread(handler).setVox(true)
         }
       }

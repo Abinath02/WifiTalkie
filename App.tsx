@@ -16,6 +16,22 @@ import { LoginScreen } from './src/ui/screens/LoginScreen';
 import { SetupScreen } from './src/ui/screens/SetupScreen';
 import { theme } from './src/ui/theme';
 
+let servicesStarted = false;
+
+/**
+ * Once per process and never stopped: when the app is swiped away, Android takes the screen, but
+ * the engine and this code stay online (ADR-072). The next screen finds them running.
+ */
+function startServices(): void {
+  if (servicesStarted) return;
+  servicesStarted = true;
+  startEngineEvents();
+  startLinkServices();
+  startMapServices();
+  startPhoneConsole();
+  startAccounts();
+}
+
 export default function App() {
   const loaded = useFieldStore((s) => s.loaded);
   const asking = useFieldStore((s) => s.asking);
@@ -26,11 +42,7 @@ export default function App() {
   const adminOpen = useAccountStore((s) => s.adminOpen);
 
   // Links, sync, key delivery and SOS alarms run for the whole app, also on the login page.
-  useEffect(() => startEngineEvents(), []);
-  useEffect(() => startLinkServices(), []);
-  useEffect(() => startMapServices(), []);
-  useEffect(() => startPhoneConsole(), []);
-  useEffect(() => startAccounts(), []);
+  useEffect(startServices, []);
   useEffect(() => void load(), [load]);
   useEffect(() => void loadLogin(), [loadLogin]);
 

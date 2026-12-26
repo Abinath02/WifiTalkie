@@ -13,6 +13,7 @@ import android.os.Handler
 import android.os.Looper
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import com.abinath.wifitalkie.wtengine.engine.android.OfflineNotice
 import com.abinath.wifitalkie.wtengine.engine.core.safety.Reminder
 import com.abinath.wifitalkie.wtengine.engine.core.safety.Reminders
 
@@ -151,5 +152,8 @@ object ReminderScheduler {
 }
 
 class ReminderReceiver : BroadcastReceiver() {
-  override fun onReceive(context: Context, intent: Intent?) = ReminderScheduler.fire(context)
+  override fun onReceive(context: Context, intent: Intent?) {
+    ReminderScheduler.fire(context)
+    OfflineNotice.check(context)
+  }
 }

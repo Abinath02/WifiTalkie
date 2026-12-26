@@ -244,8 +244,8 @@ Running record of significant architectural, tooling, and platform decisions.
 - **Status**: Accepted
 - **Context**: Step 5a introduces the Android native engine skeleton (`modules/wt-engine`) with a microphone foreground service, dedicated `HandlerThread`, power/Wi-Fi/multicast locks, and typed Expo bridge (`docs/ENGINE.md`, `docs/ENGINE_BRIDGE.md`).
 - **Decisions**:
-  1. **`START_NOT_STICKY`**: `EngineService.onStartCommand()` returns `Service.START_NOT_STICKY`. If Android kills the process under memory pressure, the system does not silently respawn an empty service with a null intent while JS has not pushed active room state.
-  2. **`onTaskRemoved` stops the service (simplest)**: When the user swipes the app away from Android Recents, `EngineService.onTaskRemoved()` initiates a clean stop (`reason = "task_removed"`), releasing all locks, removing the foreground notification, quitting the engine `HandlerThread`, and transitioning to `STOPPED`.
+  1. **`START_NOT_STICKY`** (replaced by ADR-072): `EngineService.onStartCommand()` returns `Service.START_NOT_STICKY`. If Android kills the process under memory pressure, the system does not silently respawn an empty service with a null intent while JS has not pushed active room state.
+  2. **`onTaskRemoved` stops the service (simplest)** (replaced by ADR-072): When the user swipes the app away from Android Recents, `EngineService.onTaskRemoved()` initiates a clean stop (`reason = "task_removed"`), releasing all locks, removing the foreground notification, quitting the engine `HandlerThread`, and transitioning to `STOPPED`.
   3. **Open question carried forward from ADR-012 (deferred)**: _"Should native persist room keys so the service can restart without JS?"_ — Still intentionally **open** and deferred to a later step. Step 5a holds no keys in native; once networking and hot-path packet crypto move into native, we will decide whether Keystore-wrapped room-key persistence and sticky restart are warranted.
   4. **`PARTIAL_WAKE_LOCK` safety timeout (`4 hours` = `14,400,000 ms`)**: `LockManager` acquires `wt:engine` with a 4-hour safety timeout (`acquire(4L * 60L * 60L * 1000L)`) rather than an indefinite untimed acquire, bounding accidental battery drain while still covering long field shifts. Periodic renewal while actively running will be added when continuous audio sessions are implemented.
   5. **`WifiLock` mode**: On API 29+, `LockManager` creates `wt:wifi` with `WifiManager.WIFI_MODE_FULL_LOW_LATENCY` (falling back to `WIFI_MODE_FULL_HIGH_PERF` only on API 24–28). Verified against local Android 36 SDK source (`WifiManager.java:1877–1916`): `WIFI_MODE_FULL_HIGH_PERF` is deprecated and automatically mapped to `WIFI_MODE_FULL_LOW_LATENCY`, which is active only while AP-connected, screen-on, and app-foregrounded.
@@ -1629,3 +1629,31 @@ Running record of significant architectural, tooling, and platform decisions.
   - The page over the login page, and the stop after ten minutes.
   - During the test the A16 was once found offline after about half an hour in the background, while the laptop slept. The log no longer showed why. An offline phone gets no alarm.
   - A real drill with many phones.
+
+## ADR-072: Online Until You Go Offline (`ios-stay-online`)
+
+- **Context**: In the test of ADR-071 the A16 was found offline without a reason. The system log had it: somebody had cleared the recent apps, and the engine stopped by its own rule from ADR-019 ("`onTaskRemoved` stops the service"). That rule is older than SOS and the alarms. Clearing the recent apps is a habit, and nobody expects to be out of reach for an SOS afterwards.
+- **Decision**:
+  - **Swiping the app away on Android does not stop the engine.** Talk, chat, SOS and alarms go on. "Go offline" in the app or on the notification stops it. This replaces decisions 1 and 2 of ADR-019. Room keys still stay out of native storage (ADR-022).
+  - **The microphone closes at the swipe.** A held talk button is released, because no finger can release it any more. Hands-free talk is paused until the app is opened again, and the notification says so. A web console that talks for this phone goes on.
+  - **The notification says what it means**: "WifiTalkie is online", with the button "Go offline" instead of "Stop".
+  - **The services in JavaScript start once per process** and are not stopped with the screen. The next screen finds them running.
+  - **An offline warning.** When the system ended the app, or the phone restarted, a notification says "WifiTalkie is offline" and what to do. Android lets an app open the microphone only from the screen, so it cannot go online again by itself. The engine keeps an alarm five minutes ahead and moves it every two minutes. It only comes when the engine is dead. `START_STICKY` alone was not enough: after a crash, Android 16 on the A16 did not start the service again and left "WifiTalkie is online" on the screen.
+  - **The wake lock is renewed while online.** It had a timeout of four hours and nothing renewed it, so after that a phone could sleep with the engine on.
+- **Limits**:
+  - "Force stop" in the settings of the phone also deletes the alarm, so there is no warning. Some makers do the same when the app is swiped away or to save battery.
+  - The warning comes five to nine minutes after the app died, because Android may delay such an alarm, and later when the phone sleeps deeply.
+  - It costs battery to stay online. That was so before, but a swipe no longer ends it.
+  - On an iPhone swiping the app away still ends it, and nothing says so.
+- **Tests**:
+  - jest 637/637, Kotlin 170/170. The new Kotlin code has no unit tests: it is Android services, alarms and notifications, so it was tested on phones.
+  - Galaxy A16 (Android 16) and A21s, release build, one Wi-Fi. The app was removed from the recent apps with the system's own command, not with a finger. After that the A16 kept its process and its link, played the voice of the A21s, showed its SOS and a check-in reminder. Opening the app again showed it online.
+  - Closing the app while the talk button was held: the A16 stopped talking at once, with the finger still down, and the A21s saw the channel free.
+  - Hands-free: Android's log shows the microphone stopped at the swipe and started again when the app was opened.
+  - A forced crash with the app closed: with `START_STICKY` alone "WifiTalkie is online" was still there eight minutes later. With the alarm the warning came after eight minutes and the wrong notification was gone. An update of the app showed the warning too.
+  - "Go offline" in the app deleted the alarm and gave no warning.
+- **Not verified**:
+  - The button on the notification was not pressed; only its new name was read. Its code did not change.
+  - The wake lock after more than four hours, a restart of the phone, deep sleep, and a real end by the system for lack of memory.
+  - Phones of other makers, and an iPhone.
+- **Found, not fixed here**: a phone that accepts a link before it discovers the other phone shows "0 linked", although talk and SOS work. `PeerTable` drops the mark for a phone that it does not know yet. This is older than this change.
