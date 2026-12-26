@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 
 import {
   defaultSetup,
@@ -7,12 +7,14 @@ import {
   type Casualty,
   type Danger,
   type Job,
+  type RollCall,
   type Trip,
 } from '../../core/fields';
 import { useFieldStore } from '../../state/useFieldStore';
 import { useIdentityStore } from '../../state/useIdentityStore';
 import { useMapStore } from '../../state/useMapStore';
 import { useStormStore } from '../../state/useStormStore';
+import { EvacuationAlert } from '../components/EvacuationCards';
 import { FieldPromptCard } from '../components/FieldPromptCard';
 import { GuideScreen } from '../screens/GuideScreen';
 import { SetupScreen } from '../screens/SetupScreen';
@@ -62,6 +64,9 @@ const mockWatcher = {
   checkIn: jest.fn(async () => null),
   startRollCall: jest.fn(async () => null),
   endRollCall: jest.fn(async () => null),
+  startEvacuation: jest.fn(async () => null),
+  endEvacuation: jest.fn(async () => null),
+  silence: jest.fn(),
   publishSite: jest.fn(async () => null),
   startTrip: jest.fn(async () => null),
   extendTrip: jest.fn(async () => null),
@@ -560,7 +565,7 @@ describe('job board (ADR-067)', () => {
 
   it('stays quiet for normal jobs, off duty, and behind a roll call', async () => {
     const urgent = job({ urgent: true });
-    const roll = { id: '0000000b', startedBy: 'Ravi', startedAt: 1, answers: new Map() };
+    const roll = { id: '0000000b', out: null, startedBy: 'Ravi', startedAt: 1, answers: new Map() };
     const off = new Map([['aa', { state: 'off', at: 1 }]]);
     for (const [j, more, text] of [
       [urgent, {}, true],
@@ -710,5 +715,98 @@ describe('casualty card (ADR-070)', () => {
     await talk.unmount();
     const ui = await render(<GuideScreen />);
     expect(ui.getByTestId('hurt-aid-h1')).toHaveTextContent(/Not breathing: CPR/);
+  });
+});
+
+describe('everybody out (ADR-071)', () => {
+  const now = Math.floor(Date.now() / 1000);
+  const ME = 'bb'.repeat(32);
+  const OTHER = 'cc'.repeat(32);
+  const roll = (answered: string[] = []): RollCall => ({
+    id: 'e1',
+    out: { why: 'Gas', meet: 'Gate 1', calls: [{ id: 'e1', peer: OTHER }] },
+    startedBy: 'Kumar',
+    startedAt: now - 60,
+    answers: new Map(answered.map((p) => [p, { state: 'ok' as const, at: now }])),
+  });
+  const team = (r: RollCall | null, leads = false) => {
+    useIdentityStore.setState({ publicState: { status: 'member' } as never });
+    useFieldStore.setState({
+      loaded: true,
+      status: { ...EMPTY_FIELD_STATUS, roll: r },
+      members: [
+        { peerIdHex: ME, name: 'Me', isSelf: true, leads },
+        { peerIdHex: OTHER, name: 'Kumar', isSelf: false, leads: false },
+      ],
+    });
+  };
+
+  it('needs a hold, not a tap', async () => {
+    team(null);
+    const ui = await render(<GuideScreen />);
+    await fireEvent.press(ui.getByTestId('evacuate-open'));
+    await fireEvent.press(ui.getByTestId('evacuate-word-Fire'));
+    await fireEvent.changeText(ui.getByTestId('evacuate-meet'), 'Gate 1');
+    await fireEvent.press(ui.getByTestId('evacuate-hold'));
+    expect(mockWatcher.startEvacuation).not.toHaveBeenCalled();
+    await fireEvent(ui.getByTestId('evacuate-hold'), 'longPress');
+    expect(mockWatcher.startEvacuation).toHaveBeenCalledWith('Fire', 'Gate 1');
+  });
+
+  it('keeps the hold button until the finger lifts, then closes the form', async () => {
+    // Taking it away earlier swallows the next tap (seen on a Galaxy A21s).
+    team(null);
+    const ui = await render(<GuideScreen />);
+    await fireEvent.press(ui.getByTestId('evacuate-open'));
+    await fireEvent(ui.getByTestId('evacuate-hold'), 'pressIn');
+    await fireEvent(ui.getByTestId('evacuate-hold'), 'longPress');
+    await act(async () => team(roll()));
+    expect(ui.getByTestId('evacuate-hold')).toHaveTextContent('Let go');
+    await fireEvent(ui.getByTestId('evacuate-hold'), 'pressOut');
+    expect(ui.queryByTestId('evacuate-card')).toBeNull();
+    await act(async () => team(null));
+    expect(ui.queryByTestId('evacuate-hold')).toBeNull();
+    expect(ui.getByTestId('evacuate-open')).toBeTruthy();
+  });
+
+  it('covers the app until the person answers, or stops the sound', async () => {
+    team(roll());
+    const ui = await render(<EvacuationAlert />);
+    expect(ui.getByTestId('evacuation-alert')).toHaveTextContent(/Gas.*Go to: Gate 1/);
+    await fireEvent.press(ui.getByTestId('checkin-ok'));
+    expect(mockWatcher.checkIn).toHaveBeenCalledWith('ok');
+    await fireEvent.press(ui.getByTestId('evacuation-hide'));
+    expect(mockWatcher.silence).toHaveBeenCalled();
+    expect(ui.queryByTestId('evacuation-alert')).toBeNull();
+    // The question is still on the talk screen.
+    const talk = await render(<FieldPromptCard />);
+    expect(talk.getByTestId('field-out')).toHaveTextContent(/Everybody out: Gas · go to Gate 1/);
+    expect(talk.getByTestId('checkin-ok')).toHaveTextContent("I'm out");
+  });
+
+  it('is gone after the answer; the talk screen still counts', async () => {
+    team(roll([ME]));
+    const ui = await render(<EvacuationAlert />);
+    expect(ui.queryByTestId('evacuation-alert')).toBeNull();
+    const talk = await render(<FieldPromptCard />);
+    expect(talk.getByTestId('field-out-count')).toHaveTextContent(
+      '1 of 2 out · Not out yet: Kumar'
+    );
+    expect(talk.queryByTestId('checkin-ok')).toBeNull();
+  });
+
+  it('is ended by a leader with two taps, not by others', async () => {
+    team(roll([ME]));
+    const member = await render(<GuideScreen />);
+    expect(member.queryByTestId('evacuation-end')).toBeNull();
+    expect(member.queryByTestId('evacuate-card')).toBeNull();
+    await member.unmount();
+    team(roll([ME]), true);
+    const ui = await render(<GuideScreen />);
+    expect(ui.queryByTestId('headcount-roll')).toBeNull();
+    await fireEvent.press(ui.getByTestId('evacuation-end'));
+    expect(mockWatcher.endEvacuation).not.toHaveBeenCalled();
+    await fireEvent.press(ui.getByTestId('evacuation-end'));
+    expect(mockWatcher.endEvacuation).toHaveBeenCalled();
   });
 });

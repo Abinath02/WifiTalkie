@@ -22,6 +22,9 @@ object SafetyNotifications {
   private const val PREALARM_ID = 3000
   private const val SOS_ID_BASE = 3100
   private const val SOS_ID_SPAN = 100
+  private const val EVACUATION_ID = 3200
+  /** A phone that lies in an empty room must not sound for the whole day. */
+  private const val EVACUATION_MS = 10 * 60 * 1000L
   private val VIBRATION = longArrayOf(0, 600, 300, 600, 300, 600)
 
   private fun ensureChannel(context: Context) {
@@ -143,6 +146,30 @@ object SafetyNotifications {
       .setOnlyAlertOnce(true)
     openAppIntent(context, 5)?.let { b.setContentIntent(it) }
     return notify(context, SOS_ID_BASE + Math.floorMod(key, SOS_ID_SPAN), b.build())
+  }
+
+  /** "Everybody out" (ADR-071): the sound repeats until the person answers or opens the list. */
+  fun postEvacuation(context: Context, title: String, text: String): Boolean {
+    ensureChannel(context)
+    val b = NotificationCompat.Builder(context, CHANNEL_ID)
+      .setSmallIcon(smallIcon(context))
+      .setContentTitle(title)
+      .setContentText(text)
+      .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+      .setCategory(NotificationCompat.CATEGORY_ALARM)
+      .setPriority(NotificationCompat.PRIORITY_MAX)
+      .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+      .setVibrate(VIBRATION)
+      .setOngoing(true)
+      .setTimeoutAfter(EVACUATION_MS)
+    openAppIntent(context, 6)?.let { b.setContentIntent(it) }
+    val n = b.build()
+    n.flags = n.flags or Notification.FLAG_INSISTENT
+    return notify(context, EVACUATION_ID, n)
+  }
+
+  fun cancelEvacuation(context: Context) {
+    NotificationManagerCompat.from(context).cancel(EVACUATION_ID)
   }
 
   fun cancelSos(context: Context, key: Int) {

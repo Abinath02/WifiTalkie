@@ -7,7 +7,7 @@ import type { FieldActions } from './useFieldActions';
 
 const { colors, spacing, radii, typography } = theme;
 
-/** "I'm OK" and "Need help" (ADR-061). */
+/** "I'm OK" and "Need help" (ADR-061); while everybody must get out, "I'm out" (ADR-071). */
 export function CheckInButtons({ actions, compact }: { actions: FieldActions; compact?: boolean }) {
   return (
     <View style={styles.row}>
@@ -23,7 +23,7 @@ export function CheckInButtons({ actions, compact }: { actions: FieldActions; co
         ]}
         testID="checkin-ok"
       >
-        <Text style={styles.okText}>{"I'm OK"}</Text>
+        <Text style={styles.okText}>{actions.roll?.out ? "I'm out" : "I'm OK"}</Text>
       </Pressable>
       <Pressable
         accessibilityRole="button"

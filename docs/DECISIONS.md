@@ -1594,3 +1594,38 @@ Running record of significant architectural, tooling, and platform decisions.
   - Two phones with this version: a check by a second person and closing by a leader only ran in jest. An iPhone.
   - The repaired Mac check: it can only run on GitHub's Mac, after the push.
   - Use by a real first aider. Nobody with medical training has looked at the questions.
+
+## ADR-071: "Everybody Out" Alarm (`ios-evacuate`)
+
+- **Context**: Gas in a mine, a fire in a factory, a storm over a festival: one person knows it first and everybody has to leave. SOS says "I need help", a roll call asks "are you safe?" without a sound, and a chat message is read later. Nothing in the app said "leave now", and nobody could see who is still inside.
+- **Decision**:
+  - **One call**: why (may be empty) and where to meet, filled in from the site info. It takes a hold of two seconds, like SOS.
+  - **Anyone in the team can call it**, like a fire alarm: whoever smells the gas must not look for a leader first. Leaders can end it, and the caller, after a mistake. Every phone checks this itself.
+  - **Every phone sounds** on the alarm channel until its person answers "I'm out" or "Need help", stops the sound, or the evacuation ends, ten minutes at most. On Android the system repeats the sound (`FLAG_INSISTENT`). iOS has no such sound, so the alert comes again every 30 seconds, 20 times.
+  - **A page over the whole app**, also over the login page, with the reason, the meeting point, the two answers and the emergency number. "Leave first. Answer when you are out." After "Stop the sound" the question stays on the talk screen.
+  - **Who is not out yet**, with the place and the number of people from the in/out board. Whoever was off duty is listed last and only counted on the talk screen: probably not there, but nobody knows.
+  - **It is a roll call with an alarm**, so the headcount, the answers and older messages work the same way. It goes before a running roll call, and an answer to the roll call does not count as "out". Two calls at the same time are one evacuation: an answer to either counts, and both have to be ended.
+  - **The caller is not counted as out**: they may still be inside. Their own phone shows the page without the sound.
+  - **Chat entries** as before: `out:<id>:<base64url JSON>` and `outEnd:<id>`. Signed, encrypted and synced with no protocol change. An older app shows the text without an alarm.
+  - **Web console**: a red bar with who is missing. "Everybody out" with two presses, "I am out" for the laptop, and "End the evacuation" when its hub leads the team or called it.
+  - **Shift report**: listed with SOS and calls for help.
+- **Limits**:
+  - It reaches only phones that run WifiTalkie online and are in Wi-Fi reach. It does not replace the alarm of the site and calls nobody. The card says so.
+  - A phone that was away sounds when it gets the message while the evacuation runs, up to 12 hours after the call. After a restart of the app it sounds again until it is answered.
+  - The laptop makes no sound.
+  - The list knows only people with a phone in the team. Visitors are only in the number of a trip.
+  - "I'm out" is what a person says. The app cannot check it.
+  - Anyone in the team can raise a false alarm. The name of the caller is on every screen.
+  - The limits of ADR-065 (main channel, look-back of 2000 messages) are the same here.
+- **Tests**:
+  - jest 637/637: broken markers, who may call and end it, a call from someone who left the team, a running roll call, two calls at once, an old "I'm OK", where the missing went, one sound per evacuation, 2000 newer messages, no second chat notification, the screens and the console. Kotlin 170/170. Swift 159/159 on Windows, with the repeated alert.
+  - Galaxy A21s and A16, release build, with a laptop hub on one Wi-Fi. With the app in the background the A16 had the alarm within four seconds, as a repeating notification on the alarm channel. "I'm out", "Stop the sound" and the end of the evacuation took it away. A tap or a short hold sends nothing. A leader ended the call of a member. A phone that restarted showed the page again. A phone that came online after the end stayed quiet.
+  - The alarm while the A21s was talking: the page came up, the talk stopped when the finger lifted, and the first tap worked.
+  - The laptop's console at 1211 and 375 px: the red bar, calling, "I am out", "Need help" from a phone, and ending its own call.
+  - The phone test found that the first tap after calling was lost, because the hold button went away under the finger. That tap can be "I'm out". The button now stays until the finger lifts, like the one for SOS.
+- **Not verified**:
+  - How loud it is: both phones were in silent mode, and only the notification and its settings were read, not heard.
+  - An iPhone: the repeated alert, and the page while another sheet is open.
+  - The page over the login page, and the stop after ten minutes.
+  - During the test the A16 was once found offline after about half an hour in the background, while the laptop slept. The log no longer showed why. An offline phone gets no alarm.
+  - A real drill with many phones.

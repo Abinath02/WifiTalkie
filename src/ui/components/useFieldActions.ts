@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import {
+  canEndEvacuation,
   deriveHeadcount,
   isLate,
   jobForSelf,
@@ -10,6 +11,7 @@ import {
   type FieldMember,
   type Headcount,
   type Job,
+  type RollCall,
   type Trip,
   type TripBoard,
 } from '../../core/fields';
@@ -23,6 +25,9 @@ export interface FieldActions {
   hasTeam: boolean;
   canLead: boolean;
   headcount: Headcount;
+  /** A running roll call or evacuation. */
+  roll: RollCall | null;
+  canEndEvacuation: boolean;
   board: TripBoard;
   ownTrip: Trip | null;
   dangers: readonly Danger[];
@@ -104,6 +109,8 @@ export function useFieldActions(): FieldActions {
     hasTeam,
     canLead: self?.leads === true,
     headcount,
+    roll: status.roll,
+    canEndEvacuation: status.roll !== null && canEndEvacuation(status.roll, members),
     board,
     ownTrip,
     dangers: status.dangers,

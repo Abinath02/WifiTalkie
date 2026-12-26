@@ -170,7 +170,17 @@ extension RuntimeTests {
     XCTAssertEqual(Array(a.alerts.shown.keys), ["wt.sos.97"])
     s.cancelSos(key: -3)
     XCTAssertTrue(a.alerts.shown.isEmpty)
+    // "Everybody out" sounds again and again until someone answers.
+    XCTAssertEqual(reason(s.postEvacuation(title: "OUT", text: "x")), "ok")
+    XCTAssertEqual(a.alerts.shown["wt.out.0"]?.kind, .alarm)
+    XCTAssertEqual(a.alerts.planned.count, 20)
+    XCTAssertEqual(a.alerts.planned["wt.out.20"], 600_000)
+    s.cancelEvacuation()
+    XCTAssertNil(a.alerts.shown["wt.out.0"])
+    XCTAssertTrue(a.alerts.planned.isEmpty)
     a.alerts.allowed = false
+    XCTAssertEqual(reason(s.postEvacuation(title: "", text: "")), "NOTIFICATIONS_OFF")
+    XCTAssertTrue(a.alerts.planned.isEmpty)
     XCTAssertEqual(reason(s.postMessage(key: 1, title: "", text: "")), "NOTIFICATIONS_OFF")
     _ = s.postSos(key: Int64.min, title: "", text: "")
     XCTAssertTrue(a.alerts.shown.isEmpty)

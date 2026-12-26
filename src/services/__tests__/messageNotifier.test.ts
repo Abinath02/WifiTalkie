@@ -1,3 +1,5 @@
+import { encodeFieldText } from '../../core/fields';
+import { encodeSosText } from '../../core/sos';
 import type { PublicTimelineMessage } from '../chat';
 import { buildMessageAlert, MessageNotifier, type MessageAlert } from '../messageNotifier';
 
@@ -54,6 +56,21 @@ describe('MessageNotifier (ADR-041)', () => {
     rooms[1] = [msg({ id: 'c', seq: 4, claimedAt: 102, text: 'moving' }), ...rooms[1]];
     await n.timelineChanged();
     expect(posted[1]).toEqual({ key: 1, title: 'Ch 1 · Unit-3', text: '2 new messages · moving' });
+  });
+
+  it('leaves SOS and "everybody out" to their own alarms (ADR-042, ADR-071)', async () => {
+    const { n, rooms, posted } = setup({ 1: [] });
+    await n.enterBackground();
+    const id = '0000000a';
+    rooms[1] = [
+      msg({ id: 'a', text: encodeSosText({ kind: 'sos', reason: 'manual' }) }),
+      msg({ id: 'b', text: encodeFieldText({ kind: 'out', id, why: 'Gas', meet: '' }) }),
+    ];
+    await n.timelineChanged();
+    expect(posted).toEqual([]);
+    rooms[1] = [msg({ id: 'c', text: encodeFieldText({ kind: 'outEnd', id }) }), ...rooms[1]];
+    await n.timelineChanged();
+    expect(posted[0].text).toMatch(/Evacuation ended/);
   });
 
   it('keeps one alert per channel and clears on foreground', async () => {

@@ -740,6 +740,25 @@ class WtEngineModule : Module() {
       promise.resolve(if (posted) mapOf("ok" to true) else mapOf("ok" to false, "reason" to "NOTIFICATIONS_OFF"))
     }
 
+    // "Everybody out" (ADR-071). Title and text are chat content: never log them.
+    AsyncFunction("postEvacuationAlarm") { params: Map<String, Any?>, promise: Promise ->
+      val context = appContext.reactContext
+      val title = params["title"] as? String
+      val text = params["text"] as? String
+      if (context == null || title == null || text == null) {
+        promise.resolve(mapOf("ok" to false, "reason" to "INVALID_PARAMS"))
+        return@AsyncFunction
+      }
+      val posted = SafetyNotifications.postEvacuation(context, title.take(100), text.take(300))
+      promise.resolve(if (posted) mapOf("ok" to true) else mapOf("ok" to false, "reason" to "NOTIFICATIONS_OFF"))
+    }
+
+    Function("cancelEvacuationAlarm") {
+      val context = appContext.reactContext ?: return@Function false
+      SafetyNotifications.cancelEvacuation(context)
+      true
+    }
+
     Function("cancelSosAlarm") { key: Int ->
       val context = appContext.reactContext ?: return@Function false
       SafetyNotifications.cancelSos(context, key)

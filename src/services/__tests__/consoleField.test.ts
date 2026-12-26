@@ -45,6 +45,8 @@ function make(messages: ReturnType<typeof say>[], hubRole: number = MemberRole.M
     actions: {
       startRollCall: log('roll'),
       endRollCall: log('rollEnd'),
+      startEvacuation: log('out'),
+      endEvacuation: log('outEnd'),
       checkIn: log('checkIn'),
       reportDanger: log('danger'),
       endDanger: log('safe'),
@@ -193,6 +195,34 @@ describe('jobs on the console (ADR-067)', () => {
       ['job', 'Fuel', 'Gate', true, RAVI],
       ['move', '000000a1', 'cancel'],
     ]);
+  });
+});
+
+describe('everybody out on the console (ADR-071)', () => {
+  it('comes first, with who is not out and where they are', () => {
+    const list = [
+      ...DAY(),
+      say(MALA, 5, { kind: 'out', id: 'eeeeeeee', why: 'Gas', meet: 'Gate' }),
+      say(MALA, 4, { kind: 'checkIn', state: 'ok', rollId: 'eeeeeeee' }),
+    ];
+    const s = consoleFieldState(make(list).src, 'laptop', NOW);
+    expect(s.attention.slice(0, 2)).toEqual([
+      'EVERYBODY OUT: Gas · go to Gate',
+      'Not out yet: Ravi (Shaft 2, 3 people)',
+    ]);
+    expect(s.attention.join()).not.toMatch(/roll call/);
+    expect(s.roll?.out).toEqual({ text: 'Gas · go to Gate', canEnd: false });
+    expect(s.headcount.title).toBe('1 of 3 out');
+    expect(s.headcount.rows.map((r) => r.text)).toContain('No answer · Shaft 2 · 3 people');
+    expect(s.headcount.rows.map((r) => r.text)).toContainEqual(expect.stringMatching(/^Out · /));
+    expect(s.meet).toBe('Gate');
+  });
+
+  it('can be called and ended there', async () => {
+    const m = make(DAY());
+    await consoleFieldAction(m.src, 'laptop', { do: 'out', why: 'Fire', meet: 7 });
+    await consoleFieldAction(m.src, 'laptop', { do: 'outEnd' });
+    expect(m.calls).toEqual([['out', 'Fire', ''], ['outEnd']]);
   });
 });
 

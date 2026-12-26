@@ -123,6 +123,9 @@ declare class WtEngineNativeModule extends NativeModule<WtEngineModuleEvents> {
     text: string;
   }): Promise<EngineNetActionResult>;
   cancelSosAlarm(key: number): boolean;
+  /** "Everybody out" (ADR-071): sounds until cancelled, ten minutes at most. */
+  postEvacuationAlarm(params: { title: string; text: string }): Promise<EngineNetActionResult>;
+  cancelEvacuationAlarm(): boolean;
   /**
    * scrypt (ADR-062): seconds in JavaScript, well under one natively. The parameters and the
    * result are SECRET. Resolves null for parameters out of range.

@@ -1,6 +1,6 @@
 // Site board of the web console (ADR-066): people, trips, dangers, jobs (ADR-067),
-// hurt people (ADR-070), shift report. All text is set with textContent (never innerHTML) because
-// names and places come from teammates.
+// hurt people (ADR-070), everybody out (ADR-071), shift report. All text is set with textContent
+// (never innerHTML) because names and places come from teammates.
 (function () {
   'use strict';
 
@@ -114,6 +114,7 @@
       box.appendChild(el('div', '', t));
     });
     show('attention', data.attention.length > 0);
+    $('attention').classList.toggle('alarm', !!(data.roll && data.roll.out));
     $('site-tab-count').textContent =
       data.attention.length > 0 ? ' (' + data.attention.length + ')' : '';
   }
@@ -245,11 +246,19 @@
   }
 
   function renderPeopleActions() {
-    $('roll-status').textContent = data.roll ? 'Roll call by ' + data.roll.by + ' is running.' : '';
+    let out = data.roll && data.roll.out;
+    $('roll-status').textContent = !data.roll
+      ? ''
+      : out
+        ? 'EVERYBODY OUT' + (out.text ? ': ' + out.text : '') + '. Called by ' + data.roll.by + '.'
+        : 'Roll call by ' + data.roll.by + ' is running.';
     show('roll-status', !!data.roll);
     let box = $('people-actions');
     clear(box);
-    if (data.canLead) {
+    if (out && out.canEnd) {
+      box.appendChild(confirmButton('outEnd', 'End the evacuation', { do: 'outEnd' }));
+    }
+    if (data.canLead && !out) {
       box.appendChild(
         data.roll
           ? confirmButton('rollEnd', 'End roll call', { do: 'rollEnd' })
@@ -258,7 +267,7 @@
     }
     if (data.canCheckIn) {
       [
-        ['ok', 'I am at the hub, OK'],
+        ['ok', out ? 'I am out' : 'I am at the hub, OK'],
         ['off', 'Nobody at the hub'],
       ].forEach(function (c) {
         let b = el('button', 'ghost small-btn', c[1]);
@@ -270,6 +279,13 @@
         box.appendChild(b);
       });
     }
+  }
+
+  function renderOut() {
+    show('out-form', !(data.roll && data.roll.out));
+    if (!$('out-meet').value) $('out-meet').value = data.meet;
+    let armedNow = armed === 'out';
+    $('out-send').textContent = armedNow ? 'Sure? Press again' : 'Everybody out';
   }
 
   function renderPeople() {
@@ -342,6 +358,7 @@
     draw('trips', data.trips, renderTrips);
     draw('people', data.headcount, renderPeople);
     draw('actions', [data.roll, data.canLead, data.canCheckIn], renderPeopleActions);
+    draw('out', [data.roll, data.meet], renderOut);
     draw('site', data.site, renderSite);
     draw('report', [data.canLead, data.reportHours, hours], renderReport);
   }
@@ -396,6 +413,25 @@
   document.querySelectorAll('#danger-level button').forEach(function (b) {
     b.addEventListener('click', function () {
       setLevel(b.dataset.level);
+    });
+  });
+
+  $('out-form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    clearTimeout(armedTimer);
+    if (armed !== 'out') {
+      armed = 'out';
+      armedTimer = setTimeout(function () {
+        armed = null;
+        render();
+      }, 4000);
+      render();
+      return;
+    }
+    armed = null;
+    act({ do: 'out', why: $('out-why').value, meet: $('out-meet').value }).then(function (r) {
+      if (r) $('out-why').value = '';
+      render();
     });
   });
 
@@ -500,6 +536,10 @@
     $('report-note').value = '';
     $('danger-what').value = '';
     $('danger-place').value = '';
+    $('out-why').value = '';
+    $('out-meet').value = '';
+    $('roll-status').textContent = '';
+    $('attention').classList.remove('alarm');
     $('site-tab-count').textContent = '';
     setLevel('care');
     setError('');
