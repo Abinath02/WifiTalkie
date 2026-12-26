@@ -292,6 +292,37 @@ describe('FieldWatcher (ADR-061)', () => {
     expect(await t.watcher.report(8, '')).toContain('Danger is over: Gas · Shaft 2');
   });
 
+  it('writes down supplies, asks for more once and takes them off (ADR-074)', async () => {
+    const t = setup();
+    await t.watcher.refresh();
+    const water = { what: 'Water', place: 'Gate', amount: '20 l', level: 'ok' as const };
+    expect(await t.watcher.saveSupply(null, { ...water, what: ' ' })).toBe('Say what it is.');
+    expect(await t.watcher.saveSupply('0000000f', water)).toMatch(/took that off/);
+    expect(await t.watcher.saveSupply(null, water)).toBeNull();
+    const id = t.status()?.supplies[0].id ?? '';
+    // Written down a second time: the same item, not another one.
+    expect(
+      await t.watcher.saveSupply(null, { ...water, what: 'water ', amount: '', level: 'out' })
+    ).toBeNull();
+    expect(t.status()?.supplies).toMatchObject([{ id, level: 'out', amount: '' }]);
+
+    expect(await t.watcher.askForSupply(id)).toBeNull();
+    expect(t.status()?.jobs).toMatchObject([
+      { what: 'Bring more: water', place: 'Gate', urgent: true },
+    ]);
+    expect(await t.watcher.askForSupply(id)).toMatch(/already/);
+
+    // Still there when newer messages push it out of the window.
+    for (let n = 0; n < FIELD_WINDOW + 5; n += 1) t.add(`chat ${n}`);
+    await t.watcher.refresh();
+    expect(t.status()?.supplies).toHaveLength(1);
+    expect(await t.watcher.report(8, '')).toContain('water · Gate: NOTHING LEFT (Boss');
+
+    expect(await t.watcher.removeSupply(id)).toBeNull();
+    expect(t.status()?.supplies).toEqual([]);
+    expect(await t.watcher.removeSupply(id)).toBeNull();
+  });
+
   it('asks for something, keeps it after many messages, and closes it (ADR-067)', async () => {
     const t = setup();
     expect(await t.watcher.askJob(' ', '', false, null)).toBe('Say what needs doing.');

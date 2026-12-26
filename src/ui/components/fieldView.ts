@@ -11,6 +11,8 @@ import {
   type HeadcountRow,
   type HeadcountState,
   type Job,
+  type Supply,
+  type SupplyLevel,
   type Trip,
   type TripBoard,
 } from '../../core/fields';
@@ -142,6 +144,29 @@ export function jobStateText(j: Job, you = false): string {
   return j.cannot.includes(p.peerIdHex.toLowerCase())
     ? `Nobody yet, ${nameOf(p)} cannot do it`
     : `For ${nameOf(p)}, no answer yet`;
+}
+
+export const SUPPLY_LEVEL_TEXT: Record<SupplyLevel, string> = {
+  ok: 'Enough',
+  low: 'Low',
+  out: 'Nothing left',
+};
+
+export function supplyBoardTitle(supplies: readonly Supply[]): string {
+  if (supplies.length === 0) return 'Nothing written down yet';
+  const count = (level: SupplyLevel) => supplies.filter((s) => s.level === level).length;
+  const [low, out] = [count('low'), count('out')];
+  return [
+    `${supplies.length} ${supplies.length === 1 ? 'item' : 'items'}`,
+    ...(out > 0 ? [`${out} empty`] : []),
+    ...(low > 0 ? [`${low} low`] : []),
+  ].join(' · ');
+}
+
+/** "Base camp · Ravi, 20 min ago". With `you`, this phone's user is "you". */
+export function supplyRowText(s: Supply, nowSec: number, you = false): string {
+  const by = `${you && s.isSelf ? 'you' : s.name}, ${dangerAge(s.at, nowSec)}`;
+  return s.place === '' ? by : `${s.place} · ${by}`;
 }
 
 export function hurtBoardTitle(hurt: readonly Casualty[]): string {

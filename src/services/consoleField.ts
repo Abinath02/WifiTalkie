@@ -11,9 +11,12 @@ import {
   isSerious,
   JOB_WORDS,
   REPORT_HOURS,
+  SUPPLY_WORDS,
   deriveHeadcount,
   isLate,
   jobText,
+  moreJob,
+  supplyText,
   tripBoard,
   tripsAt,
   canEndEvacuation,
@@ -25,6 +28,7 @@ import {
   type FieldMember,
   type FieldStatus,
   type HeadcountState,
+  type SupplyLevel,
 } from '../core/fields';
 import {
   dangerAge,
@@ -36,6 +40,8 @@ import {
   jobBoardTitle,
   jobStateText,
   notOutText,
+  supplyBoardTitle,
+  supplyRowText,
   tripBoardTitle,
   tripRowText,
 } from '../ui/components/fieldView';
@@ -57,6 +63,9 @@ export interface ConsoleFieldSource {
     | 'askJob'
     | 'moveJob'
     | 'closeHurt'
+    | 'saveSupply'
+    | 'removeSupply'
+    | 'askForSupply'
     | 'report'
   >;
 }
@@ -137,6 +146,21 @@ export interface ConsoleFieldState {
     /** Whom a leader can choose. Empty for others. */
     people: { id: string; name: string }[];
   };
+  supplies: {
+    title: string;
+    rows: {
+      id: string;
+      what: string;
+      place: string;
+      amount: string;
+      level: SupplyLevel;
+      /** Where, who said so, and when. */
+      text: string;
+      /** The state of the job that asks for more, '' without one. */
+      asked: string;
+    }[];
+    words: string[];
+  };
   site: { lines: { label: string; text: string }[]; by: string; at: number } | null;
   reportHours: number[];
 }
@@ -184,6 +208,8 @@ export function consoleFieldState(
     attention.push(`No answer to the roll call: ${nameList(missing)}`);
   const waiting = status.jobs.filter((j) => j.urgent && j.doers.length === 0);
   if (waiting.length > 0) attention.push(`Nobody does it yet: ${nameList(waiting.map(jobText))}`);
+  const empty = status.supplies.filter((s) => s.level === 'out');
+  if (empty.length > 0) attention.push(`Nothing left: ${nameList(empty.map(supplyText))}`);
   const late = named('late');
   if (late.length > 0) attention.push(`Check-in is late: ${nameList(late)}`);
 
@@ -278,6 +304,22 @@ export function consoleFieldState(
         ? members.filter((m) => !m.isSelf).map((m) => ({ id: m.peerIdHex, name: m.name }))
         : [],
     },
+    supplies: {
+      title: supplyBoardTitle(status.supplies),
+      rows: status.supplies.map((s) => {
+        const job = moreJob(status.jobs, s);
+        return {
+          id: s.id,
+          what: s.what,
+          place: s.place,
+          amount: s.amount,
+          level: s.level,
+          text: supplyRowText(s, nowSec),
+          asked: job === undefined ? '' : jobStateText(job),
+        };
+      }),
+      words: [...SUPPLY_WORDS[site?.field ?? 'general']],
+    },
     site: status.site === null ? null : { lines, by: status.site.by, at: status.site.at },
     reportHours: [...REPORT_HOURS],
   };
@@ -337,6 +379,25 @@ export async function consoleFieldAction(
       if (!canLead && !j.isSelf) return LEADERS_ONLY;
       return reply(await src.actions.moveJob(j.id, body.do === 'jobDone' ? 'done' : 'cancel'));
     }
+    // Like on the phones, anyone can say what is left (ADR-074).
+    case 'supply': {
+      const { level } = body;
+      if (level !== 'ok' && level !== 'low' && level !== 'out')
+        return { ok: false, error: 'Choose how much is left.' };
+      const id = str('id');
+      return reply(
+        await src.actions.saveSupply(id === '' ? null : id, {
+          what: str('what'),
+          place: str('place'),
+          amount: str('amount'),
+          level,
+        })
+      );
+    }
+    case 'supplyGone':
+      return reply(await src.actions.removeSupply(str('id')));
+    case 'supplyAsk':
+      return reply(await src.actions.askForSupply(str('id')));
     case 'handed':
     case 'well': {
       const c = status.hurt.find((x) => x.id === body.id);
