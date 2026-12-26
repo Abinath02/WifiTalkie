@@ -1,7 +1,7 @@
 import React from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
-import { dangerText, jobText, keepOutAt } from '../../core/fields';
+import { casualtyText, dangerText, isSerious, jobText, keepOutAt } from '../../core/fields';
 import { theme } from '../theme';
 import { CheckInButtons, OffDutyButton } from './CheckInButtons';
 import { dangersForSelf } from './fieldView';
@@ -13,18 +13,32 @@ const { colors, spacing, radii, typography } = theme;
 
 /**
  * On the talk screen: a place to keep out of (ADR-065), a running roll call, or a check-in or return
- * that is due (ADR-061, ADR-063), or a job for this person (ADR-067).
+ * that is due (ADR-061, ADR-063), a job for this person (ADR-067), or someone who is badly hurt
+ * (ADR-070).
  */
 export function FieldPromptCard() {
   const actions = useFieldActions();
   const { prompt, error } = actions;
   const keepOut = dangersForSelf(actions.dangers, actions.ownTrip);
+  const hurt = actions.hurt.filter(isSerious);
   // One question at a time: the card must stay small.
   const job = prompt === null ? actions.askedJob : null;
-  if (prompt === null && job === null && error === null && keepOut.length === 0) return null;
+  if (
+    prompt === null &&
+    job === null &&
+    error === null &&
+    keepOut.length === 0 &&
+    (hurt.length === 0 || !actions.hasTeam)
+  )
+    return null;
   const jobDangers = job === null ? [] : keepOutAt(actions.dangers, job.place);
   return (
     <View style={styles.card} testID="field-prompt">
+      {hurt.length > 0 ? (
+        <Text style={styles.danger} numberOfLines={2} testID="field-hurt">
+          {`🩹 Badly hurt: ${casualtyText(hurt[0])}${hurt.length > 1 ? ` (and ${hurt.length - 1} more)` : ''}`}
+        </Text>
+      ) : null}
       {keepOut.length > 0 ? (
         <Text style={styles.danger} numberOfLines={2} testID="field-keep-out">
           {`⛔ Keep out: ${dangerText(keepOut[0])}${keepOut.length > 1 ? ` (and ${keepOut.length - 1} more)` : ''}`}

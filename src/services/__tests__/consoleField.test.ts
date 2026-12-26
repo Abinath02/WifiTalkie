@@ -51,6 +51,7 @@ function make(messages: ReturnType<typeof say>[], hubRole: number = MemberRole.M
       endTrip: log('back'),
       askJob: log('job'),
       moveJob: log('move'),
+      closeHurt: log('hurt'),
       report: async (hours, note) => {
         calls.push(['report', hours, note]);
         return 'the report';
@@ -192,6 +193,52 @@ describe('jobs on the console (ADR-067)', () => {
       ['job', 'Fuel', 'Gate', true, RAVI],
       ['move', '000000a1', 'cancel'],
     ]);
+  });
+});
+
+describe('hurt people on the console (ADR-070)', () => {
+  const card = say(RAVI, 20, {
+    kind: 'hurt',
+    id: 'dddddddd',
+    at: NOW - 1800,
+    what: 'Fell',
+    place: 'Block B',
+    who: 'Man, about 40',
+    injuries: '',
+    check: { awake: 'A', breathing: 'ok', seen: '', did: '' },
+  });
+
+  it('shows them first, with the handover', () => {
+    const s = consoleFieldState(make([...DAY(), card]).src, 'laptop', NOW);
+    expect(s.attention[0]).toBe('Hurt: Fell · Block B');
+    expect(s.hurt.rows).toEqual([
+      {
+        id: 'dddddddd',
+        title: 'Fell · Block B',
+        text: 'Man, about 40 · Ravi',
+        state: 'Awake and clear, breathing normally · checked 20 min ago, check again',
+        warn: true,
+        handover: expect.stringContaining('What happened: Fell'),
+        canClose: false,
+      },
+    ]);
+  });
+
+  it('lets only a leader or the writer close', async () => {
+    const m = make([card]);
+    expect(
+      await consoleFieldAction(m.src, 'laptop', { do: 'handed', id: 'dddddddd' })
+    ).toMatchObject({ denied: true });
+    const a = make([card], MemberRole.ADMIN);
+    expect(await consoleFieldAction(a.src, 'laptop', { do: 'well', id: 'x' })).toEqual({
+      ok: false,
+      error: 'That card is already closed.',
+    });
+    expect(await consoleFieldAction(a.src, 'laptop', { do: 'handed', id: 'dddddddd' })).toEqual({
+      ok: true,
+    });
+    expect(m.calls).toEqual([]);
+    expect(a.calls).toEqual([['hurt', 'dddddddd', 'handed']]);
   });
 });
 

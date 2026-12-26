@@ -100,6 +100,7 @@ function source(over: Partial<ConsoleSource> = {}) {
         endTrip: async () => null,
         askJob: async () => null,
         moveJob: async () => null,
+        closeHurt: async () => null,
         report: async () => null,
       },
     },

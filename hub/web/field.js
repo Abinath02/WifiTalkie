@@ -1,6 +1,6 @@
 // Site board of the web console (ADR-066): people, trips, dangers, jobs (ADR-067),
-// shift report. All text is set
-// with textContent (never innerHTML) because names and places come from teammates.
+// hurt people (ADR-070), shift report. All text is set with textContent (never innerHTML) because
+// names and places come from teammates.
 (function () {
   'use strict';
 
@@ -134,6 +134,38 @@
           d.canClose ? [confirmButton('safe' + d.id, 'It is over', { do: 'safe', id: d.id })] : []
         )
       );
+    });
+  }
+
+  // Which handover texts are open. Kept here because the list is drawn again.
+  let openCards = {};
+
+  function renderHurt() {
+    show('hurt-box', data.hurt.rows.length > 0);
+    $('hurt-title').textContent = data.hurt.title;
+    let list = $('hurt-list');
+    clear(list);
+    data.hurt.rows.forEach(function (c) {
+      let li = row(
+        c.warn ? 'd-stop' : 'd-care',
+        c.title,
+        [{ text: c.text }, { text: c.state, warn: c.warn }],
+        c.canClose
+          ? [
+              confirmButton('handed' + c.id, 'Ambulance has them', { do: 'handed', id: c.id }),
+              confirmButton('well' + c.id, 'No more help needed', { do: 'well', id: c.id }),
+            ]
+          : []
+      );
+      let more = el('details');
+      more.open = !!openCards[c.id];
+      more.addEventListener('toggle', function () {
+        openCards[c.id] = more.open;
+      });
+      more.appendChild(el('summary', '', 'Handover'));
+      more.appendChild(el('pre', 'report-text', c.handover));
+      li.querySelector('.who').appendChild(more);
+      list.appendChild(li);
     });
   }
 
@@ -301,6 +333,7 @@
     draw('words', data.dangers.words, function () {
       renderWords('danger', data.dangers.words);
     });
+    draw('hurt', data.hurt, renderHurt);
     draw('jobs', [data.jobs.title, data.jobs.rows], renderJobs);
     draw('jobWords', data.jobs.words, function () {
       renderWords('job', data.jobs.words);
@@ -448,8 +481,10 @@
     data = null;
     drawn = {};
     armed = null;
+    openCards = {};
     clearTimeout(armedTimer);
     [
+      'hurt-list',
       'danger-list',
       'job-list',
       'job-for',
@@ -469,6 +504,7 @@
     setLevel('care');
     setError('');
     show('report-out', false);
+    show('hurt-box', false);
     show('attention', false);
   }
 

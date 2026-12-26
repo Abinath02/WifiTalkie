@@ -4,6 +4,7 @@ import { fireEvent, render, waitFor } from '@testing-library/react-native';
 import {
   defaultSetup,
   EMPTY_FIELD_STATUS,
+  type Casualty,
   type Danger,
   type Job,
   type Trip,
@@ -69,6 +70,9 @@ const mockWatcher = {
   endDanger: jest.fn(async () => null),
   askJob: jest.fn(async () => null),
   moveJob: jest.fn(async () => null),
+  reportHurt: jest.fn(async () => null),
+  checkHurt: jest.fn(async () => null),
+  closeHurt: jest.fn(async () => null),
   report: jest.fn(async (): Promise<string | null> => 'REPORT TEXT'),
 };
 jest.mock('../../services/linkSyncInstance', () => ({
@@ -616,5 +620,95 @@ describe('tools (ADR-063)', () => {
     useMapStore.setState({ own: { lat: 7, lon: 80, accuracyM: 5, atMs: 0 } as never });
     const located = await open();
     expect(located.getByTestId('daylight-result')).toBeTruthy();
+  });
+});
+
+describe('casualty card (ADR-070)', () => {
+  const now = Math.floor(Date.now() / 1000);
+  const ME = 'bb'.repeat(32);
+  const card = (o: Partial<Casualty> = {}): Casualty => ({
+    id: 'h1',
+    peerIdHex: 'cc'.repeat(32),
+    name: 'Kumar',
+    isSelf: false,
+    what: 'Fell',
+    place: 'Block B',
+    who: 'Man, about 40',
+    injuries: 'Left leg',
+    hurtAt: now - 600,
+    checks: [{ awake: 'A', breathing: 'ok', seen: '', did: '', by: 'Kumar', at: now - 300 }],
+    helpers: ['cc'.repeat(32)],
+    closed: null,
+    ...o,
+  });
+  const team = (hurt: Casualty[], leads = false) => {
+    useIdentityStore.setState({ publicState: { status: 'member' } as never });
+    useFieldStore.setState({
+      loaded: true,
+      status: { ...EMPTY_FIELD_STATUS, hurt },
+      members: [{ peerIdHex: ME, name: 'Me', isSelf: true, leads }],
+    });
+  };
+
+  it('writes a card under First aid', async () => {
+    team([]);
+    const ui = await render(<GuideScreen />);
+    expect(ui.queryByTestId('hurt-card')).toBeNull();
+    await fireEvent.press(ui.getByTestId('guide-tab-aid'));
+    await fireEvent.press(ui.getByTestId('hurt-open'));
+    await fireEvent.press(ui.getByTestId('hurt-send'));
+    expect(mockWatcher.reportHurt).not.toHaveBeenCalled();
+    await fireEvent.press(ui.getByTestId('hurt-word-Fell'));
+    await fireEvent.press(ui.getByTestId('hurt-when-15'));
+    await fireEvent.press(ui.getByTestId('hurt-awake-V'));
+    await fireEvent.press(ui.getByTestId('hurt-breathing-bad'));
+    await fireEvent.press(ui.getByTestId('hurt-breathing-bad'));
+    await fireEvent.changeText(ui.getByTestId('hurt-place'), 'Block B');
+    await fireEvent.press(ui.getByTestId('hurt-send'));
+    expect(mockWatcher.reportHurt).toHaveBeenCalledWith(
+      { what: 'Fell', place: 'Block B', who: '', injuries: '', minutesAgo: 15 },
+      { awake: 'V', breathing: null, seen: '', did: '' }
+    );
+    await waitFor(() => expect(ui.queryByTestId('hurt-send')).toBeNull());
+  });
+
+  it('anyone adds a check and reads the handover; closing is for helpers and leaders', async () => {
+    team([card()]);
+    const ui = await render(<GuideScreen />);
+    expect(ui.queryByTestId('hurt-handed-h1')).toBeNull();
+    await fireEvent.press(ui.getByTestId('hurt-handover-h1'));
+    expect(ui.getByTestId('hurt-handover-text')).toHaveTextContent(/Injuries: Left leg/);
+    await fireEvent.press(ui.getByTestId('hurt-check-h1'));
+    await fireEvent.changeText(ui.getByTestId('hurt-did'), 'Splint');
+    await fireEvent.press(ui.getByTestId('hurt-send'));
+    expect(mockWatcher.checkHurt).toHaveBeenCalledWith('h1', {
+      awake: null,
+      breathing: null,
+      seen: '',
+      did: 'Splint',
+    });
+  });
+
+  it('is closed with two taps by someone who helped', async () => {
+    team([card({ helpers: ['cc'.repeat(32), ME] })]);
+    const ui = await render(<GuideScreen />);
+    await fireEvent.press(ui.getByTestId('hurt-handed-h1'));
+    expect(mockWatcher.closeHurt).not.toHaveBeenCalled();
+    await fireEvent.press(ui.getByTestId('hurt-handed-h1'));
+    expect(mockWatcher.closeHurt).toHaveBeenCalledWith('h1', 'handed');
+  });
+
+  it('names the first aid card, and tells everyone on the talk screen when it is serious', async () => {
+    team([card()]);
+    const quiet = await render(<FieldPromptCard />);
+    expect(quiet.queryByTestId('field-hurt')).toBeNull();
+    await quiet.unmount();
+    const bad = { awake: 'U', breathing: 'none', seen: '', did: '', by: 'Kumar', at: now } as const;
+    team([card({ checks: [bad] })]);
+    const talk = await render(<FieldPromptCard />);
+    expect(talk.getByTestId('field-hurt')).toHaveTextContent('🩹 Badly hurt: Fell · Block B');
+    await talk.unmount();
+    const ui = await render(<GuideScreen />);
+    expect(ui.getByTestId('hurt-aid-h1')).toHaveTextContent(/Not breathing: CPR/);
   });
 });

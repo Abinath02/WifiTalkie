@@ -49,13 +49,15 @@ you type goes with it. Up to 10 MB. Design notes: ADR-069.
 
 ## Site board
 
-The **Site** tab (below the other parts on a wide screen) shows open dangers, jobs, who is out,
-the headcount and the site info, as on the phones. A yellow bar on every tab names who needs help, is
-not back or has not checked in, and which urgent job nobody does. Design notes: ADR-066, ADR-067.
+The **Site** tab (below the other parts on a wide screen) shows hurt people, open dangers, jobs, who
+is out, the headcount and the site info, as on the phones. A yellow bar on every tab names who is
+hurt, needs help, is not back or has not checked in, and which urgent job nobody does. Cards for hurt
+people are written on the phones; the laptop shows the handover text for the ambulance. Design notes:
+ADR-066, ADR-067, ADR-070.
 
 - Anyone with the PIN can report a danger or ask for something. Choosing a person for a job, closing
-  the jobs of others, roll calls, "Is back", closing the dangers of others and
-  the shift report need a hub that is an admin or supervisor in the team.
+  the jobs of others, roll calls, "Is back", closing the dangers of others,
+  closing a card of a hurt person and the shift report need a hub that is an admin or supervisor in the team.
 - When the team checks in regularly, press **I am at the hub, OK**, or **Nobody at the hub** when the
   laptop runs alone. Otherwise the phones show the hub as late.
 

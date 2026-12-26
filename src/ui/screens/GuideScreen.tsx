@@ -17,6 +17,7 @@ import {
 import { useChatStore } from '../../state/useChatStore';
 import { useFieldProfile, useFieldStore } from '../../state/useFieldStore';
 import { useIdentityStore } from '../../state/useIdentityStore';
+import { CasualtyCard } from '../components/CasualtyCard';
 import { DangerCard } from '../components/DangerCard';
 import { FieldTools } from '../components/FieldTools';
 import { HeadcountCard } from '../components/HeadcountCard';
@@ -106,6 +107,7 @@ export function GuideScreen() {
                 </Text>
               </Pressable>
             ) : null}
+            <CasualtyCard onlyOpen />
             <HeadcountCard />
             <DangerCard />
             <JobCard />
@@ -118,7 +120,12 @@ export function GuideScreen() {
 
         {section === 'tools' ? <FieldTools /> : null}
 
-        {section === 'aid' ? <FirstAidList /> : null}
+        {section === 'aid' ? (
+          <>
+            <CasualtyCard />
+            <FirstAidList />
+          </>
+        ) : null}
 
         {section === 'survive' ? (
           <>

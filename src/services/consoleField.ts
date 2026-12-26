@@ -5,6 +5,10 @@
  */
 import {
   DANGER_WORDS,
+  casualtyText,
+  handoverText,
+  isCheckDue,
+  isSerious,
   JOB_WORDS,
   REPORT_HOURS,
   deriveHeadcount,
@@ -25,6 +29,8 @@ import {
   dangerBoardTitle,
   headcountRowText,
   headcountTitle,
+  hurtBoardTitle,
+  hurtStateText,
   jobBoardTitle,
   jobStateText,
   tripBoardTitle,
@@ -45,6 +51,7 @@ export interface ConsoleFieldSource {
     | 'endTrip'
     | 'askJob'
     | 'moveJob'
+    | 'closeHurt'
     | 'report'
   >;
 }
@@ -87,6 +94,20 @@ export interface ConsoleFieldState {
     }[];
     /** Usual dangers of the team's field, to tap instead of typing. */
     words: string[];
+  };
+  hurt: {
+    title: string;
+    rows: {
+      id: string;
+      title: string;
+      text: string;
+      /** How the person is, and when somebody last looked. */
+      state: string;
+      warn: boolean;
+      /** What to tell the ambulance crew. */
+      handover: string;
+      canClose: boolean;
+    }[];
   };
   jobs: {
     title: string;
@@ -140,6 +161,7 @@ export function consoleFieldState(
   const attention: string[] = [];
   const help = named('help');
   if (help.length > 0) attention.push(`Needs help: ${nameList(help)}`);
+  if (status.hurt.length > 0) attention.push(`Hurt: ${nameList(status.hurt.map(casualtyText))}`);
   for (const t of board.trips.filter((x) => isLate(x, nowSec)))
     attention.push(`Not back yet: ${t.name}${t.place ? `, ${t.place}` : ''}`);
   const missing = named('missing');
@@ -198,6 +220,18 @@ export function consoleFieldState(
         canClose: canLead || d.isSelf,
       })),
       words: [...DANGER_WORDS[site?.field ?? 'general']],
+    },
+    hurt: {
+      title: hurtBoardTitle(status.hurt),
+      rows: status.hurt.map((c) => ({
+        id: c.id,
+        title: casualtyText(c),
+        text: `${c.who === '' ? '' : `${c.who} · `}${c.name}`,
+        state: hurtStateText(c, nowSec),
+        warn: isSerious(c) || isCheckDue(c, nowSec),
+        handover: handoverText(c, nowSec),
+        canClose: canLead || c.isSelf,
+      })),
     },
     jobs: {
       title: jobBoardTitle(status.jobs),
@@ -275,6 +309,13 @@ export async function consoleFieldAction(
       if (j === undefined) return { ok: false, error: 'That job is already closed.' };
       if (!canLead && !j.isSelf) return LEADERS_ONLY;
       return reply(await src.actions.moveJob(j.id, body.do === 'jobDone' ? 'done' : 'cancel'));
+    }
+    case 'handed':
+    case 'well': {
+      const c = status.hurt.find((x) => x.id === body.id);
+      if (c === undefined) return { ok: false, error: 'That card is already closed.' };
+      if (!canLead && !c.isSelf) return LEADERS_ONLY;
+      return reply(await src.actions.closeHurt(c.id, body.do));
     }
     case 'roll':
       return canLead ? reply(await src.actions.startRollCall()) : LEADERS_ONLY;

@@ -1,5 +1,6 @@
 import { MemberRole } from '../core/identity';
 import {
+  casualtyText,
   dangerText,
   deriveFieldStatus,
   encodeFieldText,
@@ -12,6 +13,8 @@ import {
   type FieldMember,
   type FieldSignal,
   type FieldStatus,
+  type HurtCheck,
+  type HurtEnd,
   type JobMove,
   type Reminder,
   type SiteInfo,
@@ -73,11 +76,12 @@ function stillNeeded(m: PublicTimelineMessage, status: FieldStatus): boolean {
   }
   if (s.kind === 'danger') return status.dangers.some((d) => d.id === s.id);
   if (s.kind === 'job' || s.kind === 'jobMove') return status.jobs.some((j) => j.id === s.id);
+  if (s.kind === 'hurt' || s.kind === 'hurtCheck') return status.hurt.some((c) => c.id === s.id);
   return s.kind === 'trip' && status.trips.some((t) => t.id === s.id);
 }
 
 /**
- * Reads roll calls, check-ins, trips, dangers, jobs and site info from the main channel's log
+ * Reads roll calls, check-ins, trips, dangers, jobs, hurt people and site info from the main channel's log
  * (ADR-061) and sends them.
  * Checks are coalesced, one at a time.
  */
@@ -251,6 +255,45 @@ export class FieldWatcher {
     const j = this.status?.jobs.find((x) => x.id === id);
     if (j === undefined) return Promise.resolve('That job is already closed.');
     return this.send({ kind: 'jobMove', id, move, text: jobText(j) });
+  }
+
+  /** Writes a casualty card (ADR-070). `minutesAgo`: when it happened. */
+  public reportHurt(
+    card: { what: string; place: string; who: string; injuries: string; minutesAgo: number },
+    check: HurtCheck
+  ): Promise<string | null> {
+    if (card.what.trim() === '') return Promise.resolve('Say what happened.');
+    return this.send({
+      kind: 'hurt',
+      id: this.deps.randomId(),
+      at: this.deps.nowSec() - card.minutesAgo * 60,
+      what: card.what,
+      place: card.place,
+      who: card.who,
+      injuries: card.injuries,
+      check,
+    });
+  }
+
+  /** Adds how the person is now and what was done. Anyone can. */
+  public checkHurt(id: string, check: HurtCheck): Promise<string | null> {
+    const c = this.status?.hurt.find((x) => x.id === id);
+    if (c === undefined) return Promise.resolve('That card is already closed.');
+    if (
+      check.awake === null &&
+      check.breathing === null &&
+      check.seen.trim() === '' &&
+      check.did.trim() === ''
+    )
+      return Promise.resolve('Say how the person is, or what you did.');
+    return this.send({ kind: 'hurtCheck', id, check, text: casualtyText(c) });
+  }
+
+  /** The ambulance has them, or they need no more help. */
+  public closeHurt(id: string, how: HurtEnd): Promise<string | null> {
+    const c = this.status?.hurt.find((x) => x.id === id);
+    if (c === undefined) return Promise.resolve('That card is already closed.');
+    return this.send({ kind: 'hurtEnd', id, how, text: casualtyText(c) });
   }
 
   /** What happened in the last hours, as plain text (ADR-065). Null without a team. */

@@ -650,7 +650,8 @@ h3 {
   align-items: start;
 }
 
-.site-grid h2 .small {
+.site-grid h2 .small,
+.hurt h2 .small {
   font-weight: 400;
 }
 
@@ -658,8 +659,18 @@ h3 {
   margin-bottom: 14px;
 }
 
-.site-grid .roster .name {
+.site-grid .roster .name,
+.hurt .roster .name {
   overflow-wrap: anywhere;
+}
+
+.hurt {
+  margin-bottom: 18px;
+}
+
+.hurt summary {
+  cursor: pointer;
+  padding: 6px 0;
 }
 
 .row-actions {
@@ -669,12 +680,14 @@ h3 {
   gap: 6px;
 }
 
-.site-grid .d-stop {
+.site-grid .d-stop,
+.hurt .d-stop {
   border-left: 4px solid var(--danger);
   padding-left: 10px;
 }
 
-.site-grid .d-care {
+.site-grid .d-care,
+.hurt .d-care {
   border-left: 4px solid var(--nearby);
   padding-left: 10px;
 }

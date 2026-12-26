@@ -1,6 +1,6 @@
 /**
- * Field messages (ADR-061, ADR-063, ADR-065, ADR-067): roll call, check-in, site info, trips,
- * dangers and jobs. Like SOS, files and pins they ride in the signed chat log as CHAT_TEXT: readable
+ * Field messages (ADR-061, ADR-063, ADR-065, ADR-067, ADR-070): roll call, check-in, site info,
+ * trips, dangers, jobs and hurt people. Like SOS, files and pins they ride in the signed chat log as CHAT_TEXT: readable
  * lines first, then a marker line that starts with U+2063, which the composer strips. An older app
  * shows the readable part.
  */
@@ -50,6 +50,20 @@ const JOB_MOVE_TEXT: Record<JobMove, string> = {
   cancel: '✖️ Not needed any more',
 };
 
+/** One look at a hurt person (ADR-070). Null and '' mean: not looked at, not written down. */
+export interface HurtCheck {
+  /** ACVPU: alert, new confusion, reacts to voice, to pain, unresponsive. */
+  awake: 'A' | 'C' | 'V' | 'P' | 'U' | null;
+  breathing: 'ok' | 'bad' | 'none' | null;
+  /** Pulse, colour, another injury. */
+  seen: string;
+  /** What was done for them. */
+  did: string;
+}
+
+/** `handed`: the ambulance has them. `well`: they need no more help. */
+export type HurtEnd = 'handed' | 'well';
+
 export type FieldSignal =
   | { kind: 'roll'; id: string }
   | { kind: 'rollEnd'; id: string }
@@ -73,7 +87,21 @@ export type FieldSignal =
       forName?: string;
     }
   /** `text` names the job for people who read the chat. */
-  | { kind: 'jobMove'; id: string; move: JobMove; text?: string };
+  | { kind: 'jobMove'; id: string; move: JobMove; text?: string }
+  /** `at`: when it happened, in seconds. */
+  | {
+      kind: 'hurt';
+      id: string;
+      at: number;
+      what: string;
+      place: string;
+      who: string;
+      injuries: string;
+      check: HurtCheck;
+    }
+  /** `text` names the casualty for people who read the chat. */
+  | { kind: 'hurtCheck'; id: string; check: HurtCheck; text?: string }
+  | { kind: 'hurtEnd'; id: string; how: HurtEnd; text?: string };
 
 export const SITE_LIMITS = {
   emergencyPhone: 30,
@@ -86,6 +114,7 @@ export const TRIP_PLACE_MAX = 60;
 export const TRIP_PEOPLE_MAX = 99;
 export const DANGER_WHAT_MAX = 80;
 export const JOB_WHAT_MAX = 80;
+export const HURT_LIMITS = { what: 80, who: 40, injuries: 100, seen: 100, did: 100 } as const;
 
 const ROLL_ID_RE = /^[0-9a-f]{8}$/;
 const PEER_ID_RE = /^[0-9a-f]{64}$/;
@@ -133,6 +162,45 @@ function siteLines(s: SiteInfo): string[] {
   if (s.notes) out.push(s.notes);
   return out;
 }
+
+export const AWAKE_TEXT: Record<NonNullable<HurtCheck['awake']>, string> = {
+  A: 'Awake and clear',
+  C: 'Newly confused',
+  V: 'Reacts to voice only',
+  P: 'Reacts to pain only',
+  U: 'No reaction',
+};
+export const BREATHING_TEXT: Record<NonNullable<HurtCheck['breathing']>, string> = {
+  ok: 'breathing normally',
+  bad: 'not breathing normally',
+  none: 'NOT BREATHING',
+};
+
+/** "Awake and clear, breathing normally"; empty when neither was looked at. */
+export function conditionText(c: Pick<HurtCheck, 'awake' | 'breathing'>): string {
+  const parts = [
+    ...(c.awake === null ? [] : [AWAKE_TEXT[c.awake]]),
+    ...(c.breathing === null ? [] : [BREATHING_TEXT[c.breathing]]),
+  ].join(', ');
+  return parts.charAt(0).toUpperCase() + parts.slice(1);
+}
+
+function cleanCheck(c: HurtCheck): HurtCheck {
+  return {
+    awake: c.awake,
+    breathing: c.breathing,
+    seen: cleanField(c.seen, HURT_LIMITS.seen),
+    did: cleanField(c.did, HURT_LIMITS.did),
+  };
+}
+
+/** Readable lines of one check. */
+function checkLines(c: HurtCheck): string[] {
+  const state = [conditionText(c), c.seen].filter((t) => t !== '').join('; ');
+  return [...(state === '' ? [] : [`Now: ${state}`]), ...(c.did === '' ? [] : [`Done: ${c.did}`])];
+}
+
+const checkArray = (c: HurtCheck) => [c.awake ?? '', c.breathing ?? '', c.seen, c.did];
 
 /** With `nowSec` the readable return time gets a date when it is another day. */
 export function encodeFieldText(sig: FieldSignal, nowSec?: number): string {
@@ -199,6 +267,38 @@ export function encodeFieldText(sig: FieldSignal, nowSec?: number): string {
     const text = cleanField(sig.text ?? '', JOB_WHAT_MAX + TRIP_PLACE_MAX + 10);
     return `${JOB_MOVE_TEXT[sig.move]}${text ? `: ${text}` : ''}\n${MARKER_PREFIX}${sig.move}:${sig.id}`;
   }
+  if (sig.kind === 'hurt') {
+    const what = cleanField(sig.what, HURT_LIMITS.what);
+    const place = cleanField(sig.place, TRIP_PLACE_MAX);
+    const who = cleanField(sig.who, HURT_LIMITS.who);
+    const injuries = cleanField(sig.injuries, HURT_LIMITS.injuries);
+    if (!ROLL_ID_RE.test(sig.id) || !SECONDS_RE.test(String(sig.at)) || what === '')
+      throw new RangeError('bad casualty');
+    const check = cleanCheck(sig.check);
+    const human = [
+      `🩹 Hurt: ${[what, ...(place ? [place] : [])].join(' · ')}`,
+      ...(who ? [who] : []),
+      ...(injuries ? [`Injuries: ${injuries}`] : []),
+      ...checkLines(check),
+    ].join('\n');
+    const data = base64UrlEncode(
+      utf8ToBytes(JSON.stringify([what, place, who, injuries, ...checkArray(check)]))
+    );
+    return `${human}\n${MARKER_PREFIX}hurt:${sig.id}:${sig.at}:${data}`;
+  }
+  if (sig.kind === 'hurtCheck' || sig.kind === 'hurtEnd') {
+    if (!ROLL_ID_RE.test(sig.id)) throw new RangeError('bad casualty');
+    const text = cleanField(sig.text ?? '', HURT_LIMITS.what + TRIP_PLACE_MAX + 10);
+    if (sig.kind === 'hurtEnd') {
+      const how = sig.how === 'handed' ? '🚑 Handed over' : '✅ No more help needed';
+      return `${how}${text ? `: ${text}` : ''}\n${MARKER_PREFIX}${sig.how}:${sig.id}`;
+    }
+    const check = cleanCheck(sig.check);
+    const lines = checkLines(check);
+    if (lines.length === 0) throw new RangeError('empty check');
+    const data = base64UrlEncode(utf8ToBytes(JSON.stringify(checkArray(check))));
+    return `${[`🩹 Checked${text ? `: ${text}` : ''}`, ...lines].join('\n')}\n${MARKER_PREFIX}check:${sig.id}:${data}`;
+  }
   const site = cleanSiteInfo(sig.site);
   const json = JSON.stringify([
     site.field,
@@ -245,6 +345,21 @@ function parseSite(b64: string): SiteInfo | null {
     medical,
     notes,
     checkInMin,
+  });
+}
+
+/** A value from a newer app is unknown here: keep the rest. */
+function parseCheck(v: readonly unknown[]): HurtCheck | null {
+  const [awake, breathing, seen, did] = v;
+  if (typeof seen !== 'string' || typeof did !== 'string') return null;
+  return cleanCheck({
+    awake:
+      awake === 'A' || awake === 'C' || awake === 'V' || awake === 'P' || awake === 'U'
+        ? awake
+        : null,
+    breathing: breathing === 'ok' || breathing === 'bad' || breathing === 'none' ? breathing : null,
+    seen,
+    did,
   });
 }
 
@@ -311,6 +426,39 @@ export function parseFieldText(text: string): FieldSignal | null {
     const what = cleanField(v[0], DANGER_WHAT_MAX);
     if (what === '') return null;
     return { kind: 'danger', id: a, level: b, what, place: cleanField(v[1], TRIP_PLACE_MAX) };
+  }
+  if (parts.length === 2 && (kind === 'handed' || kind === 'well') && ROLL_ID_RE.test(a)) {
+    return { kind: 'hurtEnd', id: a, how: kind };
+  }
+  if (parts.length === 3 && kind === 'check' && ROLL_ID_RE.test(a)) {
+    const v = parseArray(b, 4);
+    const check = v === null ? null : parseCheck(v);
+    return check === null ? null : { kind: 'hurtCheck', id: a, check };
+  }
+  if (parts.length === 4 && kind === 'hurt' && ROLL_ID_RE.test(a) && SECONDS_RE.test(b)) {
+    const v = parseArray(c, 8);
+    const check = v === null ? null : parseCheck(v.slice(4));
+    if (v === null || check === null) return null;
+    const [w, place, who, injuries] = v;
+    if (
+      typeof w !== 'string' ||
+      typeof place !== 'string' ||
+      typeof who !== 'string' ||
+      typeof injuries !== 'string'
+    )
+      return null;
+    const what = cleanField(w, HURT_LIMITS.what);
+    if (what === '') return null;
+    return {
+      kind: 'hurt',
+      id: a,
+      at: Number(b),
+      what,
+      place: cleanField(place, TRIP_PLACE_MAX),
+      who: cleanField(who, HURT_LIMITS.who),
+      injuries: cleanField(injuries, HURT_LIMITS.injuries),
+      check,
+    };
   }
   if (parts.length === 4 && kind === 'trip' && ROLL_ID_RE.test(a) && SECONDS_RE.test(b)) {
     const v = parseArray(c, 2);

@@ -1561,3 +1561,36 @@ Running record of significant architectural, tooling, and platform decisions.
   - An iPhone: the Swift server ran only in tests. Its new code around the store has not run at all.
   - The phone's console over Wi-Fi with files, over HTTPS, or on a slow network. Firefox and Safari.
   - The file dialog of the paperclip by hand: the test put the file into the field, dropped and pasted it by script.
+
+## ADR-070: Casualty Card (`ios-casualty`)
+
+- **Context**: When someone is hurt, the team sees an SOS or a call for help. What happened, when, how the person was ten minutes ago and what was done stayed in the head of one first aider. The ambulance crew asks exactly this, and the next helper does not know it.
+- **Decision**:
+  - **A card for a hurt person**: what happened, when, where, what is hurt, and "Man, about 40". The form asks for no name, because the whole team can read it and a written handover should hold nothing that identifies the person (docs/FIELDS.md).
+  - **Checks**: reaction (awake and clear, newly confused, voice only, pain only, no reaction), breathing, what you see, what you did. Every check has its time and the name of who made it. Anyone in the team can add one.
+  - **Nothing is changed later.** The first card counts, and a check is added, never edited.
+  - **"Check again"** after 15 minutes without a check. The card says that children, older people and bad injuries need it sooner.
+  - **First aid**: "Not breathing" names the CPR card, "no reaction, breathing normally" the recovery position.
+  - **Handover**: one tap makes the text for the ambulance crew in the ATMIST order. What nobody wrote down says "not written down".
+  - **Closing**: "Ambulance has them" or "No more help needed", two taps, by the writer, anyone who made a check, or a leader. Every phone checks this itself.
+  - **Where**: Guide → First aid. While a card is open also on top of Today. A badly hurt person is named on the talk screen of everybody.
+  - **Cards are chat entries** like jobs: `hurt:<id>:<seconds>:<base64url JSON>`, `check:<id>:<base64url JSON>`, `handed:<id>` and `well:<id>`. Signed, encrypted and synced with no protocol change. An older app shows them as text.
+  - **Web console**: open cards with their state and the handover text, first in the yellow bar. The laptop can close a card if its hub leads the team, but not write one: the card belongs to the person who is there.
+  - **Shift report**: what happened, where and how it ended, without the details of the person.
+  - The Mac check of the console's HTTPS (`scripts/ci/console-check`) did not compile since ADR-069: the server had new parameters. It is repaired, and now also sends a 3 MB file and gets it back.
+- **Limits**:
+  - The card calls nobody and raises no alarm. It says so, and names SOS and the emergency number.
+  - The whole team can read the card, in the chat for good. There is no private card for first aiders.
+  - "Check again" is only on the screen. The phone does not remind anyone when the app is closed.
+  - A wrong card cannot be corrected, only closed and written again.
+  - The times come from the clock of each phone.
+  - The limits of ADR-065 (main channel, look-back of 2000 messages) are the same here.
+- **Tests**:
+  - jest 617/617: broken markers and values of a newer app, the longest Tamil texts in one entry, who may close, a second card with the same id, checks in the order of time, the order of the board, which first aid card is named, the handover, 2000 newer messages, the report, both screens and the console rules.
+  - Galaxy A21s, release build, with a laptop hub on one Wi-Fi and its console in a browser, wide and at 375 px: a card written offline came to the laptop after "Go online", a second check with "Not breathing" was there at once, with the CPR hint on the phone and the handover on both. The card was still there after a restart of the app. "Ambulance has them" took it off both boards.
+  - The phone test showed that a closing button moved when it asked "Sure?", so the second tap could hit its neighbour. The two buttons now keep their place.
+  - No Kotlin or Swift code of the app changed.
+- **Not verified**:
+  - Two phones with this version: a check by a second person and closing by a leader only ran in jest. An iPhone.
+  - The repaired Mac check: it can only run on GitHub's Mac, after the push.
+  - Use by a real first aider. Nobody with medical training has looked at the questions.
