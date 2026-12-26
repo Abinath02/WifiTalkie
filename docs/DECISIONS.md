@@ -1656,4 +1656,14 @@ Running record of significant architectural, tooling, and platform decisions.
   - The button on the notification was not pressed; only its new name was read. Its code did not change.
   - The wake lock after more than four hours, a restart of the phone, deep sleep, and a real end by the system for lack of memory.
   - Phones of other makers, and an iPhone.
-- **Found, not fixed here**: a phone that accepts a link before it discovers the other phone shows "0 linked", although talk and SOS work. `PeerTable` drops the mark for a phone that it does not know yet. This is older than this change.
+- **Found, not fixed here**: a phone that accepts a link before it discovers the other phone shows "0 linked", although talk and SOS work. `PeerTable` drops the mark for a phone that it does not know yet. This is older than this change (fixed by ADR-073).
+
+## ADR-073: Links That Come Before Discovery (`ios-linked-count`)
+
+- **Context**: The phone with the lower id dials. When both phones came online together, the other one often accepted the link before its own discovery had found the caller. `PeerTable` knew no such phone and dropped the marks "authenticated" and "link open". The screen showed "0 linked" for as long as the link lasted, although talk and SOS worked. It could also cost more than a wrong number: only an open link keeps a phone in the table when discovery loses it (ENGINE_NET), so after 30 seconds without voice it could be dropped, and voice goes only to phones in the table.
+- **Decision**: `PeerTable` keeps the two marks for a phone that it does not know yet and gives them to the entry when discovery adds it. A link that closes earlier takes its mark back, a network change clears all, and each list holds at most as many as the table (64). The same in Kotlin and Swift. The laptop hub reads its links directly and never had this.
+- **Not changed**: addresses still come only from discovery (ADR-024), and a phone that discovery never finds is still not in the list.
+- **Tests**:
+  - A new test in Kotlin (171/171) and Swift (160/160 on Windows): marks before discovery, a link closed before it, and a network change.
+  - Galaxy A21s and A16, release build, both apps started fresh and the A21s online first. Before: "0 linked" on the A21s three times out of three. After: "1 linked" three times out of three. It went to 0 when the A16 went offline and back to 1 afterwards.
+- **Not verified**: an iPhone, more than two phones, and the loss of voice described above. That one comes from reading the code and was not seen.

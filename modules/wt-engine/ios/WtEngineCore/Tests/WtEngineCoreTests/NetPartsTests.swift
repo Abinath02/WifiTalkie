@@ -60,6 +60,24 @@ final class NetPartsTests: XCTestCase {
     XCTAssertEqual(t.count, 0)
   }
 
+  func testMarksBeforeDiscoveryAreKept() {
+    let t = PeerTable(localTeamTagHex: tag)
+    XCTAssertFalse(t.markAuthenticated(pid(2)))
+    XCTAssertFalse(t.markLinkOpen(pid(2), open: true, nowMs: 0))
+    _ = t.upsertDiscovered(rec(2), ip: "10.0.0.2", nowMs: 10)
+    XCTAssertEqual(t.get(pid(2))?.authenticated, true)
+    XCTAssertEqual(t.get(pid(2))?.linkOpen, true)
+
+    // Closed again before discovery, and a network change: nothing is left.
+    _ = t.markLinkOpen(pid(3), open: true, nowMs: 20)
+    _ = t.markLinkOpen(pid(3), open: false, nowMs: 30)
+    _ = t.markLinkOpen(pid(4), open: true, nowMs: 30)
+    _ = t.onNetworkChanged()
+    _ = t.upsertDiscovered(rec(3), ip: "10.0.0.3", nowMs: 40)
+    _ = t.upsertDiscovered(rec(4), ip: "10.0.0.4", nowMs: 40)
+    XCTAssertEqual(t.snapshot().map(\.linkOpen), [false, false])
+  }
+
   func testShortIdCollisionFlagsBoth() {
     let t = PeerTable(localTeamTagHex: tag)
     let a = DiscoveryRecord(peerIdHex: String(repeating: "a", count: 16) + String(repeating: "1", count: 48), udpPort: 1, tcpPort: 1, teamTagHex: tag)

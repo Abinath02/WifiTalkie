@@ -269,4 +269,29 @@ class DiscoveryAndPeerTableTest {
     assertNull(table.get(extra2))
     assertEquals(64, table.size())
   }
+
+  @Test
+  fun marksBeforeDiscoveryAreKept() {
+    val tag = "0123456789abcdef"
+    val table = PeerTable(localTeamTagHex = tag)
+    fun id(n: Int) = makePeerIdHex("aaaaaaaa0000000$n", n)
+    fun find(n: Int) =
+      table.upsertDiscovered(DiscoveryRecord(1, id(n), 50005, 50015, tag), "10.0.0.$n", 40L)
+
+    assertFalse(table.markAuthenticated(id(2)))
+    assertFalse(table.markLinkOpen(id(2), open = true, nowMs = 0L))
+    find(2)
+    assertTrue(table.get(id(2))!!.authenticated)
+    assertTrue(table.get(id(2))!!.linkOpen)
+
+    // Closed again before discovery, and a network change: nothing is left.
+    table.markLinkOpen(id(3), open = true, nowMs = 20L)
+    table.markLinkOpen(id(3), open = false, nowMs = 30L)
+    table.markLinkOpen(id(4), open = true, nowMs = 30L)
+    table.onNetworkChanged()
+    find(3)
+    find(4)
+    assertFalse(table.get(id(3))!!.linkOpen)
+    assertFalse(table.get(id(4))!!.linkOpen)
+  }
 }
