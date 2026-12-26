@@ -119,11 +119,22 @@ object BlobImporter {
   /** Opens the system share sheet for a stored file under a readable name. */
   fun share(context: Context, hash: String, mime: String, name: String): Map<String, Any?> {
     val src = store(context).completeFile(hash)?.takeIf { it.isFile } ?: return fail("MISSING")
+    return shareCopy(context, mime, name) { src.copyTo(it, overwrite = true).isFile }
+  }
+
+  /**
+   * Lets [write] make a file under a readable name and opens the share sheet for it. The copy of
+   * the previous share is removed; this one stays until then, because the other app reads it later.
+   */
+  fun shareCopy(context: Context, mime: String, name: String, write: (File) -> Boolean): Map<String, Any?> {
     val dir = File(context.cacheDir, SHARE_DIR).apply { mkdirs() }
     dir.listFiles()?.forEach { it.delete() }
     val safe = name.replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001f]"), "_").take(80).ifBlank { "file" }
     val copy = File(dir, safe)
-    src.copyTo(copy, overwrite = true)
+    if (!write(copy)) {
+      copy.delete()
+      return fail("MISSING")
+    }
     val uri = FileProvider.getUriForFile(context, "${context.packageName}.wtblobs", copy)
     val send = Intent(Intent.ACTION_SEND).apply {
       type = mime
@@ -138,16 +149,21 @@ object BlobImporter {
     return mapOf("ok" to true)
   }
 
+  /** Deletes the copy made for the last share. */
+  fun clearShareCopy(context: Context) {
+    File(context.cacheDir, SHARE_DIR).deleteRecursively()
+  }
+
   /** Deletes every stored file and the copy made for the last share (ADR-068). */
   fun clear(context: Context): Int {
-    File(context.cacheDir, SHARE_DIR).deleteRecursively()
+    clearShareCopy(context)
     val store = store(context)
     return store.list().map { it.hash }.distinct().count { store.remove(it) }
   }
 
   private fun fail(reason: String): Map<String, Any?> {
     // Reason code only: never the file name, URI or content.
-    Log.w(TAG, "import failed: $reason")
+    Log.w(TAG, "import or share failed: $reason")
     return mapOf("ok" to false, "reason" to reason)
   }
 

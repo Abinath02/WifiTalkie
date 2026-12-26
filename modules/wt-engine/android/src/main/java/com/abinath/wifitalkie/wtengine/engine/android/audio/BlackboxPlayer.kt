@@ -8,6 +8,8 @@ import android.os.SystemClock
 import android.util.Log
 import com.abinath.wifitalkie.wtengine.engine.core.audio.OpusConfig
 import com.abinath.wifitalkie.wtengine.engine.core.blackbox.BurstPacket
+import com.abinath.wifitalkie.wtengine.engine.core.blackbox.MAX_GAP_FRAMES
+import com.abinath.wifitalkie.wtengine.engine.core.blackbox.burstFrames
 
 /** Blackbox on/off (ADR-045). A plain flag, stored natively so recording works with JS paused. */
 object BlackboxPrefs {
@@ -37,7 +39,6 @@ object BlackboxPrefs {
  * One burst at a time: a new [play] or [stop] ends the current one.
  */
 object BlackboxPlayer {
-  private const val MAX_GAP_FRAMES = 25L
   private const val DECODE_OUTPUT_TIMEOUT_US = 15_000L
   private const val TAG = "WtBlackbox"
 
@@ -58,7 +59,7 @@ object BlackboxPlayer {
     val gen = generation
     playingId = id
     positionMs = 0L
-    durationMs = frameCount(packets) * OpusConfig.FRAME_MS
+    durationMs = burstFrames(packets).size.toLong() * OpusConfig.FRAME_MS
     thread = Thread({ run(gen, packets) }, "wt-blackbox-play").also { it.start() }
   }
 
@@ -69,17 +70,6 @@ object BlackboxPlayer {
     playingId = null
     positionMs = 0L
     durationMs = 0L
-  }
-
-  private fun frameCount(packets: List<BurstPacket>): Long {
-    var n = 0L
-    var prev: Long? = null
-    for (p in packets) {
-      val gap = prev?.let { (p.seq - it - 1).coerceIn(0L, MAX_GAP_FRAMES) } ?: 0L
-      n += gap + 1
-      prev = p.seq
-    }
-    return n
   }
 
   private fun buildTrack(rate: Int): AudioTrack {

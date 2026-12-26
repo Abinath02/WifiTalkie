@@ -1,5 +1,11 @@
 import type { EngineBlackboxBurst } from '../../../services/engine';
-import { blackboxRows, formatBlackboxUsage, formatClipDuration } from '../blackboxView';
+import {
+  SHARE_MAX,
+  blackboxRows,
+  formatBlackboxUsage,
+  formatClipDuration,
+  shareRequest,
+} from '../blackboxView';
 
 jest.mock('../../../services/engine', () => ({}));
 
@@ -20,6 +26,29 @@ describe('blackboxView', () => {
     expect(formatClipDuration(7_200)).toBe('0:07');
     expect(formatClipDuration(90_000)).toBe('1:30');
     expect(formatBlackboxUsage(1_258_291, 64 * 1024 * 1024)).toBe('1.2 MB of 64.0 MB used');
+  });
+
+  it('shares the picked ones oldest first, with names and full times (ADR-075)', () => {
+    const at = (h: number, m: number, s: number) => new Date(2026, 11, 5, h, m, s).getTime();
+    const bursts = [
+      burst({ id: 'c', startMs: at(14, 7, 0) }),
+      burst({ id: 'b', startMs: at(14, 6, 30), direction: 'tx', talkerShortIdHex: 'AA' }),
+      burst({ id: 'a', startMs: at(9, 5, 3), roomId: 2, talkerShortIdHex: 'ffffffff00000000' }),
+    ];
+    const names = (h: string) => (h === 'AA' ? 'Boss' : null);
+    expect(shareRequest(bursts, new Set(), names)).toBeNull();
+    expect(shareRequest(bursts, new Set(['gone']), names)).toBeNull();
+    expect(shareRequest(bursts, new Set(['b', 'a']), names)).toEqual({
+      name: 'Radio 2026-12-05 09-05.ogg',
+      parts: [
+        { id: 'a', label: '2026-12-05 09:05:03 ffffffff, Ch 2' },
+        { id: 'b', label: '2026-12-05 14:06:30 Boss, Ch 1' },
+      ],
+    });
+    const many = Array.from({ length: SHARE_MAX + 5 }, (_, n) => burst({ id: `x${n}` }));
+    expect(shareRequest(many, new Set(many.map((b) => b.id)), names)?.parts).toHaveLength(
+      SHARE_MAX
+    );
   });
 
   it('labels rows newest first with talker names', () => {

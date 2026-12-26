@@ -24,6 +24,8 @@ import com.abinath.wifitalkie.wtengine.engine.android.map.MapHttp
 import com.abinath.wifitalkie.wtengine.engine.android.map.MapPrefs
 import com.abinath.wifitalkie.wtengine.engine.core.blackbox.BlackboxStore
 import com.abinath.wifitalkie.wtengine.engine.core.blackbox.BurstDirection
+import com.abinath.wifitalkie.wtengine.engine.core.blackbox.BurstExport
+import com.abinath.wifitalkie.wtengine.engine.core.blackbox.ExportPart
 import com.abinath.wifitalkie.wtengine.engine.core.EngineEvent
 import com.abinath.wifitalkie.wtengine.engine.core.protocol.ProtocolHelpers
 import com.abinath.wifitalkie.wtengine.engine.core.safety.Reminder
@@ -641,12 +643,30 @@ class WtEngineModule : Module() {
       )
     }
 
+    // One Ogg Opus file of the chosen recordings, in the given order (ADR-075).
+    AsyncFunction("blackboxShare") { params: Map<String, Any?> ->
+      val context = appContext.reactContext ?: return@AsyncFunction mapOf("ok" to false, "reason" to "NO_CONTEXT")
+      val parts = (params["parts"] as? List<*>).orEmpty().mapNotNull {
+        val m = it as? Map<*, *>
+        ExportPart(m?.get("id") as? String ?: return@mapNotNull null, m["label"] as? String ?: "")
+      }
+      val name = params["name"] as? String ?: "recording.ogg"
+      if (parts.isEmpty()) return@AsyncFunction mapOf("ok" to false, "reason" to "INVALID_PARAMS")
+      runCatching {
+        val store = EngineRuntime.blackboxStore(context)
+        BlobImporter.shareCopy(context, "audio/ogg", name) { file ->
+          file.outputStream().buffered().use { BurstExport.write(parts, store::read, it) }
+        }
+      }.getOrElse { mapOf("ok" to false, "reason" to "SHARE_FAILED") }
+    }
+
     AsyncFunction("blackboxDelete") { params: Map<String, Any?> ->
       val context = appContext.reactContext ?: return@AsyncFunction mapOf("ok" to false, "reason" to "NO_CONTEXT")
       val id = params["id"] as? String
       val store = EngineRuntime.blackboxStore(context)
       if (id == null) {
         BlackboxPlayer.stop()
+        BlobImporter.clearShareCopy(context)
         return@AsyncFunction mapOf("ok" to true, "deleted" to store.deleteAll())
       }
       if (BlackboxPlayer.playingId == id) BlackboxPlayer.stop()

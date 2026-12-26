@@ -46,3 +46,35 @@ export function blackboxRows(
       };
     });
 }
+
+/** As many as the native side takes. */
+export const SHARE_MAX = 200;
+
+const two = (n: number) => String(n).padStart(2, '0');
+const day = (d: Date) => `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+
+/**
+ * The picked recordings as one conversation, oldest first (ADR-075). The label is what the reader
+ * of the file sees, so it has the date, and the name of this phone's user instead of "You".
+ */
+export function shareRequest(
+  bursts: readonly EngineBlackboxBurst[],
+  picked: ReadonlySet<string>,
+  nameForShortId: (shortIdHex: string) => string | null
+): { parts: { id: string; label: string }[]; name: string } | null {
+  const chosen = bursts
+    .filter((b) => picked.has(b.id))
+    .sort((a, b) => a.startMs - b.startMs || (a.id < b.id ? -1 : 1))
+    .slice(0, SHARE_MAX);
+  if (chosen.length === 0) return null;
+  const first = new Date(chosen[0].startMs);
+  return {
+    parts: chosen.map((b) => {
+      const at = new Date(b.startMs);
+      const time = [at.getHours(), at.getMinutes(), at.getSeconds()].map(two).join(':');
+      const who = nameForShortId(b.talkerShortIdHex)?.trim() || b.talkerShortIdHex.slice(0, 8);
+      return { id: b.id, label: `${day(at)} ${time} ${who}, Ch ${b.roomId}` };
+    }),
+    name: `Radio ${day(first)} ${two(first.getHours())}-${two(first.getMinutes())}.ogg`,
+  };
+}

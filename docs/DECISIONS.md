@@ -900,7 +900,7 @@ Running record of significant architectural, tooling, and platform decisions.
   - **Off by default.** The "Record talk" switch (Settings > Blackbox) is stored natively (`wt_blackbox` prefs), so recording works with JS paused. Turning it off ends the burst in progress and keeps what was recorded.
   - **Retention.** At most 64 MB and 7 days (about 6 hours of talk at 24 kbps); after each burst the oldest files go first. One burst is capped at 10 minutes.
   - **Playback.** Settings > Blackbox > Recordings lists bursts newest first ("You" or the member name, channel, time, length). Tap plays through the platform Opus decoder and a media AudioTrack; lost packets play as silence (at most 0.5 s per gap); tap again stops. Starting to talk stops playback. "Delete all" asks first.
-  - **Privacy.** Recordings stay on this phone, in app-private storage, not encrypted at rest (like ADR-044 blobs). Nothing is sent to teammates. Logs carry only an end reason and a packet count.
+  - **Privacy.** Recordings stay on this phone unless its user shares them (ADR-075), in app-private storage, not encrypted at rest (like ADR-044 blobs). Nothing is sent to teammates. Logs carry only an end reason and a packet count.
 - **Tests**:
   - Kotlin `BlackboxStoreTest`: seq order and duplicates, empty bursts, a new talker ending the old burst, bursts cut short, retention by size and age, bad ids/sizes, foreign files. Kotlin suite 114/114.
   - `blackboxView` (durations, usage, row labels and order). jest 296/296, tsc and lint clean.
@@ -914,7 +914,7 @@ Running record of significant architectural, tooling, and platform decisions.
   - How the playback sounds (both phones were muted; checked by state and logs only).
   - Retention limits on a device (unit tests only), long bursts, and a burst cut short by a crash on a device.
   - Recording a channel this phone does not listen to (only one channel was used).
-  - Export or share of a recording is not built.
+  - Export or share of a recording is not built (built in ADR-075).
 
 ## ADR-046: Offline Team Map (`offline-map`, roadmap step 14)
 
@@ -1692,3 +1692,28 @@ Running record of significant architectural, tooling, and platform decisions.
 - **Not verified**:
   - An iPhone, and the web console of a phone. The phone build holds the same page files as the laptop.
   - A long list on a phone, and a real store with many people.
+
+## ADR-075: Sharing Recordings (`ios-recording-export`)
+
+- **Context**: After an incident the blackbox (ADR-045) held what was said, but only the phone that recorded it could play it. A safety officer or the police cannot take that phone away for a week, and after seven days the recordings are gone.
+- **Decision**: Settings → Blackbox → Recordings → **Share…**
+  - **Choose some or all, get one file.** The recordings go into it oldest first, with half a second of silence between two. One file is easier to pass on than thirty, and it can be played like a conversation. At most 200 recordings at once.
+  - **Ogg Opus (`.ogg`).** The recorded packets are put into the file as they are, so nothing is lost and a file of an hour takes no time to encode. Lost packets are silence, as in the app.
+  - **Who and when.** Every recording is a chapter in the file: "2026-12-26 14:05:12 Ravi, Ch 1". The user of the phone appears by name, not as "You". The name of the file has the day and the time of the first one.
+  - **The system's share sheet sends it.** The app itself sends it to nobody. Before that the screen says that whoever gets the file can listen to it, and to ask the people in it if the rules say so.
+  - **The copy** made for sharing lies in the app's cache, readable only for the app that the user picks. It goes with the next share, with "Delete all" and with the storage clean-up (ADR-068).
+  - The same writer in Kotlin and Swift.
+- **Limits**:
+  - The file is not encrypted and not signed. It does not prove that nobody changed it.
+  - Times come from the clock of the phone that recorded. Two talks at the same time on two channels follow each other in the file.
+  - Not every player shows chapters, and some do not open Ogg Opus.
+  - Only what this phone recorded. Recordings of several phones are not joined.
+  - Long pauses while somebody holds the talk button are never sent (ADR-047), so they are missing in the recording and in the file. A talk can be shorter there than its length in the list.
+- **Tests**:
+  - Kotlin 176/176, Swift 164/164 on Windows, jest 657/657. Both writers give the same bytes as a third one in Python, for loss, a broken packet, long packets, full pages and a Tamil name.
+  - A file of the Python writer with real Opus packets of two tones, made and opened in Chrome: both tones, silence for ten lost packets, the half second between, and the right length.
+  - Galaxy A21s and A16, release build: three talks between them. All three and a single one went to the system's share sheet under the right file name. Playing in the app, "Delete all" and leaving the choice worked.
+- **Not verified**:
+  - A file from a phone was not opened in another app: the test stopped at the share sheet and sent nothing.
+  - An iPhone: its writer ran only in tests, its share sheet and the call from the app never.
+  - Which players show the chapters. Hundreds of recordings at once.
