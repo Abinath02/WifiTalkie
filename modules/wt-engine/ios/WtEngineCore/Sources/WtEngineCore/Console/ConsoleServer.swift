@@ -1,7 +1,8 @@
 // The web console served by a phone (Kotlin twin: ConsoleServer.kt, ADR-053): the laptop hub's
 // page over HTTP and HTTPS on the site Wi-Fi. This class owns everything about access: the PIN,
 // the guess limit, sessions, same-origin checks, static files and the event stream. Logged-in API
-// calls go to `api` (the app's JS answers them); `/api/voice` goes to `voice`.
+// calls go to `api` (the app's JS answers them); `/api/voice` goes to `voice`. Photos and files
+// (ADR-069) go straight between the browser and the store; JS only sends the message that names them.
 //
 // Everything runs on the engine queue. A console has a handful of connections.
 import Foundation
@@ -17,6 +18,9 @@ public final class ConsoleServer {
   /// How long a browser may take to close after the last byte. Closing first could cut it off.
   static let lingerMs: Int64 = 2_000
   private static let readBytes = 16 * 1024
+  /// A file goes out in pieces of this size, so that voice on the same queue does not wait.
+  static let fileBytes = 256 * 1024
+  private static let filePath = "/api/file"
 
   private static let mime = [
     "html": "text/html; charset=utf-8", "js": "text/javascript; charset=utf-8", "css": "text/css; charset=utf-8",
@@ -29,7 +33,7 @@ public final class ConsoleServer {
   ]
   private static let topics: Set<String> = ["state", "chat", "map", "field"]
   private static let gets: Set<String> = ["/api/state", "/api/map", "/api/chat", "/api/field"]
-  private static let posts: Set<String> = ["/api/chat", "/api/field"]
+  private static let posts: Set<String> = ["/api/chat", "/api/field", "/api/file/get"]
 
   struct ApiRequest: Equatable {
     var method: String
@@ -64,6 +68,8 @@ public final class ConsoleServer {
   private let asset: (String) -> [UInt8]?
   private let api: (ApiRequest, @escaping (Int, String) -> Void) -> Void
   private let voice: (WsChannel) -> Void
+  private let blobs: BlobStore
+  private let store: ([UInt8], @escaping (BlobStore.Put?) -> Void) -> Void
 
   /// Set once an HTTPS listener is up; the page sends insecure visitors there for voice.
   var httpsPort: Int?
@@ -75,7 +81,9 @@ public final class ConsoleServer {
 
   init(
     queue: EngineQueue, random: EngineRandom, nowMs: @escaping () -> Int64, pin: String, guardian: LoginGuard,
-    asset: @escaping (String) -> [UInt8]?, api: @escaping (ApiRequest, @escaping (Int, String) -> Void) -> Void,
+    asset: @escaping (String) -> [UInt8]?, blobs: BlobStore,
+    store: @escaping ([UInt8], @escaping (BlobStore.Put?) -> Void) -> Void,
+    api: @escaping (ApiRequest, @escaping (Int, String) -> Void) -> Void,
     voice: @escaping (WsChannel) -> Void
   ) {
     self.queue = queue
@@ -84,6 +92,8 @@ public final class ConsoleServer {
     self.pin = pin
     self.guardian = guardian
     self.asset = asset
+    self.blobs = blobs
+    self.store = store
     self.api = api
     self.voice = voice
   }
@@ -101,6 +111,11 @@ public final class ConsoleServer {
     guard !closed, connections.count < Self.maxConnections else { return stream.close() }
     let c = Connection(stream, address, secure)
     connections[ObjectIdentifier(c)] = c
+    c.reader.bodyLimit = { [weak self] req in
+      guard let self, req.method == "POST", req.path == Self.filePath else { return nil }
+      // A stranger does not get to fill the memory.
+      return self.authed(req) && Self.sameOrigin(req) ? Int(BlobStore.maxBytesDefault) : 0
+    }
     after(c, Self.requestTimeoutMs)
     stream.open { [weak self, weak c] ok in
       guard let self, let c else { return }
@@ -136,7 +151,10 @@ public final class ConsoleServer {
       guard let self, let c, self.connections[ObjectIdentifier(c)] != nil else { return }
       guard case .bytes(let bytes) = result else { return self.drop(c) }
       switch c.reader.push(bytes) {
-      case .more: self.read(c)
+      case .more:
+        // A file may take longer than a request, as long as it keeps coming.
+        if c.reader.isUpload { self.after(c, Self.requestTimeoutMs) }
+        self.read(c)
       case .bad: self.send(c, 400, "text/plain", Array("Bad request".utf8), [])
       case .request(let r, let rest): self.serve(c, r, rest)
       }
@@ -163,6 +181,8 @@ public final class ConsoleServer {
       return json(c, 200, "{\"ok\":true}", base)
     }
     if req.path == "/api/events" && req.method == "GET" { return events(c) }
+    if req.path == Self.filePath && req.method == "GET" { return sendFile(c, req, base) }
+    if req.path == Self.filePath && req.method == "POST" { return takeFile(c, req, base) }
     let isPost = req.method == "POST" && Self.posts.contains(req.path)
     guard isPost || (req.method == "GET" && Self.gets.contains(req.path)) else { return refuse(c, 404, "Not found", base) }
     var body: String?
@@ -172,6 +192,10 @@ public final class ConsoleServer {
       }
       body = String(decoding: bytes, as: UTF8.self)
     }
+    ask(c, ApiRequest(method: req.method, path: req.path, query: req.query, body: body), base)
+  }
+
+  private func ask(_ c: Connection, _ req: ApiRequest, _ base: Headers) {
     var answered = false
     let answer = { [weak self, weak c] (status: Int, text: String) in
       guard let self, let c, !answered else { return }
@@ -180,7 +204,58 @@ public final class ConsoleServer {
     }
     c.timer?.cancel()
     c.timer = queue.after(Self.apiTimeoutMs) { answer(504, "{\"error\":\"The phone did not answer\"}") }
-    api(ApiRequest(method: req.method, path: req.path, query: req.query, body: body), answer)
+    api(req, answer)
+  }
+
+  // MARK: photos and files
+
+  /// The image types a console shows; anything else is only saved.
+  private static func imageType(_ head: [UInt8]) -> String? {
+    if head.starts(with: [0xFF, 0xD8, 0xFF]) { return "image/jpeg" }
+    if head.starts(with: [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) { return "image/png" }
+    if head.starts(with: "GIF8".utf8) { return "image/gif" }
+    return head.starts(with: "RIFF".utf8) && head.dropFirst(8).starts(with: "WEBP".utf8) ? "image/webp" : nil
+  }
+
+  /// It comes from a teammate, so a browser must never run it.
+  private func sendFile(_ c: Connection, _ req: HttpRequest, _ base: Headers) {
+    let hash = req.query.components(separatedBy: "&").first { $0.hasPrefix("hash=") }?.dropFirst(5) ?? ""
+    let found = blobs.stat(String(hash))
+    guard found.state == "complete", let first = blobs.read(String(hash), offset: 0, length: Self.fileBytes) else {
+      return refuse(c, 404, "That file is not on this phone.", base)
+    }
+    let image = Self.imageType(Array(first.prefix(16)))
+    let head = Self.head(
+      200, image ?? "application/octet-stream", length: Int(found.size),
+      base + [
+        ("Content-Security-Policy", "default-src 'none'; sandbox"),
+        ("Content-Disposition", image == nil ? "attachment" : "inline"),
+      ])
+    sendPiece(c, String(hash), head + first, sent: Int64(first.count), of: found.size)
+  }
+
+  private func sendPiece(_ c: Connection, _ hash: String, _ bytes: [UInt8], sent: Int64, of total: Int64) {
+    if sent >= total { return sendLast(c, bytes) }
+    after(c, Self.requestTimeoutMs)
+    c.stream.send(bytes) { [weak self, weak c] ok in
+      guard let self, let c, self.connections[ObjectIdentifier(c)] != nil else { return }
+      guard ok, let next = self.blobs.read(hash, offset: sent, length: Self.fileBytes) else { return self.drop(c) }
+      self.sendPiece(c, hash, next, sent: sent + Int64(next.count), of: total)
+    }
+  }
+
+  /// Stores the body, then JS sends the message (`X-File-Meta` says to where and as what).
+  private func takeFile(_ c: Connection, _ req: HttpRequest, _ base: Headers) {
+    guard let meta = req.headers["x-file-meta"], let bytes = req.body, !bytes.isEmpty else {
+      return refuse(c, 400, "File is empty or larger than 10 MB.", base)
+    }
+    after(c, Self.requestTimeoutMs)
+    store(bytes) { [weak self, weak c] put in
+      guard let self, let c, self.connections[ObjectIdentifier(c)] != nil else { return }
+      guard let put else { return self.refuse(c, 400, "That file could not be stored.", base) }
+      let body = "{\"hash\":\"\(put.hash)\",\"size\":\(put.size),\"meta\":\(jsonString(meta))}"
+      self.ask(c, ApiRequest(method: "POST", path: Self.filePath, query: "", body: body), base)
+    }
   }
 
   private func login(_ c: Connection, _ req: HttpRequest, _ base: Headers) {
@@ -340,12 +415,20 @@ public final class ConsoleServer {
   private func send(_ c: Connection, _ status: Int, _ type: String?, _ body: [UInt8], _ headers: Headers) {
     // JS may answer after the browser has gone.
     guard connections[ObjectIdentifier(c)] != nil else { return }
-    var head = "HTTP/1.1 \(status) \(Self.statusText[status] ?? "Status")\r\n"
+    sendLast(c, Self.head(status, type, length: body.count, headers) + body)
+  }
+
+  private static func head(_ status: Int, _ type: String?, length: Int, _ headers: Headers) -> [UInt8] {
+    var head = "HTTP/1.1 \(status) \(statusText[status] ?? "Status")\r\n"
     if let type { head += "Content-Type: \(type)\r\n" }
-    head += "Content-Length: \(body.count)\r\nConnection: close\r\n"
+    head += "Content-Length: \(length)\r\nConnection: close\r\n"
     for (k, v) in headers { head += "\(k): \(v)\r\n" }
+    return Array((head + "\r\n").utf8)
+  }
+
+  private func sendLast(_ c: Connection, _ bytes: [UInt8]) {
     after(c, Self.requestTimeoutMs)
-    c.stream.send(Array((head + "\r\n").utf8) + body) { [weak self, weak c] ok in
+    c.stream.send(bytes) { [weak self, weak c] ok in
       guard let self, let c else { return }
       if !ok { return self.drop(c) }
       self.after(c, Self.lingerMs)

@@ -11,6 +11,7 @@ import { randomBytes } from 'node:crypto';
 import { type RandomSource } from '../../src/core/crypto';
 import { IdentityService } from '../../src/core/identity';
 import { EMPTY_FIELD_STATUS, type FieldMember, type FieldStatus } from '../../src/core/fields';
+import type { TimelineKey } from '../../src/core/log';
 import { type SosAlert } from '../../src/core/sos';
 import { openNodeSqlDatabase } from '../../src/data/testing/nodeSqliteAdapter';
 import { ChatService, type PublicMember } from '../../src/services/chat';
@@ -23,13 +24,18 @@ import {
   type ConsoleTopic,
 } from '../../src/services/consoleData';
 import type { ConsoleFieldReply, ConsoleFieldState } from '../../src/services/consoleField';
+import { watchFileStates } from '../../src/services/consoleFiles';
 import { FieldWatcher } from '../../src/services/fieldWatcher';
+import { FileWatcher } from '../../src/services/files';
+import { FileTransferService } from '../../src/services/fileTransfer';
 import { GeoShareService } from '../../src/services/geoShare';
 import { KeyDistributionService } from '../../src/services/keyDist';
 import { LinkService, roleLabel } from '../../src/services/link';
 import { LinkSyncService } from '../../src/services/linkSync';
 import { SosWatcher } from '../../src/services/sos';
+import { FileStorage, KEEP_DAYS_KEY, type KeepDays } from '../../src/services/storage';
 
+import { FileStore } from './fileStore';
 import { FloorSeqFile } from './floorSeqFile';
 import { Bridge, type BridgeTarget } from './net/bridge';
 import type { MdnsTransport } from './net/mdns';
@@ -47,6 +53,8 @@ export interface HubConfig {
   mdnsTransport?: MdnsTransport;
   /** Remote hubs to dial over the internet (`--bridge`, ADR-050). */
   bridges?: readonly BridgeTarget[];
+  /** Days to keep files from teammates (ADR-068); 90 when not given, 0 = always. */
+  keepDays?: KeepDays;
   /** Default true. False makes this hub behave like a phone on the link (tests use it). */
   bridgeEnabled?: boolean;
 }
@@ -70,6 +78,10 @@ export class Hub {
   private readonly geo: GeoShareService;
   private readonly sosWatcher: SosWatcher;
   private readonly fieldWatcher: FieldWatcher;
+  public readonly files: FileStore;
+  private readonly transfer: FileTransferService;
+  private readonly fileWatcher: FileWatcher;
+  private readonly storage: FileStorage<TimelineKey>;
   private field: { status: FieldStatus; members: FieldMember[] } = {
     status: EMPTY_FIELD_STATUS,
     members: [],
@@ -174,6 +186,35 @@ export class Hub {
       // The browser shows who is late; a laptop plans no notifications.
       onReminders: () => undefined,
     });
+    this.files = new FileStore(join(cfg.dataDir, 'files'));
+    this.transfer = new FileTransferService({ link: this.link, store: this.files });
+    this.storage = new FileStorage<TimelineKey>({
+      list: () => this.files.list(),
+      remove: (hash) => this.files.remove(hash),
+      clear: () => this.files.clear(),
+      forget: (hashes) => this.transfer.forget(hashes),
+      isActive: (hash) => this.transfer.isActive(hash),
+      roomIds: () => this.roomIds(),
+      page: async (roomId, cursor, limit) => {
+        const res = await this.chat.timeline(roomId, cursor ?? undefined, limit);
+        return res.ok ? { messages: res.value.messages, next: res.value.nextCursor } : null;
+      },
+      // Set on the command line, not in the browser.
+      prefs: {
+        get: async (key) => (key === KEEP_DAYS_KEY ? String(cfg.keepDays ?? '') : null),
+        set: async () => false,
+      },
+      nowMs: () => Date.now(),
+    });
+    this.fileWatcher = new FileWatcher({
+      roomIds: () => this.roomIds(),
+      latest: async (roomId) => {
+        const res = await this.chat.timeline(roomId, undefined, 30);
+        return res.ok ? res.value.messages : [];
+      },
+      ensure: (ref, author) => this.transfer.ensure(ref, author),
+      mayFetch: (claimedAt) => this.storage.mayAutoDownload(claimedAt),
+    });
     this.console = new ConsoleData({
       kind: 'laptop',
       selfLabel: 'Hub',
@@ -187,6 +228,13 @@ export class Hub {
       sosAlerts: () => this.sosAlerts,
       positions: () => this.geo.list(),
       field: { current: () => this.field, actions: this.fieldWatcher },
+      files: {
+        status: (hash) => this.transfer.getStatus(hash),
+        stored: async (hash) => (await this.files.stat(hash)).state === 'complete',
+        mayAutoDownload: (claimedAt) => this.storage.mayAutoDownload(claimedAt),
+        fetch: (ref, author) => this.transfer.ensure(ref, author),
+        sent: (hash, size) => this.transfer.markComplete(hash, size),
+      },
       net: () => ({
         ip: this.cfg.interfaceIp,
         tcpPort: this.engine.tcpPort,
@@ -219,6 +267,7 @@ export class Hub {
     this.bridge.stop();
     this.linkSync.stop();
     this.keyDist.stop();
+    this.transfer.stop();
     this.geo.stop();
     this.engine.stop();
     // Let in-flight sync / refresh work finish before the database goes away.
@@ -301,6 +350,20 @@ export class Hub {
     return this.console.sendText(roomId, text);
   }
 
+  public fetchFile(roomId: number, hash: string) {
+    return this.console.fetchFile(roomId, hash);
+  }
+
+  /** Stores an upload and sends it to its channel. */
+  public async sendFile(
+    meta: string,
+    bytes: Uint8Array
+  ): Promise<{ ok: true } | { ok: false; error: string }> {
+    const put = this.files.put(bytes);
+    if (put === null) return { ok: false, error: 'File is empty or larger than 10 MB.' };
+    return this.console.sendFile(meta, put);
+  }
+
   public mapState(): Promise<ConsoleMapState> {
     return this.console.mapState();
   }
@@ -337,6 +400,8 @@ export class Hub {
       this.linkSync.start();
       this.keyDist.start();
       this.geo.start();
+      this.transfer.start();
+      watchFileStates(this.transfer, () => this.notify('chat'));
       if (this.cfg.bridgeEnabled !== false) this.bridge.start();
       this.keyDist.subscribe(() => {
         if (this.stopped) return;
@@ -344,6 +409,7 @@ export class Hub {
         this.background(this.sosWatcher.refresh());
         this.background(this.refreshMembers());
         this.background(this.fieldWatcher.refresh());
+        this.background(this.refreshFiles());
         this.notify('state');
       });
       this.chat.subscribeTimeline(() => {
@@ -351,6 +417,7 @@ export class Hub {
         this.background(this.sosWatcher.refresh());
         this.background(this.refreshMembers());
         this.background(this.fieldWatcher.refresh());
+        this.background(this.refreshFiles());
         this.notify('chat');
         this.notify('map');
       });
@@ -362,9 +429,15 @@ export class Hub {
     await this.refreshMembers();
     this.background(this.sosWatcher.refresh());
     this.background(this.fieldWatcher.refresh());
+    this.background(this.refreshFiles());
     this.cfg.log(
       `hub: online as ${res.value.name ?? 'hub'} in team ${res.value.teamName ?? '?'} (${roleLabel(res.value.role)})`
     );
+  }
+
+  private async refreshFiles(): Promise<void> {
+    await this.fileWatcher.refresh();
+    await this.storage.cleanIfDue();
   }
 
   private async refreshMembers(): Promise<void> {

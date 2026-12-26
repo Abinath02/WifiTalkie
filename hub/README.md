@@ -14,7 +14,7 @@ npm run hub
 
 Options: `--ip 192.168.1.20` (pick the network card), `--web 7300` (console port),
 `--tcp 50015` / `--udp 50005` (team link and floor ports), `--data DIR`, `--verbose`,
-`--bridge CODE` and `--public-host NAME` (see below).
+`--bridge CODE` and `--public-host NAME` (see below), `--keep-files 30` (see Photos and files).
 
 The terminal prints the console URL, a QR code of it and a 6-digit PIN. Open the URL in a
 browser on the laptop or on a phone on the same Wi-Fi and enter the PIN. A new PIN is made
@@ -33,6 +33,19 @@ the console over HTTPS on the next port (default `https://<ip>:7301/`; the QR co
 It uses a self-signed certificate kept in the data folder: the browser warns once — check the
 fingerprint printed in the terminal, continue, then enter the PIN. On the laptop itself
 `http://localhost:7300/` works without the warning. Needs a recent Chrome or Edge (WebCodecs).
+
+## Photos and files
+
+The chat shows the photos of the team; a click makes one large, **Save** keeps it. Other files are
+links to save. To send one, press the paperclip, drop a file on the chat, or paste a picture; what
+you type goes with it. Up to 10 MB. Design notes: ADR-069.
+
+- A photo is made smaller, and the place and camera data in it are left out. A file, or a picture
+  that the browser cannot read (often HEIC), is sent **unchanged**, with everything stored in it.
+- The hub keeps files in `files` in its data folder and hands them to teammates who missed them,
+  also at a bridged site. They are not encrypted there.
+- Files from teammates are deleted after 90 days. `--keep-files 7`, `30`, `90` or `0` (always)
+  changes that. Files up to 3 MB come by themselves; larger or older ones wait for **Get it**.
 
 ## Site board
 
@@ -79,8 +92,8 @@ console: Settings > **Web console** > **Serve console** shows the `https://<phon
 and the PIN (ADR-053). Voice works there too, with the phone's identity.
 
 The link uses the same team-certificate handshake and encryption as the phones, so a stranger
-who finds the open port cannot join. Phones need no update. Not carried yet: live map positions
-and file contents (a file's chat entry arrives; its contents do not).
+who finds the open port cannot join. Phones need no update. Files cross too, because each hub
+keeps them. Not carried yet: live map positions.
 
 ## Open the console from outside the site
 

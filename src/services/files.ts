@@ -25,10 +25,13 @@ export interface FileWatcherDeps {
  * files up to AUTO_DOWNLOAD_MAX_BYTES. Bigger files wait for a tap. Refreshes are coalesced.
  */
 export class FileWatcher {
+  private readonly deps: FileWatcherDeps;
   private running = false;
   private again = false;
 
-  public constructor(private readonly deps: FileWatcherDeps) {}
+  public constructor(deps: FileWatcherDeps) {
+    this.deps = deps;
+  }
 
   public async refresh(): Promise<void> {
     if (this.running) {

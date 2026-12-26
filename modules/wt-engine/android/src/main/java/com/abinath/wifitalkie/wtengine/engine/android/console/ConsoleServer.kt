@@ -3,8 +3,11 @@ package com.abinath.wifitalkie.wtengine.engine.android.console
 import com.abinath.wifitalkie.wtengine.engine.core.console.LoginGuard
 import com.abinath.wifitalkie.wtengine.engine.core.console.WsConnection
 import com.abinath.wifitalkie.wtengine.engine.core.console.jsonString
+import com.abinath.wifitalkie.wtengine.engine.core.files.BlobStore
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
+import java.io.EOFException
+import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -28,7 +31,8 @@ import javax.net.ssl.SSLContext
  * HTTPS on the site Wi-Fi, the Kotlin twin of hub/src/http/server.ts. This class owns everything
  * about access: the PIN, the guess limit, sessions, same-origin checks, static files and the
  * event stream. Logged-in API calls go to [api] (the app's JS answers them from its services);
- * `/api/voice` goes to [voice]. Plain JVM, one thread per connection (a console has a handful).
+ * `/api/voice` goes to [voice]. Photos and files (ADR-069) go straight between the browser and
+ * [files]; JS only sends the message that names them. Plain JVM, one thread per connection (a console has a handful).
  */
 class ConsoleServer(
   private val assets: (path: String) -> ByteArray?,
@@ -38,7 +42,8 @@ class ConsoleServer(
   val pin: String = makePin(6),
   private val guard: LoginGuard = LoginGuard(),
   private val nowMs: () -> Long = System::currentTimeMillis,
-  private val apiTimeoutMs: Long = 10_000L
+  private val apiTimeoutMs: Long = 10_000L,
+  private val files: BlobStore? = null
 ) {
   companion object {
     const val COOKIE = "wt_hub"
@@ -48,6 +53,7 @@ class ConsoleServer(
     const val MAX_CONNECTIONS = 32
     const val NOTIFY_COALESCE_MS = 250L
     const val SSE_PING_MS = 25_000L
+    private const val FILE_PATH = "/api/file"
     private val random = SecureRandom()
 
     fun makePin(digits: Int): String = buildString { repeat(digits) { append(random.nextInt(10)) } }
@@ -64,6 +70,19 @@ class ConsoleServer(
       403 to "Forbidden", 404 to "Not Found", 409 to "Conflict", 429 to "Too Many Requests",
       500 to "Internal Server Error", 503 to "Service Unavailable", 504 to "Gateway Timeout"
     )
+  }
+
+  /** What [head] (the first bytes of a file) is, if a console shows it; anything else is only saved. */
+  private fun imageType(head: ByteArray): String? {
+    fun at(i: Int, text: String) =
+      head.size >= i + text.length && String(head, i, text.length, Charsets.ISO_8859_1) == text
+    return when {
+      at(0, "\u00ff\u00d8\u00ff") -> "image/jpeg"
+      at(0, "\u0089PNG\r\n\u001a\n") -> "image/png"
+      at(0, "GIF8") -> "image/gif"
+      at(0, "RIFF") && at(8, "WEBP") -> "image/webp"
+      else -> null
+    }
   }
 
   data class ApiRequest(val method: String, val path: String, val query: String, val body: String?)
@@ -199,8 +218,10 @@ class ConsoleServer(
       return json(out, 200, "{\"ok\":true}", base)
     }
     if (req.path == "/api/events" && req.method == "GET") return events(socket, out)
+    if (req.path == FILE_PATH && req.method == "GET") return sendFile(req, out, base)
+    if (req.path == FILE_PATH && req.method == "POST") return takeFile(req, input, out, base)
     val routed = (req.method == "GET" && req.path in setOf("/api/state", "/api/map", "/api/chat", "/api/field")) ||
-      (req.method == "POST" && req.path in setOf("/api/chat", "/api/field"))
+      (req.method == "POST" && req.path in setOf("/api/chat", "/api/field", "/api/file/get"))
     if (!routed) return json(out, 404, err("Not found"), base)
     var body: String? = null
     if (req.method == "POST") {
@@ -209,10 +230,14 @@ class ConsoleServer(
       }
       body = String(req.body, Charsets.UTF_8)
     }
+    ask(ApiRequest(req.method, req.path, req.query, body), out, base)
+  }
+
+  private fun ask(req: ApiRequest, out: OutputStream, base: List<Pair<String, String>>) {
     val latch = CountDownLatch(1)
     var status = 504
     var answer = err("The phone did not answer")
-    api.handle(ApiRequest(req.method, req.path, req.query, body)) { s, j ->
+    api.handle(req) { s, j ->
       if (latch.count > 0L) {
         status = s
         answer = j
@@ -221,6 +246,54 @@ class ConsoleServer(
     }
     latch.await(apiTimeoutMs, TimeUnit.MILLISECONDS)
     json(out, status, answer, base)
+  }
+
+  /** A photo or file (ADR-069). It comes from a teammate, so a browser must never run it. */
+  private fun sendFile(req: Request, out: OutputStream, base: List<Pair<String, String>>) {
+    val hash = req.query.split('&').firstOrNull { it.startsWith("hash=") }?.substring(5) ?: ""
+    val file: File? = files?.completeFile(hash)?.takeIf { it.isFile }
+    if (file == null) return json(out, 404, err("That file is not on this phone."), base)
+    file.inputStream().use { input ->
+      val head = ByteArray(16)
+      val n = maxOf(0, input.read(head))
+      val image = imageType(head.copyOf(n))
+      writeHead(
+        out, 200, image ?: "application/octet-stream", file.length(),
+        base + listOf(
+          "Content-Security-Policy" to "default-src 'none'; sandbox",
+          "Content-Disposition" to if (image == null) "attachment" else "inline"
+        )
+      )
+      out.write(head, 0, n)
+      input.copyTo(out)
+    }
+    out.flush()
+  }
+
+  /** Stores the body, then JS sends the message (`X-File-Meta` says to where and as what). */
+  private fun takeFile(req: Request, input: InputStream, out: OutputStream, base: List<Pair<String, String>>) {
+    val meta = req.header("x-file-meta")
+    val length = req.header("content-length")?.toLongOrNull() ?: 0L
+    if (files == null || meta == null || length <= 0 || length > BlobStore.MAX_BYTES) {
+      return json(out, 400, err("File is empty or larger than 10 MB."), base)
+    }
+    val put = files.putStream(Exactly(input, length))
+      ?: return json(out, 400, err("That file could not be stored."), base)
+    val body = "{\"hash\":\"${put.hash}\",\"size\":${put.size},\"meta\":${jsonString(meta)}}"
+    ask(ApiRequest(req.method, req.path, "", body), out, base)
+  }
+
+  /** The next [left] bytes of [input]. A connection that ends before that is an error. */
+  private class Exactly(private val input: InputStream, private var left: Long) : InputStream() {
+    override fun read(): Int = ByteArray(1).let { if (read(it, 0, 1) < 0) -1 else it[0].toInt() and 0xff }
+
+    override fun read(b: ByteArray, off: Int, len: Int): Int {
+      if (left == 0L) return -1
+      val n = input.read(b, off, minOf(len.toLong(), left).toInt())
+      if (n < 0) throw EOFException()
+      left -= n
+      return n
+    }
   }
 
   private fun login(req: Request, out: OutputStream, base: MutableList<Pair<String, String>>) {
@@ -367,7 +440,9 @@ class ConsoleServer(
     }
     var body: ByteArray? = null
     val len = headers["content-length"]?.toIntOrNull()
-    if (len != null) {
+    if (parts[0] == "POST" && target.substringBefore('?') == FILE_PATH) {
+      // Up to 10 MB: read only once the login is checked.
+    } else if (len != null) {
       if (len < 0 || len > MAX_BODY_BYTES) return null
       body = ByteArray(len)
       var off = 0
@@ -402,13 +477,19 @@ class ConsoleServer(
     body: ByteArray,
     headers: List<Pair<String, String>> = emptyList()
   ) {
+    writeHead(out, status, type, body.size.toLong(), headers)
+    out.write(body)
+    out.flush()
+  }
+
+  private fun writeHead(
+    out: OutputStream, status: Int, type: String?, length: Long, headers: List<Pair<String, String>>
+  ) {
     val sb = StringBuilder("HTTP/1.1 $status ${STATUS[status] ?: "Status"}\r\n")
     if (type != null) sb.append("Content-Type: $type\r\n")
-    sb.append("Content-Length: ${body.size}\r\nConnection: close\r\n")
+    sb.append("Content-Length: $length\r\nConnection: close\r\n")
     for ((k, v) in headers) sb.append("$k: $v\r\n")
     sb.append("\r\n")
     out.write(sb.toString().toByteArray(Charsets.UTF_8))
-    out.write(body)
-    out.flush()
   }
 }

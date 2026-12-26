@@ -117,14 +117,24 @@
               <div id="rooms" class="chips"></div>
             </div>
             <ol id="messages" class="messages"></ol>
+            <div id="send-file" class="send-file hidden">
+              <span id="send-file-name"></span>
+              <button id="send-file-drop" type="button" class="ghost" aria-label="Remove the file">
+                ✕
+              </button>
+            </div>
             <form id="send-form" class="row">
+              <input id="send-pick" type="file" class="hidden" />
+              <button id="send-attach" type="button" class="ghost" aria-label="Add a photo or file">
+                📎
+              </button>
               <input
                 id="send-text"
                 maxlength="2000"
                 placeholder="Message the channel"
                 aria-label="Message"
               />
-              <button type="submit">Send</button>
+              <button id="send-go" type="submit">Send</button>
             </form>
             <p id="send-error" class="error"></p>
           </section>
@@ -253,10 +263,19 @@
 
     <footer class="foot muted small" id="foot"></footer>
 
+    <dialog id="photo" class="photo-box">
+      <img id="photo-img" alt="" />
+      <div class="row">
+        <a id="photo-save">Save</a>
+        <button id="photo-close" type="button" class="ghost">Close</button>
+      </div>
+    </dialog>
+
     <script src="vendor/qrcode.js"></script>
     <script src="map.js"></script>
     <script src="voice.js"></script>
     <script src="field.js"></script>
+    <script src="files.js"></script>
     <script src="app.js"></script>
   </body>
 </html>

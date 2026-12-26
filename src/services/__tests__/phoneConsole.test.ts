@@ -1,7 +1,9 @@
+import { base64UrlEncode, utf8ToBytes } from '../../core/crypto/primitives';
 import { EMPTY_FIELD_STATUS } from '../../core/fields';
+import { encodeFileText } from '../../core/files';
 import type { PublicIdentityState, SecretStore } from '../../core/identity';
 import type { PublicMember, PublicTimelineMessage } from '../chat';
-import { ConsoleData, type ConsoleSource } from '../consoleData';
+import { ConsoleData, type ConsoleMessage, type ConsoleSource } from '../consoleData';
 import type { ConsoleEventPayload, ConsoleInfo, ConsoleNative } from '../engine';
 import { PHONE_CONSOLE_STORE_KEY, PhoneConsoleService } from '../phoneConsole';
 
@@ -100,6 +102,13 @@ function source(over: Partial<ConsoleSource> = {}) {
         moveJob: async () => null,
         report: async () => null,
       },
+    },
+    files: {
+      status: () => null,
+      stored: async () => false,
+      mayAutoDownload: async () => true,
+      fetch: async () => 'queued',
+      sent: () => undefined,
     },
     net: () => ({ ip: '172.20.10.6', tcpPort: 50015, udpPort: 50005, links: 1 }),
     ...over,
@@ -243,6 +252,58 @@ describe('PhoneConsoleService', () => {
     expect((await field('POST', JSON.stringify({ do: 'roll' }))).status).toBe(403);
     for (const bad of ['', '[]', 'null', '7', '{'])
       expect((await field('POST', bad)).status).toBe(400);
+  });
+
+  it('sends an uploaded file and fetches a missing one', async () => {
+    const hash = 'a'.repeat(64);
+    const ref = { kind: 'photo' as const, name: 'p.jpg', mime: 'image/jpeg', width: 4, height: 3 };
+    const theirs = encodeFileText({ ...ref, hash, size: 9 }, 'Crack');
+    const fetched: unknown[] = [];
+    const stored: string[] = [];
+    const texts: string[] = [];
+    const base = source().src;
+    const t = setup(undefined, {
+      chat: {
+        sendText: async (_room, text) => {
+          texts.push(text);
+          return { ok: true, value: {} };
+        },
+        timeline: async () => ({ ok: true, value: { messages: [msg(theirs, false, 5)] } }),
+      },
+      files: {
+        ...base.files,
+        fetch: async (r, author) => void fetched.push([r.hash, r.size, author]),
+        sent: (h) => void stored.push(h),
+      },
+    });
+    const post = (path: string, body: unknown) =>
+      t.svc.answer({ method: 'POST', path, query: '', body: JSON.stringify(body) });
+
+    const chat = await t.svc.answer({
+      method: 'GET',
+      path: '/api/chat',
+      query: 'room=1',
+      body: null,
+    });
+    expect((chat.body as { messages: ConsoleMessage[] }).messages[0]).toMatchObject({
+      kind: 'file',
+      file: { kind: 'photo', hash, name: 'p.jpg', caption: 'Crack', action: 'download' },
+    });
+    expect((await post('/api/file/get', { roomId: 1, hash })).status).toBe(200);
+    expect(fetched).toEqual([[hash, 9, MATE]]);
+    expect((await post('/api/file/get', { roomId: 1, hash: 'b'.repeat(64) })).status).toBe(400);
+    expect((await post('/api/file/get', null)).status).toBe(400);
+    expect(fetched).toHaveLength(1);
+
+    const meta = base64UrlEncode(
+      utf8ToBytes(JSON.stringify({ roomId: 1, ...ref, caption: 'Look' }))
+    );
+    expect((await post('/api/file', { hash, size: 9, meta })).status).toBe(200);
+    expect(texts).toEqual([encodeFileText({ ...ref, hash, size: 9 }, 'Look')]);
+    expect(stored).toEqual([hash]);
+    expect((await post('/api/file', { hash, size: 9, meta: 'x' })).status).toBe(400);
+    expect((await post('/api/file', { hash: 'x', size: 9, meta })).status).toBe(400);
+    expect(texts).toHaveLength(1);
   });
 
   it('answers forwarded requests by id through native', async () => {

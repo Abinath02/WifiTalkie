@@ -161,10 +161,14 @@
         identity = TlsIdentity.make(cert)
         guard identity != nil else { throw XCTSkip("no identity on a Mac: \(TlsIdentity.lastStatus)") }
       }
+      let folder = FileManager.default.temporaryDirectory.appendingPathComponent("wt-console-\(UUID().uuidString)")
+      defer { try? FileManager.default.removeItem(at: folder) }
+      let blobs = BlobStore(dir: folder)
       let q = RealQueue()
       let server = ConsoleServer(
         queue: q, random: Prng(3), nowMs: { Int64(Date().timeIntervalSince1970 * 1_000) }, pin: "123456",
         guardian: LoginGuard(now: { 0 }), asset: { $0 == "index.html" ? [UInt8](repeating: 0x61, count: 300_000) : nil },
+        blobs: blobs, store: { [blobs] bytes, done in done(blobs.putBytes(bytes)) },
         api: { r, answer in q.raw.asyncAfter(deadline: .now() + .milliseconds(20)) { answer(200, "{\"path\":\"\(r.path)\"}") } },
         voice: { channel in
           channel.onText = { [unowned channel] in channel.sendText("echo " + $0) }

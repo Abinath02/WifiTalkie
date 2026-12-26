@@ -140,11 +140,13 @@ final class AppleConsole: ConsolePlatform {
 
   private let queue: DispatchQueue
   private let dir: URL
+  let blobs: BlobStore
   private var cache: [String: [UInt8]] = [:]
 
-  init(_ queue: DispatchQueue, dir: URL) {
+  init(_ queue: DispatchQueue, dir: URL, blobs: BlobStore) {
     self.queue = queue
     self.dir = dir
+    self.blobs = blobs
   }
 
   func listen(
@@ -163,6 +165,14 @@ final class AppleConsole: ConsolePlatform {
   }
 
   func certificate(ip: String, nowMs: Int64) -> SelfCert? { SelfCert.loadOrMake(dir: dir, ip: ip, nowMs: nowMs) }
+
+  /// Not on the engine queue: 10 MB would hold up voice.
+  func store(_ bytes: [UInt8], _ done: @escaping (BlobStore.Put?) -> Void) {
+    DispatchQueue.global(qos: .userInitiated).async { [blobs, queue] in
+      let put = blobs.putBytes(bytes)
+      queue.async { done(put) }
+    }
+  }
 
   /// The server has checked the path.
   func asset(_ path: String) -> [UInt8]? {

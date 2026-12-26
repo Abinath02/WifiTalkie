@@ -22,6 +22,12 @@ final class HttpRequestReader {
     case bad
   }
 
+  /// The largest body of this request. A body over it is not read: `body` stays nil then.
+  /// Without it, `maxBodyBytes` counts, and a larger body is `bad`.
+  var bodyLimit: (HttpRequest) -> Int? = { _ in nil }
+  /// The headers are in, and a body that `bodyLimit` allows is on its way.
+  private(set) var isUpload = false
+
   private var buf: [UInt8] = []
   private var searched = 0
   private var head: (request: HttpRequest, bodyAt: Int, length: Int?)?
@@ -33,7 +39,13 @@ final class HttpRequestReader {
       guard end <= Self.maxHeaderBytes, let parsed = Self.parse(buf[..<(end - 4)]) else { return .bad }
       var length: Int?
       if let text = parsed.headers["content-length"] {
-        guard let n = Int(text), (0...Self.maxBodyBytes).contains(n) else { return .bad }
+        guard let n = Int(text), n >= 0 else { return .bad }
+        if let limit = bodyLimit(parsed) {
+          if n > limit { return .request(parsed, rest: []) }
+          isUpload = true
+        } else if n > Self.maxBodyBytes {
+          return .bad
+        }
         length = n
       } else if parsed.headers["transfer-encoding"] != nil {
         return .bad

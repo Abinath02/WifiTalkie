@@ -1,7 +1,7 @@
 /**
  * Phone hub mode, console half (ADR-053): the phone serves the laptop hub's web console on the
  * site Wi-Fi. The native server owns access (PIN, guess limit, sessions, HTTPS, voice); this
- * service answers the logged-in API calls it forwards (state, map, chat, field) from the app's own
+ * service answers the logged-in API calls it forwards (state, map, chat, files, field) from the app's own
  * services through the shared ConsoleData, and hints open consoles to refresh.
  */
 import { bytesToUtf8Strict, utf8ToBytes } from '../core/crypto/primitives';
@@ -159,6 +159,22 @@ export class PhoneConsoleService {
         return { status: 400, body: { error: 'Bad channel' } };
       }
       const r = await data.sendText(room, typeof body.text === 'string' ? body.text : '');
+      return { status: r.ok ? 200 : 400, body: r };
+    }
+    if (req.method === 'POST' && (req.path === '/api/file' || req.path === '/api/file/get')) {
+      let body: Record<string, unknown> | null;
+      try {
+        body = JSON.parse(req.body ?? '') as Record<string, unknown> | null;
+      } catch {
+        body = null;
+      }
+      const { hash, size, meta, roomId } = body ?? {};
+      if (typeof hash !== 'string') return { status: 400, body: { error: 'Bad request body' } };
+      // For an upload the native server has stored the bytes and says which ones.
+      const r =
+        req.path === '/api/file/get'
+          ? await data.fetchFile(Number(roomId), hash)
+          : await data.sendFile(String(meta), { hash, size: Number(size) });
       return { status: r.ok ? 200 : 400, body: r };
     }
     if (req.path === '/api/field' && req.method === 'GET') {
