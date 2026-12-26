@@ -5,7 +5,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { AUTO_DOWNLOAD_MAX_BYTES } from '../../services/fileTransfer';
 import { parseFileText, type FileRef } from '../../core/files';
-import { downloadFile, loadFileUri, shareFile } from '../../services/linkSyncInstance';
+import { downloadFile, fileStorage, loadFileUri, shareFile } from '../../services/linkSyncInstance';
 import { useFilesStore } from '../../state/useFilesStore';
 import { theme } from '../theme';
 import { fileBubbleView, photoBox } from './fileView';
@@ -18,11 +18,14 @@ export function FileBubble({
   text,
   isSelf,
   authorPeerId,
+  claimedAt,
 }: {
   /** A chat text that parseFileText accepts. */
   text: string;
   isSelf: boolean;
   authorPeerId: string;
+  /** Unix seconds. */
+  claimedAt: number;
 }) {
   const parsed = useMemo(() => parseFileText(text), [text]);
   if (parsed === null) return null;
@@ -32,6 +35,7 @@ export function FileBubble({
       caption={parsed.caption}
       isSelf={isSelf}
       authorPeerId={authorPeerId}
+      claimedAt={claimedAt}
     />
   );
 }
@@ -41,27 +45,37 @@ function FileBubbleInner({
   caption,
   isSelf,
   authorPeerId,
+  claimedAt,
 }: {
   fileRef: FileRef;
   caption: string;
   isSelf: boolean;
   authorPeerId: string;
+  claimedAt: number;
 }) {
   const status = useFilesStore((s) => s.statuses[ref.hash] ?? null);
   const uri = useFilesStore((s) => s.uris[ref.hash] ?? null);
   const [viewing, setViewing] = useState(false);
+  const [auto, setAuto] = useState(true);
 
   // Older messages are not seen by the watcher: check the store, then fetch small files.
   useEffect(() => {
     if (uri !== null) return;
-    void loadFileUri(ref.hash).then(() => {
+    let alive = true;
+    void (async () => {
+      const may = await fileStorage.mayAutoDownload(claimedAt);
+      if (alive) setAuto(may);
+      await loadFileUri(ref.hash);
       const st = useFilesStore.getState();
-      if (st.uris[ref.hash] || st.statuses[ref.hash] || isSelf) return;
+      if (!alive || !may || st.uris[ref.hash] || st.statuses[ref.hash] || isSelf) return;
       if (ref.size <= AUTO_DOWNLOAD_MAX_BYTES) void downloadFile(ref, authorPeerId);
-    });
-  }, [ref, uri, isSelf, authorPeerId]);
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [ref, uri, isSelf, authorPeerId, claimedAt]);
 
-  const view = fileBubbleView({ ref, isSelf, status, uri });
+  const view = fileBubbleView({ ref, isSelf, status, uri, auto });
   const onPress = () => {
     if (view.action === 'open') {
       if (ref.kind === 'photo' && uri !== null) setViewing(true);

@@ -9,6 +9,7 @@ import { HubBridgeSettings } from '../components/HubBridgeSettings';
 import { KeyboardSpace } from '../components/KeyboardSpace';
 import { PhoneConsoleSettings } from '../components/PhoneConsoleSettings';
 import { PowerSaverSettings } from '../components/PowerSaverSettings';
+import { FileStorageSettings } from '../components/FileStorageSettings';
 import { PttSoundSettings } from '../components/PttSoundSettings';
 import { VoiceSettings } from '../components/VoiceSettings';
 import { SafetySettings } from '../components/SafetySettings';
@@ -38,6 +39,7 @@ export function SettingsScreen() {
         <PttSoundSettings />
         <SafetySettings key={`safety-${applied}`} />
         <BlackboxSettings />
+        <FileStorageSettings />
         <PowerSaverSettings key={`power-${applied}`} />
         <HubBridgeSettings />
         <PhoneConsoleSettings />

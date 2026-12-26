@@ -56,6 +56,16 @@ public final class FileImports: @unchecked Sendable {
     return ["state": st.state, "size": st.size, "uri": JsValue.orNull(uri)]
   }
 
+  public func list() -> [JsMap] {
+    store.list().map { ["hash": $0.hash, "size": $0.size, "atMs": $0.atMs, "complete": $0.complete] }
+  }
+
+  /// Deletes every stored file and the copy made for the last share (ADR-068).
+  public func clear() -> Int {
+    try? FileManager.default.removeItem(at: shareDir)
+    return Set(store.list().map(\.hash)).filter { store.remove($0) }.count
+  }
+
   /// A copy under a readable name, because the stored file is named by its hash. The copy made
   /// for the previous share is removed.
   public func shareCopy(hash: String, name: String) -> URL? {

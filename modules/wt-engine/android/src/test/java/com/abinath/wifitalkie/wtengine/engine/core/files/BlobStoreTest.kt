@@ -68,4 +68,45 @@ class BlobStoreTest {
     // Temp files are cleaned up.
     assertTrue(dir.listFiles()!!.isEmpty())
   }
+
+  @Test
+  fun listsAndRemovesFilesAndUnfinishedDownloads() {
+    val (s, dir) = store()
+    val put = s.putBytes(data(500))!!
+    val part = "ab".repeat(32)
+    assertTrue(s.begin(part, 900))
+    File(dir, "notes.txt").writeText("x")
+    File(dir, put.hash).setLastModified(1_000_000)
+    assertEquals(
+      setOf(
+        BlobStore.Item(put.hash, 500, 1_000_000, complete = true),
+        BlobStore.Item(part, 900, File(dir, "$part.part").lastModified(), complete = false)
+      ),
+      s.list().toSet()
+    )
+    // Sent again: new again.
+    s.putBytes(data(500))
+    assertTrue(s.list().first { it.complete }.atMs > 1_000_000)
+
+    assertTrue(s.remove(put.hash))
+    assertFalse(s.remove(put.hash))
+    assertTrue(s.remove(part))
+    assertFalse(s.remove("notes.txt"))
+    assertFalse(s.remove("../${dir.name}/notes.txt"))
+    assertEquals(emptyList<BlobStore.Item>(), s.list())
+    assertTrue(File(dir, "notes.txt").isFile)
+    assertEquals("missing", s.stat(put.hash).state)
+    // It can come back.
+    assertEquals(put, s.putBytes(data(500)))
+  }
+
+  @Test
+  fun dropsWhatACutOffImportLeft() {
+    val (s, dir) = store()
+    val put = s.putBytes(data(10))!!
+    File(dir, "in-123.tmp").writeBytes(data(50))
+    val again = BlobStore(dir)
+    assertFalse(File(dir, "in-123.tmp").exists())
+    assertEquals("complete", again.stat(put.hash).state)
+  }
 }

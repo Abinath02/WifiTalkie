@@ -213,6 +213,27 @@ export class FileTransferService {
     this.emit(hash, { state: 'complete', received: size, total: size });
   }
 
+  /** True while a file is being downloaded or waits for a source. */
+  public isActive(hash: string): boolean {
+    const d = this.downloads.get(hash);
+    return d !== undefined && d.state !== 'failed';
+  }
+
+  /** The files (all when omitted) are deleted from this phone (ADR-068): their downloads end. */
+  public forget(hashes?: readonly string[]): void {
+    for (const hash of hashes ?? [...this.complete, ...this.downloads.keys()]) {
+      this.complete.delete(hash);
+      const d = this.downloads.get(hash);
+      if (!d) continue;
+      this.clearInFlight(d);
+      if (d.retryTimer !== null) this.clearTimer(d.retryTimer);
+      d.retryTimer = null;
+      d.state = 'failed';
+      this.downloads.delete(hash);
+    }
+    void this.schedule();
+  }
+
   /**
    * Makes sure the file is (or becomes) present. Returns the state after the call.
    * `preferPeerHex` (usually the author) is asked first when linked.
@@ -288,6 +309,10 @@ export class FileTransferService {
       active += 1;
       d.state = 'downloading';
       const ok = await this.store.begin(d.hash, d.size);
+      if (this.downloads.get(d.hash) !== d) {
+        active -= 1;
+        continue;
+      }
       if (!ok) {
         this.setState(d, 'failed');
         active -= 1;
@@ -480,6 +505,7 @@ export class FileTransferService {
     d.writing.add(i);
     const ok = await this.store.write(d.hash, offset, bytes);
     d.writing.delete(i);
+    if (this.downloads.get(d.hash) !== d) return;
     if (!ok) {
       this.clearInFlight(d);
       this.setState(d, 'failed');
@@ -495,7 +521,9 @@ export class FileTransferService {
       this.pump(d);
       return;
     }
-    if (await this.store.finish(d.hash)) {
+    const finished = await this.store.finish(d.hash);
+    if (this.downloads.get(d.hash) !== d) return;
+    if (finished) {
       this.downloads.delete(d.hash);
       this.markComplete(d.hash, d.size);
       void this.schedule();

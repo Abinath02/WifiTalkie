@@ -7,6 +7,7 @@ import { chatService } from './chat';
 import { nativePasswordKdf } from './engine';
 import { identityService } from './identity';
 import { linkService } from './link';
+import { fileStorage } from './linkSyncInstance';
 import { prefsStore } from './prefs';
 import { expoRandomSource } from './random';
 import { expoSecureStore } from './secureStore';
@@ -26,6 +27,7 @@ export const accountService: AccountService = new AccountService({
   wipeTeam: async () => {
     await goOffline();
     await useIdentityStore.getState().wipe();
+    await fileStorage.wipeForNewTeam();
     await accountService.forget();
   },
   addMemberCert: async (bytes) => {

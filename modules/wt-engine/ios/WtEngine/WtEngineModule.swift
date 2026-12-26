@@ -359,6 +359,18 @@ public final class WtEngineModule: Module {
       self.host.blobs.finish(hash)
     }
 
+    AsyncFunction("blobList") { () -> [[String: Any]] in
+      self.host.files.list()
+    }
+
+    AsyncFunction("blobRemove") { (hash: String) -> Bool in
+      self.host.blobs.remove(hash)
+    }
+
+    AsyncFunction("blobClear") { () -> Int in
+      self.host.files.clear()
+    }
+
     AsyncFunction("blobImportImage") { (params: [String: Any]) -> [String: Any] in
       let p = JsArgs(params)
       guard let uri = p.string("uri") else { return Self.invalidParams }

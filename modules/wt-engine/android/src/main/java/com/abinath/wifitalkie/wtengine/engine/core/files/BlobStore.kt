@@ -15,16 +15,20 @@ import java.security.MessageDigest
 class BlobStore(private val dir: File, private val maxBytes: Long = MAX_BYTES) {
   data class Stat(val state: String, val size: Long)
   data class Put(val hash: String, val size: Long)
+  /** [atMs]: when it came to this phone. Not [complete]: a download that is not finished. */
+  data class Item(val hash: String, val size: Long, val atMs: Long, val complete: Boolean)
 
   init {
     dir.mkdirs()
+    // Left by an import that was cut off; nothing else uses this folder yet.
+    dir.listFiles()?.forEach { if (TMP_RE.matches(it.name)) it.delete() }
   }
 
   fun isHash(hash: String): Boolean = HASH_RE.matches(hash)
 
   fun completeFile(hash: String): File? = if (isHash(hash)) File(dir, hash) else null
 
-  private fun partFile(hash: String): File = File(dir, "$hash.part")
+  private fun partFile(hash: String): File = File(dir, hash + PART)
 
   @Synchronized
   fun stat(hash: String): Stat {
@@ -46,6 +50,22 @@ class BlobStore(private val dir: File, private val maxBytes: Long = MAX_BYTES) {
       raf.readFully(out)
       return out
     }
+  }
+
+  /** Everything stored here (ADR-068). */
+  @Synchronized
+  fun list(): List<Item> = dir.listFiles().orEmpty().mapNotNull { f ->
+    val hash = f.name.removeSuffix(PART)
+    if (!f.isFile || !isHash(hash)) null
+    else Item(hash, f.length(), f.lastModified(), complete = hash == f.name)
+  }
+
+  /** Deletes a file and its unfinished download. False when there was nothing or it stayed. */
+  @Synchronized
+  fun remove(hash: String): Boolean {
+    if (!isHash(hash)) return false
+    val part = partFile(hash).delete()
+    return File(dir, hash).delete() || part
   }
 
   /** Starts (or restarts) a download of [size] bytes. */
@@ -109,7 +129,9 @@ class BlobStore(private val dir: File, private val maxBytes: Long = MAX_BYTES) {
       val hash = ProtocolHelpers.bytesToHex(md.digest())
       synchronized(this) {
         val done = File(dir, hash)
-        if (!done.isFile && !tmp.renameTo(done)) return null
+        // Sent again: it counts as new, so that a clean-up does not take it at once.
+        if (done.isFile) done.setLastModified(System.currentTimeMillis())
+        else if (!tmp.renameTo(done)) return null
       }
       return Put(hash, total)
     } finally {
@@ -121,7 +143,9 @@ class BlobStore(private val dir: File, private val maxBytes: Long = MAX_BYTES) {
 
   companion object {
     const val MAX_BYTES = 10L * 1024 * 1024
+    private const val PART = ".part"
     private val HASH_RE = Regex("^[0-9a-f]{64}$")
+    private val TMP_RE = Regex("^in-.*\\.tmp$")
 
     fun sha256Hex(input: InputStream): String {
       val md = MessageDigest.getInstance("SHA-256")

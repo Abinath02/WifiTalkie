@@ -46,6 +46,7 @@ import WtEngineModule, {
   type EngineMapImportResult,
   type EngineMapPrefs,
   type EngineBlobImportResult,
+  type EngineBlobItem,
   type EngineBlobStat,
   type EngineWifiInfo,
   type EnginePeerSnapshot,
@@ -120,6 +121,7 @@ export type {
   EngineMapImportResult,
   EngineMapPrefs,
   EngineBlobImportResult,
+  EngineBlobItem,
   EngineBlobStat,
   EngineWifiInfo,
   EnginePeerSnapshot,
@@ -969,6 +971,32 @@ export const nativeBlobs = {
       return (await WtEngineModule!.blobFinish(hash)) === true;
     } catch {
       return false;
+    }
+  },
+  /** Everything stored (ADR-068); null when it cannot be read. */
+  async list(): Promise<EngineBlobItem[] | null> {
+    if (typeof WtEngineModule?.blobList !== 'function') return null;
+    try {
+      return await WtEngineModule.blobList();
+    } catch {
+      return null;
+    }
+  },
+  async remove(hash: string): Promise<boolean> {
+    if (typeof WtEngineModule?.blobRemove !== 'function') return false;
+    try {
+      return (await WtEngineModule.blobRemove(hash)) === true;
+    } catch {
+      return false;
+    }
+  },
+  /** Deletes all files. Resolves to the number deleted. */
+  async clear(): Promise<number> {
+    if (typeof WtEngineModule?.blobClear !== 'function') return 0;
+    try {
+      return await WtEngineModule.blobClear();
+    } catch {
+      return 0;
     }
   },
   async importImage(uri: string, maxEdge = 1600, quality = 80): Promise<EngineBlobImportResult> {

@@ -189,7 +189,12 @@ export function ChatScreen() {
       >
         {item.isSelf ? null : <Text style={styles.author}>{authorLabel(item)}</Text>}
         {isFile ? (
-          <FileBubble text={item.text} isSelf={item.isSelf} authorPeerId={item.authorPeerId} />
+          <FileBubble
+            text={item.text}
+            isSelf={item.isSelf}
+            authorPeerId={item.authorPeerId}
+            claimedAt={item.claimedAt}
+          />
         ) : pin !== null ? (
           <Pressable
             onPress={() => navigation.navigate('Map', { focusLat: pin.lat, focusLon: pin.lon })}

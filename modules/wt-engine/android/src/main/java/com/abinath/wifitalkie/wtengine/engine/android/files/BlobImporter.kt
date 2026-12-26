@@ -138,6 +138,13 @@ object BlobImporter {
     return mapOf("ok" to true)
   }
 
+  /** Deletes every stored file and the copy made for the last share (ADR-068). */
+  fun clear(context: Context): Int {
+    File(context.cacheDir, SHARE_DIR).deleteRecursively()
+    val store = store(context)
+    return store.list().map { it.hash }.distinct().count { store.remove(it) }
+  }
+
   private fun fail(reason: String): Map<String, Any?> {
     // Reason code only: never the file name, URI or content.
     Log.w(TAG, "import failed: $reason")

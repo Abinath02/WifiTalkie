@@ -35,6 +35,7 @@ import type {
   EngineMapImportResult,
   EngineMapPrefs,
   EngineBlobImportResult,
+  EngineBlobItem,
   EngineBlobStat,
   EngineWifiInfo,
   WtEngineModuleEvents,
@@ -87,6 +88,9 @@ declare class WtEngineNativeModule extends NativeModule<WtEngineModuleEvents> {
   blobBegin(params: { hash: string; size: number }): Promise<boolean>;
   blobWrite(params: { hash: string; offset: number; hex: string }): Promise<boolean>;
   blobFinish(hash: string): Promise<boolean>;
+  blobList(): Promise<EngineBlobItem[] | null>;
+  blobRemove(hash: string): Promise<boolean>;
+  blobClear(): Promise<number>;
   blobImportImage(params: {
     uri: string;
     maxEdge: number;
