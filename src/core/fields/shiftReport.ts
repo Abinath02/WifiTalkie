@@ -3,6 +3,14 @@
  * chat log, so nobody has to remember it. Pure: the caller gives the messages and the time.
  */
 import { parseSosText, sosDisplayText } from '../sos/sosText';
+import {
+  HURT_END_TEXT,
+  casualtyText,
+  casualtyNow,
+  deriveCasualties,
+  openCasualties,
+  type Casualty,
+} from './casualties';
 import { dangerText, deriveDangers, openDangers, type Danger } from './dangers';
 import {
   deriveHeadcount,
@@ -11,7 +19,13 @@ import {
   type FieldStatus,
   type HeadcountState,
 } from './fieldStatus';
-import { cleanField, fieldDisplayText, formatClock, parseFieldText } from './fieldText';
+import {
+  cleanField,
+  conditionText,
+  fieldDisplayText,
+  formatClock,
+  parseFieldText,
+} from './fieldText';
 import { deriveJobs, jobText, openJobs, type Job } from './jobs';
 import { isLate } from './trips';
 
@@ -109,6 +123,33 @@ export function shiftReport(input: ShiftReportInput): string {
     jobIds.add(s.id);
     done.push(`${fieldDisplayText(m.text)} (${nameOf(m)}, ${clock(m.claimedAt)})`);
   }
+  const cards = deriveCasualties(messages, members);
+  const cardKey = (c: Casualty) => `${c.peerIdHex.toLowerCase()}:${c.id}`;
+  const knownCards = new Set(cards.map(cardKey));
+  const hurt = [
+    ...openCasualties([...cards, ...status.hurt.filter((c) => !knownCards.has(cardKey(c)))]),
+    ...cards
+      .filter((c) => c.closed !== null && c.closed.at >= fromSec)
+      .sort((a, b) => a.hurtAt - b.hurtAt),
+  ];
+  // Only what the next shift needs. The details of a hurt person stay on the card.
+  const hurtLine = (c: Casualty) => {
+    const state = c.closed === null ? conditionText(casualtyNow(c)) : '';
+    const end =
+      c.closed === null
+        ? `STILL HERE${state ? `: ${state}` : ''}`
+        : `${HURT_END_TEXT[c.closed.how]} ${clock(c.closed.at)}`;
+    return `${clock(c.hurtAt)} ${casualtyText(c)} (${c.name}; ${end})`;
+  };
+  // Written before the messages that were read: the closing message still names the person.
+  const cardIds = new Set(cards.map((c) => c.id));
+  const hurtBefore: string[] = [];
+  for (const m of during) {
+    const s = parseFieldText(m.text);
+    if (s?.kind !== 'hurtEnd' || cardIds.has(s.id)) continue;
+    cardIds.add(s.id);
+    hurtBefore.push(`${fieldDisplayText(m.text)} (${nameOf(m)}, ${clock(m.claimedAt)})`);
+  }
   const people = status.trips.reduce((n, t) => n + t.people, 0);
   // A finished roll call says nothing now, so count the last check-ins.
   const count = deriveHeadcount(
@@ -129,6 +170,10 @@ export function shiftReport(input: ShiftReportInput): string {
   return [
     'WifiTalkie shift report',
     `${clock(fromSec)} to ${clock(nowSec)}, made ${formatClock(nowSec, 0)}`,
+    ...section(`Hurt people: ${hurt.length + hurtBefore.length}`, [
+      ...hurt.map(hurtLine),
+      ...hurtBefore,
+    ]),
     ...section(`Open dangers: ${open.length}`, open.map(dangerLine)),
     ...section(`Dangers that are over: ${fixed.length}`, fixed),
     ...section(`Open jobs: ${todo.length}`, todo.map(jobLine)),

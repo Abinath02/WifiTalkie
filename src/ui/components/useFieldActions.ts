@@ -5,6 +5,7 @@ import {
   isLate,
   jobForSelf,
   tripBoard,
+  type Casualty,
   type Danger,
   type FieldMember,
   type Headcount,
@@ -26,6 +27,8 @@ export interface FieldActions {
   ownTrip: Trip | null;
   dangers: readonly Danger[];
   jobs: readonly Job[];
+  /** Hurt people the team looks after (ADR-070). */
+  hurt: readonly Casualty[];
   /** A job this person should answer now (ADR-067). */
   askedJob: Job | null;
   members: readonly FieldMember[];
@@ -105,6 +108,7 @@ export function useFieldActions(): FieldActions {
     ownTrip,
     dangers: status.dangers,
     jobs: status.jobs,
+    hurt: status.hurt,
     askedJob: !hasTeam || last?.state === 'off' ? null : jobForSelf(status.jobs, selfKey),
     members,
     prompt,

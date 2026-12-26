@@ -290,6 +290,28 @@ describe('FieldWatcher (ADR-061)', () => {
     expect(await t.watcher.report(8, '')).toContain('Job done: Fix pump · Shaft 2');
   });
 
+  it('writes a casualty card, keeps it and its checks after many messages (ADR-070)', async () => {
+    const t = setup();
+    const card = { what: 'Fell', place: 'Block B', who: '', injuries: '', minutesAgo: 5 };
+    const none = { awake: null, breathing: null, seen: '', did: '' };
+    expect(await t.watcher.reportHurt({ ...card, what: ' ' }, none)).toBe('Say what happened.');
+    expect(await t.watcher.reportHurt(card, none)).toBeNull();
+    const id = t.status()?.hurt[0].id ?? '';
+    expect(await t.watcher.checkHurt(id, none)).toMatch(/^Say how/);
+    expect(await t.watcher.checkHurt(id, { ...none, awake: 'V' })).toBeNull();
+    for (let i = 0; i < FIELD_DEEP_WINDOW + 5; i += 1) t.add(`m${i}`);
+    await t.watcher.refresh();
+    t.wait(FIELD_DEEP_EVERY_SEC + 1);
+    await t.watcher.refresh();
+    expect(t.status()?.hurt).toMatchObject([
+      { what: 'Fell', hurtAt: 700, checks: [{ awake: null }, { awake: 'V' }] },
+    ]);
+    expect(await t.watcher.closeHurt(id, 'handed')).toBeNull();
+    expect(t.status()?.hurt).toEqual([]);
+    expect(await t.watcher.closeHurt(id, 'handed')).toBe('That card is already closed.');
+    expect(await t.watcher.checkHurt(id, none)).toBe('That card is already closed.');
+  });
+
   it('reads only the time of the report, and says when that was too much', async () => {
     const t = setup();
     for (let i = 0; i < FIELD_WINDOW * 3; i += 1) t.add(`m${i}`);

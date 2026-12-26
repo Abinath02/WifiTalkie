@@ -1,3 +1,4 @@
+export * from './casualties';
 export * from './checkIns';
 export * from './dangers';
 export * from './fieldStatus';

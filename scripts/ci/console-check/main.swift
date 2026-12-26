@@ -1,6 +1,6 @@
 // Compiled together with WtEngineCore and run inside the iPhone simulator by check.sh: does the
 // console's HTTPS listener get its identity from an iOS keychain, also after the address changed?
-// Do counters stay in the keychain?
+// Do counters stay in the keychain? The console also takes and gives a file (check.sh, ADR-069).
 // Usage: console-check port certificate.der
 import Foundation
 
@@ -54,9 +54,14 @@ if again.int("a") != 65_535 || again.int("b") != nil { fail("the keychain lost a
 if KeychainSettings(service: "wt.other").int("a") != nil { fail("services share their counters") }
 
 private let queue = Queue()
+private let blobs = BlobStore(
+  dir: FileManager.default.temporaryDirectory.appendingPathComponent("console-check-\(UUID().uuidString)"))
 private let server = ConsoleServer(
   queue: queue, random: Random(), nowMs: { now }, pin: "000000", guardian: LoginGuard(now: { 0 }),
-  asset: { _ in Array("console over https".utf8) }, api: { _, _ in }, voice: { $0.close(code: 1_001) })
+  asset: { _ in Array("console over https".utf8) }, blobs: blobs,
+  store: { bytes, done in done(blobs.putBytes(bytes)) },
+  // In the app JS answers; here the check sees what JS would get.
+  api: { request, answer in answer(200, request.body ?? "") }, voice: { $0.close(code: 1_001) })
 private let listener = queue.raw.sync {
   NwConsoleListener(
     ip: "127.0.0.1", port: port, identity: identity, queue: queue.raw,

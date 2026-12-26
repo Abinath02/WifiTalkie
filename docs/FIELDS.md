@@ -35,24 +35,25 @@ The role is the one a person usually needs in the team. The answer to the job qu
 
 ## 3. What the app does for a field
 
-| Part                                                                                        | Where                                             |
-| ------------------------------------------------------------------------------------------- | ------------------------------------------------- |
-| First-time questions: place, job, noise, talk mode, working alone, charging, large button   | at the first start; again with Guide → Change     |
-| Switches set from the answers: noise filter, hands-free, man-down, battery saver (Android)  | Settings shows and changes them                   |
-| Site info: emergency number (tap to call), meeting point, hospital, notes, check-in time    | Guide → Today; admin and supervisors write it     |
-| Headcount and roll call: "I'm OK", "Need help", who has not answered                        | Guide → Today and the talk screen                 |
-| Check-in reminders: the person when it is due, leaders 10 minutes later, until "Off duty"   | the check-in time is part of the site info        |
-| In/out board: who is below, at sea or on a path, how many people, back by when, who is late | Guide → Today; reminders also with the app closed |
-| Danger board: what is dangerous, where, "Keep out" or "Take care", and who is there now     | Guide → Today; also when a trip there is planned  |
-| Job board: what is needed, where, now or when possible, and who is on it                    | Guide → Today; your own on the talk screen too    |
-| Shift report for leaders: dangers, jobs, who is out, SOS, notes for the next shift          | Guide → Today, share or copy                      |
-| All of this on a laptop at the base, with a bar for who needs help or is late               | Web console → Site                                |
-| Tools: lightning, daylight, heat, cold and wind; the field's own first                      | Guide → Tools                                     |
-| Checklist before the work, can be sent to the team                                          | Guide → Today                                     |
-| First aid cards, the field's own first                                                      | Guide → First aid                                 |
-| Survival tips and an SOS light (Morse, under two flashes a second)                          | Guide → Survive                                   |
-| Dangers, Wi-Fi limits, who does what                                                        | Guide → Notes                                     |
-| Quick messages; a tap fills the text field, it does not send                                | Chat                                              |
+| Part                                                                                          | Where                                                      |
+| --------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| First-time questions: place, job, noise, talk mode, working alone, charging, large button     | at the first start; again with Guide → Change              |
+| Switches set from the answers: noise filter, hands-free, man-down, battery saver (Android)    | Settings shows and changes them                            |
+| Site info: emergency number (tap to call), meeting point, hospital, notes, check-in time      | Guide → Today; admin and supervisors write it              |
+| Headcount and roll call: "I'm OK", "Need help", who has not answered                          | Guide → Today and the talk screen                          |
+| Check-in reminders: the person when it is due, leaders 10 minutes later, until "Off duty"     | the check-in time is part of the site info                 |
+| In/out board: who is below, at sea or on a path, how many people, back by when, who is late   | Guide → Today; reminders also with the app closed          |
+| Danger board: what is dangerous, where, "Keep out" or "Take care", and who is there now       | Guide → Today; also when a trip there is planned           |
+| Job board: what is needed, where, now or when possible, and who is on it                      | Guide → Today; your own on the talk screen too             |
+| Casualty card: what happened, reaction and breathing at each check, handover to the ambulance | Guide → First aid; while open on Today and the web console |
+| Shift report for leaders: dangers, jobs, who is out, SOS, notes for the next shift            | Guide → Today, share or copy                               |
+| All of this on a laptop at the base, with a bar for who needs help or is late                 | Web console → Site                                         |
+| Tools: lightning, daylight, heat, cold and wind; the field's own first                        | Guide → Tools                                              |
+| Checklist before the work, can be sent to the team                                            | Guide → Today                                              |
+| First aid cards, the field's own first                                                        | Guide → First aid                                          |
+| Survival tips and an SOS light (Morse, under two flashes a second)                            | Guide → Survive                                            |
+| Dangers, Wi-Fi limits, who does what                                                          | Guide → Notes                                              |
+| Quick messages; a tap fills the text field, it does not send                                  | Chat                                                       |
 
 Everything is inside the app and works without any network. The texts are in English only.
 
@@ -63,6 +64,8 @@ First aid cards name their source and link to it.
 **Pages that were read in full**
 
 - St John Ambulance (UK): CPR, recovery position, severe bleeding, fractures, spinal injury, electrocution, carbon monoxide, chemical burns, poisoning, drowning, anaphylaxis, choking, heatstroke
+- First Aid Training Cooperative (UK): [ATMIST handover](https://firstaidtrainingcooperative.co.uk/first-aid-acronyms-explained-atmist/), [reaction, ACVPU](https://firstaidtrainingcooperative.co.uk/acronyms-avpu/), [checks every 15 minutes or sooner](https://firstaidtrainingcooperative.co.uk/monitoring-vital-signs-in-a-casualty/). For the casualty card (ADR-070)
+- National Fire Chiefs Council (UK): [handover of a casualty](https://nfcc.org.uk/?p=12250). An ATMIST form holds nothing that identifies the person; the name is told by mouth
 - NHS (UK): burns, heat exhaustion and heatstroke, hypothermia, frostbite, altitude sickness, carbon monoxide
 - WHO: treatment of snake bites
 - US National Weather Service: lightning. US National Park Service: outdoor emergency plan
@@ -83,10 +86,10 @@ First aid cards name their source and link to it.
 - **Cold water**: the "1-10-1" rule is common but disputed, so the app does not use it.
 - **Snake bites**: no tight tourniquet (WHO), although many people still learn it.
 
-**General knowledge, not taken from a page that was read**: the checklists, the quick messages, the usual dangers of the danger board, the usual requests of the job board, the list of actors and what they do, most of the "main dangers" notes, the Wi-Fi reach figures, and the warning that normal phones are not explosion-proof.
+**General knowledge, not taken from a page that was read**: the checklists, the quick messages, the usual dangers of the danger board, the usual requests of the job board, the usual accidents of the casualty card, the list of actors and what they do, most of the "main dangers" notes, the Wi-Fi reach figures, and the warning that normal phones are not explosion-proof.
 
 ## 5. Before real use
 
-- A doctor or a trained first aider should read the first aid cards. **Nobody with medical training has checked them.**
+- A doctor or a trained first aider should read the first aid cards. **Nobody with medical training has checked them.** The same goes for the questions of the casualty card.
 - The person responsible for safety on a site should check the field's checklist and notes against the local rules.
 - The guide supports training. It does not replace it, and it says so above the first aid cards.

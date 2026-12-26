@@ -1,7 +1,11 @@
 import {
+  casualtyNow,
+  conditionText,
   dangersAt,
   formatClock,
+  isCheckDue,
   isLate,
+  type Casualty,
   type Danger,
   type Headcount,
   type HeadcountRow,
@@ -115,6 +119,19 @@ export function jobStateText(j: Job, you = false): string {
   return j.cannot.includes(p.peerIdHex.toLowerCase())
     ? `Nobody yet, ${nameOf(p)} cannot do it`
     : `For ${nameOf(p)}, no answer yet`;
+}
+
+export function hurtBoardTitle(hurt: readonly Casualty[]): string {
+  if (hurt.length === 0) return 'No hurt people reported';
+  return `${hurt.length} ${hurt.length === 1 ? 'person' : 'people'} hurt`;
+}
+
+/** "Awake and clear, breathing normally · checked 5 min ago" */
+export function hurtStateText(c: Casualty, nowSec: number): string {
+  const now = casualtyNow(c);
+  const state = conditionText(now) || 'Not checked for reaction and breathing';
+  const due = isCheckDue(c, nowSec) ? ', check again' : '';
+  return `${state} · checked ${formatAgo(now.at, nowSec)}${due}`;
 }
 
 /** "tel:" link for the emergency number, or null when it holds no number. */

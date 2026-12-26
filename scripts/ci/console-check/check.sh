@@ -30,4 +30,18 @@ openssl x509 -inform der -in "$out/cert.der" -out "$out/cert.pem"
 page="$(curl -sS --max-time 10 --cacert "$out/cert.pem" "https://127.0.0.1:$port/")"
 echo "$page"
 test "$page" = "console over https"
+
+# A file of 3 MB goes to the console and comes back the same, but only after the login.
+site="https://127.0.0.1:$port"
+ask() { curl -sS --max-time 20 --cacert "$out/cert.pem" -b "$out/cookies" -c "$out/cookies" "$@"; }
+{ printf '\377\330\377'; head -c 3000000 /dev/urandom; } > "$out/photo"
+test "$(ask -o /dev/null -w '%{http_code}' "$site/api/file?hash=$(printf '0%.0s' $(seq 64))")" = 401
+ask -H 'Content-Type: application/json' -d '{"pin":"000000"}' "$site/api/login"
+sent="$(ask -H 'Expect:' -H 'X-File-Meta: bWV0YQ' --data-binary "@$out/photo" "$site/api/file")"
+echo "$sent"
+hash="$(shasum -a 256 "$out/photo" | cut -c1-64)"
+test "$sent" = "{\"hash\":\"$hash\",\"size\":3000003,\"meta\":\"bWV0YQ\"}"
+test "$(ask -o "$out/back" -w '%{content_type}' "$site/api/file?hash=$hash")" = image/jpeg
+cmp "$out/photo" "$out/back"
+echo "file over https"
 kill %1 || true
