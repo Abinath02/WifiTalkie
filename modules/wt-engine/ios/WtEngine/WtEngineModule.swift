@@ -387,13 +387,7 @@ public final class WtEngineModule: Module {
     AsyncFunction("blobShare") { (params: [String: Any], promise: Promise) in
       let p = JsArgs(params)
       guard let hash = p.string("hash") else { return promise.resolve(Self.invalidParams) }
-      guard let copy = self.host.files.shareCopy(hash: hash, name: p.string("name") ?? "file") else {
-        return promise.resolve(JsValue.err("MISSING"))
-      }
-      DispatchQueue.main.async {
-        let shown = PhoneFeatures.share(copy, from: self.appContext?.utilities?.currentViewController())
-        promise.resolve(shown ? JsValue.ok : JsValue.err("SHARE_FAILED"))
-      }
+      self.share(self.host.files.shareCopy(hash: hash, name: p.string("name") ?? "file"), promise)
     }
 
     // Recorded talks (ADR-045).
@@ -425,7 +419,20 @@ public final class WtEngineModule: Module {
     }
 
     AsyncFunction("blackboxDelete") { (params: [String: Any], promise: Promise) in
-      self.engine.deleteBurst(JsArgs(params).string("id")) { promise.resolve($0) }
+      let id = JsArgs(params).string("id")
+      if id == nil { self.host.files.clearShareCopy() }
+      self.engine.deleteBurst(id) { promise.resolve($0) }
+    }
+
+    // One Ogg Opus file of the chosen recordings, in the given order (ADR-075).
+    AsyncFunction("blackboxShare") { (params: [String: Any], promise: Promise) in
+      let p = JsArgs(params)
+      let parts = p.maps("parts").compactMap { m in
+        m.string("id").map { ExportPart(id: $0, label: m.string("label") ?? "") }
+      }
+      if parts.isEmpty { return promise.resolve(Self.invalidParams) }
+      let name = p.string("name") ?? "recording.ogg"
+      self.share(self.host.files.shareRecordings(parts, from: self.engine.blackbox.store, name: name), promise)
     }
 
     // Map (ADR-046).
@@ -523,6 +530,15 @@ public final class WtEngineModule: Module {
   private func unsubscribeAll() {
     for u in unsubscribe { u() }
     unsubscribe = []
+  }
+
+  /// `copy` is nil when there was nothing to share.
+  private func share(_ copy: URL?, _ promise: Promise) {
+    guard let copy else { return promise.resolve(JsValue.err("MISSING")) }
+    DispatchQueue.main.async {
+      let shown = PhoneFeatures.share(copy, from: self.appContext?.utilities?.currentViewController())
+      promise.resolve(shown ? JsValue.ok : JsValue.err("SHARE_FAILED"))
+    }
   }
 
   private static func alert(_ params: [String: Any], _ post: (Int64, String, String) -> JsMap) -> JsMap {

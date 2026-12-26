@@ -1472,6 +1472,21 @@ export const nativeBlackbox = {
       return { ok: false, reason: 'PLAY_FAILED' };
     }
   },
+  /** Joins recordings in this order into one Ogg Opus file and opens the share sheet (ADR-075). */
+  async share(
+    parts: { id: string; label: string }[],
+    name: string
+  ): Promise<EngineNetActionResult> {
+    if (typeof WtEngineModule?.blackboxShare !== 'function') {
+      return { ok: false, reason: 'MODULE_UNAVAILABLE' };
+    }
+    try {
+      return await WtEngineModule.blackboxShare({ parts, name });
+    } catch {
+      log.error('blackboxShare threw');
+      return { ok: false, reason: 'SHARE_FAILED' };
+    }
+  },
   stop(): void {
     try {
       WtEngineModule?.blackboxStop?.();

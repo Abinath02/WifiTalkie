@@ -11,14 +11,20 @@ import {
 } from '../../services/engine';
 import { useMembersStore } from '../../state/useMembersStore';
 import { theme } from '../theme';
-import { blackboxRows, formatBlackboxUsage, formatClipDuration } from './blackboxView';
+import {
+  SHARE_MAX,
+  blackboxRows,
+  formatBlackboxUsage,
+  formatClipDuration,
+  shareRequest,
+} from './blackboxView';
 
 const { colors, spacing, radii, typography } = theme;
 const POLL_MS = 300;
 
 const IDLE: EngineBlackboxPlaybackState = { playingId: null, positionMs: 0, durationMs: 0 };
 
-/** Blackbox recording switch and the recordings list (ADR-045). */
+/** Blackbox recording switch and the recordings list (ADR-045), with sharing (ADR-075). */
 export function BlackboxSettings() {
   const [enabled, setEnabled] = useState(() => nativeBlackbox.getEnabled());
   const [error, setError] = useState<string | null>(null);
@@ -26,6 +32,9 @@ export function BlackboxSettings() {
   const [bursts, setBursts] = useState<EngineBlackboxBurst[]>([]);
   const [usage, setUsage] = useState<string | null>(null);
   const [playback, setPlayback] = useState<EngineBlackboxPlaybackState>(IDLE);
+  /** The recordings chosen to share; null while the list only plays. */
+  const [picked, setPicked] = useState<ReadonlySet<string> | null>(null);
+  const [sharing, setSharing] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const membersByShortId = useMembersStore((s) => s.byShortId);
 
@@ -70,6 +79,7 @@ export function BlackboxSettings() {
   };
 
   const openList = () => {
+    setError(null);
     setOpen(true);
     void refresh();
   };
@@ -77,10 +87,40 @@ export function BlackboxSettings() {
   const closeList = () => {
     nativeBlackbox.stop();
     setPlayback(IDLE);
+    setPicked(null);
     setOpen(false);
   };
 
+  const nameForShortId = (hex: string) => membersByShortId[hex.toLowerCase()]?.name ?? null;
+
+  const startPicking = () => {
+    nativeBlackbox.stop();
+    setPlayback(IDLE);
+    setError(null);
+    setPicked(new Set());
+  };
+
+  const share = async () => {
+    const request = picked === null ? null : shareRequest(bursts, picked, nameForShortId);
+    if (request === null || sharing) return;
+    setSharing(true);
+    const res = await nativeBlackbox.share(request.parts, request.name);
+    setSharing(false);
+    if (res.ok) {
+      setPicked(null);
+    } else {
+      setError('The recordings could not be shared.');
+      void refresh();
+    }
+  };
+
   const onRow = (id: string) => {
+    if (picked !== null) {
+      const next = new Set(picked);
+      if (!next.delete(id) && next.size < SHARE_MAX) next.add(id);
+      setPicked(next);
+      return;
+    }
     if (playback.playingId === id) {
       nativeBlackbox.stop();
       setPlayback(IDLE);
@@ -112,8 +152,20 @@ export function BlackboxSettings() {
 
   const rows = blackboxRows(bursts, {
     nowMs,
-    nameForShortId: (hex) => membersByShortId[hex.toLowerCase()]?.name ?? null,
+    nameForShortId,
   });
+
+  const action = (label: string, testID: string, onPress: () => void, disabled = false) => (
+    <Pressable
+      accessibilityRole="button"
+      disabled={disabled}
+      onPress={onPress}
+      style={({ pressed }) => [styles.button, (pressed || disabled) && styles.pressed]}
+      testID={testID}
+    >
+      <Text style={styles.buttonText}>{label}</Text>
+    </Pressable>
+  );
 
   return (
     <View style={styles.card} testID="blackbox-settings">
@@ -123,7 +175,8 @@ export function BlackboxSettings() {
           <Text style={styles.rowTitle}>Record talk</Text>
           <Text style={styles.desc}>
             Keeps every talk on your channels (yours and your team&apos;s) on this phone only, for 7
-            days or up to 64 MB. Older ones are removed first.
+            days or up to 64 MB. Older ones are removed first. Nobody else gets them unless you
+            share them.
           </Text>
         </View>
         <Switch
@@ -163,7 +216,15 @@ export function BlackboxSettings() {
                 <Ionicons name="close" size={24} color={colors.textPrimary} />
               </Pressable>
             </View>
-            {usage ? <Text style={styles.desc}>{usage}</Text> : null}
+            {picked !== null ? (
+              <Text style={styles.desc} testID="blackbox-share-note">
+                Choose what to share. It becomes one sound file with names and times in it. Whoever
+                gets the file can listen to it: ask the people you hear first, if your rules say so.
+              </Text>
+            ) : usage ? (
+              <Text style={styles.desc}>{usage}</Text>
+            ) : null}
+            {error ? <Text style={styles.error}>{error}</Text> : null}
             <FlatList
               data={rows}
               keyExtractor={(r) => r.id}
@@ -177,16 +238,30 @@ export function BlackboxSettings() {
               }
               renderItem={({ item }) => {
                 const playing = playback.playingId === item.id;
+                const on = picked?.has(item.id) === true;
                 return (
                   <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={`${playing ? 'Stop' : 'Play'} ${item.talker}`}
+                    accessibilityRole={picked === null ? 'button' : 'checkbox'}
+                    accessibilityState={picked === null ? undefined : { checked: on }}
+                    accessibilityLabel={
+                      picked === null
+                        ? `${playing ? 'Stop' : 'Play'} ${item.talker}`
+                        : `${item.talker}, ${item.detail}`
+                    }
                     onPress={() => onRow(item.id)}
                     style={({ pressed }) => [styles.item, pressed && styles.pressed]}
                     testID={`blackbox-row-${item.id}`}
                   >
                     <Ionicons
-                      name={playing ? 'stop-circle' : 'play-circle'}
+                      name={
+                        picked !== null
+                          ? on
+                            ? 'checkbox'
+                            : 'square-outline'
+                          : playing
+                            ? 'stop-circle'
+                            : 'play-circle'
+                      }
                       size={32}
                       color={item.isSelf ? colors.textSecondary : colors.accentCyan}
                     />
@@ -202,16 +277,34 @@ export function BlackboxSettings() {
                 );
               }}
             />
-            {rows.length > 0 ? (
-              <Pressable
-                accessibilityRole="button"
-                onPress={deleteAll}
-                style={({ pressed }) => [styles.button, styles.danger, pressed && styles.pressed]}
-                testID="blackbox-delete-all"
-              >
-                <Ionicons name="trash-outline" size={18} color={colors.dangerSos} />
-                <Text style={[styles.buttonText, styles.dangerText]}>Delete all</Text>
-              </Pressable>
+            {picked !== null ? (
+              <View style={styles.actions}>
+                {action('Cancel', 'blackbox-share-cancel', () => setPicked(null))}
+                {action(
+                  rows.length > SHARE_MAX ? `Last ${SHARE_MAX}` : 'All',
+                  'blackbox-share-all',
+                  () => setPicked(new Set(rows.slice(0, SHARE_MAX).map((r) => r.id)))
+                )}
+                {action(
+                  `Share (${picked.size})`,
+                  'blackbox-share-send',
+                  () => void share(),
+                  picked.size === 0 || sharing
+                )}
+              </View>
+            ) : rows.length > 0 ? (
+              <View style={styles.actions}>
+                {action('Share…', 'blackbox-share', startPicking)}
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={deleteAll}
+                  style={({ pressed }) => [styles.button, styles.danger, pressed && styles.pressed]}
+                  testID="blackbox-delete-all"
+                >
+                  <Ionicons name="trash-outline" size={18} color={colors.dangerSos} />
+                  <Text style={[styles.buttonText, styles.dangerText]}>Delete all</Text>
+                </Pressable>
+              </View>
             ) : null}
           </SafeAreaView>
         </Modal>
@@ -240,6 +333,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: spacing.xs,
     alignSelf: 'flex-start',
+    minHeight: 44,
     paddingVertical: spacing.xs,
     paddingHorizontal: spacing.sm,
     borderRadius: radii.md,
@@ -247,7 +341,14 @@ const styles = StyleSheet.create({
     borderColor: colors.border,
   },
   buttonText: { ...typography.body, color: colors.textPrimary },
-  pressed: { opacity: 0.8 },
+  pressed: { opacity: 0.6 },
+  actions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: spacing.sm,
+    marginTop: spacing.sm,
+  },
   sheet: { flex: 1, backgroundColor: colors.background, padding: spacing.lg },
   header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   list: { paddingVertical: spacing.sm, gap: spacing.xs },
@@ -261,6 +362,6 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surface,
   },
   itemText: { flex: 1 },
-  danger: { borderColor: colors.dangerSos, alignSelf: 'center', marginTop: spacing.sm },
+  danger: { borderColor: colors.dangerSos },
   dangerText: { color: colors.dangerSos },
 });

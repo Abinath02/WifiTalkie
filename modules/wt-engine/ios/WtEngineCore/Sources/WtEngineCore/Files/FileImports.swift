@@ -60,26 +60,44 @@ public final class FileImports: @unchecked Sendable {
     store.list().map { ["hash": $0.hash, "size": $0.size, "atMs": $0.atMs, "complete": $0.complete] }
   }
 
+  /// Deletes the copy made for the last share.
+  public func clearShareCopy() { try? FileManager.default.removeItem(at: shareDir) }
+
   /// Deletes every stored file and the copy made for the last share (ADR-068).
   public func clear() -> Int {
-    try? FileManager.default.removeItem(at: shareDir)
+    clearShareCopy()
     return Set(store.list().map(\.hash)).filter { store.remove($0) }.count
   }
 
   /// A copy under a readable name, because the stored file is named by its hash. The copy made
   /// for the previous share is removed.
   public func shareCopy(hash: String, name: String) -> URL? {
-    let fm = FileManager.default
     guard store.stat(hash).state == "complete", let src = store.completeFile(hash) else { return nil }
-    try? fm.removeItem(at: shareDir)
+    return shareCopy(name: name) {
+      try FileManager.default.copyItem(at: src, to: $0)
+      return true
+    }
+  }
+
+  /// The chosen recordings as one Ogg Opus file (ADR-075).
+  public func shareRecordings(_ parts: [ExportPart], from recordings: BlackboxStore, name: String) -> URL? {
+    shareCopy(name: name) { file in
+      guard FileManager.default.createFile(atPath: file.path, contents: nil) else { return false }
+      let handle = try FileHandle(forWritingTo: file)
+      defer { try? handle.close() }
+      return try BurstExport.write(parts, read: recordings.read, to: { try handle.write(contentsOf: Data($0)) })
+    }
+  }
+
+  private func shareCopy(name: String, _ write: (URL) throws -> Bool) -> URL? {
+    clearShareCopy()
     let copy = shareDir.appendingPathComponent(Self.safeName(name))
     do {
-      try fm.createDirectory(at: shareDir, withIntermediateDirectories: true)
-      try fm.copyItem(at: src, to: copy)
-    } catch {
-      return nil
-    }
-    return copy
+      try FileManager.default.createDirectory(at: shareDir, withIntermediateDirectories: true)
+      if try write(copy) { return copy }
+    } catch {}
+    clearShareCopy()
+    return nil
   }
 
   /// The name comes from a teammate, so it must not leave the folder it is put in.

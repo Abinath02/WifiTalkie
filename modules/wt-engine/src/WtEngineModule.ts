@@ -104,6 +104,10 @@ declare class WtEngineNativeModule extends NativeModule<WtEngineModuleEvents> {
   blackboxPlay(params: { id: string }): Promise<EngineNetActionResult>;
   blackboxStop(): boolean;
   blackboxPlaybackState(): EngineBlackboxPlaybackState;
+  blackboxShare(params: {
+    parts: { id: string; label: string }[];
+    name: string;
+  }): Promise<EngineNetActionResult>;
   blackboxDelete(params: {
     id?: string;
   }): Promise<{ ok: boolean; deleted?: number; reason?: string }>;
