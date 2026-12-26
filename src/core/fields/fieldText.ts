@@ -1,6 +1,6 @@
 /**
- * Field messages (ADR-061, ADR-063, ADR-065, ADR-067, ADR-070): roll call, check-in, site info,
- * trips, dangers, jobs and hurt people. Like SOS, files and pins they ride in the signed chat log as CHAT_TEXT: readable
+ * Field messages (ADR-061, ADR-063, ADR-065, ADR-067, ADR-070, ADR-071): roll call, check-in, site info,
+ * trips, dangers, jobs, hurt people and "everybody out". Like SOS, files and pins they ride in the signed chat log as CHAT_TEXT: readable
  * lines first, then a marker line that starts with U+2063, which the composer strips. An older app
  * shows the readable part.
  */
@@ -66,6 +66,9 @@ export type HurtEnd = 'handed' | 'well';
 
 export type FieldSignal =
   | { kind: 'roll'; id: string }
+  /** Everybody leaves now and answers like at a roll call. `why` and `meet` may be empty. */
+  | { kind: 'out'; id: string; why: string; meet: string }
+  | { kind: 'outEnd'; id: string }
   | { kind: 'rollEnd'; id: string }
   | { kind: 'checkIn'; state: CheckInState; rollId: string | null }
   | { kind: 'site'; site: SiteInfo }
@@ -209,6 +212,21 @@ export function encodeFieldText(sig: FieldSignal, nowSec?: number): string {
     return sig.kind === 'roll'
       ? `📋 Roll call: check in now\n${MARKER_PREFIX}roll:${sig.id}`
       : `📋 Roll call ended\n${MARKER_PREFIX}end:${sig.id}`;
+  }
+  if (sig.kind === 'out') {
+    if (!ROLL_ID_RE.test(sig.id)) throw new RangeError('bad evacuation');
+    const why = cleanField(sig.why, DANGER_WHAT_MAX);
+    const meet = cleanField(sig.meet, SITE_LIMITS.meetingPoint);
+    const human = [
+      `🚨 EVERYBODY OUT${why ? `: ${why}` : ' NOW'}`,
+      ...(meet ? [`Go to: ${meet}`] : []),
+    ];
+    const data = base64UrlEncode(utf8ToBytes(JSON.stringify([why, meet])));
+    return `${human.join('\n')}\n${MARKER_PREFIX}out:${sig.id}:${data}`;
+  }
+  if (sig.kind === 'outEnd') {
+    if (!ROLL_ID_RE.test(sig.id)) throw new RangeError('bad evacuation');
+    return `🚨 Evacuation ended. Go back only when your leader says so.\n${MARKER_PREFIX}outEnd:${sig.id}`;
   }
   if (sig.kind === 'checkIn') {
     if (sig.rollId !== null && !ROLL_ID_RE.test(sig.rollId))
@@ -375,6 +393,18 @@ export function parseFieldText(text: string): FieldSignal | null {
   }
   if (parts.length === 2 && (kind === 'roll' || kind === 'end') && ROLL_ID_RE.test(a)) {
     return { kind: kind === 'roll' ? 'roll' : 'rollEnd', id: a };
+  }
+  if (parts.length === 2 && kind === 'outEnd' && ROLL_ID_RE.test(a))
+    return { kind: 'outEnd', id: a };
+  if (parts.length === 3 && kind === 'out' && ROLL_ID_RE.test(a)) {
+    const v = parseArray(b, 2);
+    if (v === null || typeof v[0] !== 'string' || typeof v[1] !== 'string') return null;
+    return {
+      kind: 'out',
+      id: a,
+      why: cleanField(v[0], DANGER_WHAT_MAX),
+      meet: cleanField(v[1], SITE_LIMITS.meetingPoint),
+    };
   }
   if (parts.length === 3 && kind === 'in' && (a === 'ok' || a === 'help' || a === 'off')) {
     if (b !== '-' && !ROLL_ID_RE.test(b)) return null;

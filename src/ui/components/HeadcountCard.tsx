@@ -1,9 +1,8 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import type { HeadcountState } from '../../core/fields';
+import { evacuationText, type HeadcountState } from '../../core/fields';
 import { fieldWatcher } from '../../services/linkSyncInstance';
-import { useFieldStore } from '../../state/useFieldStore';
 import { theme } from '../theme';
 import { CheckInButtons, OffDutyButton } from './CheckInButtons';
 import { headcountRowText, headcountTitle } from './fieldView';
@@ -21,11 +20,11 @@ const STATE_COLOR: Record<HeadcountState, string> = {
   off: colors.textMuted,
 };
 
-/** Who is safe: check-ins, and a roll call that a leader starts (ADR-061). */
+/** Who is safe: check-ins, a roll call that a leader starts (ADR-061), or an evacuation (ADR-071). */
 export function HeadcountCard() {
   const actions = useFieldActions();
-  const roll = useFieldStore((s) => s.status.roll);
-  const { headcount, canLead, busy, nowSec, error, run } = actions;
+  const [ending, setEnding] = useState(false);
+  const { roll, headcount, canLead, busy, nowSec, error, run } = actions;
 
   if (!actions.hasTeam) {
     return (
@@ -37,11 +36,17 @@ export function HeadcountCard() {
       </View>
     );
   }
+  const out = roll !== null && roll.out !== null;
   return (
     <View style={styles.card} testID="headcount-card">
-      <Text style={styles.title}>{roll !== null ? 'Roll call' : 'Headcount'}</Text>
+      <Text style={[styles.title, out && styles.out]}>
+        {out ? '🚨 Everybody out' : roll !== null ? 'Roll call' : 'Headcount'}
+      </Text>
+      {out && evacuationText(roll) !== '' ? (
+        <Text style={styles.name}>{evacuationText(roll)}</Text>
+      ) : null}
       <Text style={styles.text} testID="headcount-summary">
-        {headcountTitle(headcount, roll !== null)}
+        {headcountTitle(headcount, roll !== null, out)}
         {roll !== null
           ? ` · started ${formatAgo(roll.startedAt, nowSec)} by ${roll.startedBy}`
           : ''}
@@ -55,11 +60,27 @@ export function HeadcountCard() {
             {r.isSelf ? `${r.name} (you)` : r.name}
           </Text>
           <Text style={[styles.state, { color: STATE_COLOR[r.state] }]}>
-            {headcountRowText(r, nowSec)}
+            {headcountRowText(r, nowSec, out)}
           </Text>
         </View>
       ))}
-      {canLead ? (
+      {out && actions.canEndEvacuation ? (
+        <Pressable
+          accessibilityRole="button"
+          disabled={busy}
+          onPress={() => {
+            setEnding(!ending);
+            if (ending) void run(() => fieldWatcher.endEvacuation());
+          }}
+          style={({ pressed }) => [styles.lead, (pressed || busy) && styles.pressed]}
+          testID="evacuation-end"
+        >
+          <Text style={[styles.leadText, ending && { color: colors.warningAmber }]}>
+            {ending ? 'Sure? Tap again' : 'End the evacuation'}
+          </Text>
+        </Pressable>
+      ) : null}
+      {canLead && !out ? (
         <Pressable
           accessibilityRole="button"
           disabled={busy}
@@ -91,6 +112,7 @@ const styles = StyleSheet.create({
     padding: spacing.md,
   },
   title: { ...typography.heading, color: colors.textPrimary },
+  out: { color: colors.dangerSos },
   text: { ...typography.body, color: colors.textSecondary, marginTop: spacing.xxs },
   row: { flexDirection: 'row', alignItems: 'center', marginTop: spacing.sm, gap: spacing.xs },
   dot: { width: 10, height: 10, borderRadius: radii.pill },

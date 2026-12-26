@@ -492,6 +492,19 @@ public final class WtEngineModule: Module {
       return true
     }
 
+    AsyncFunction("postEvacuationAlarm") { (params: [String: Any], promise: Promise) in
+      let p = JsArgs(params)
+      guard let title = p.string("title"), let text = p.string("text") else {
+        return promise.resolve(Self.invalidParams)
+      }
+      promise.resolve(self.engine.safety.postEvacuation(title: title, text: text))
+    }
+
+    Function("cancelEvacuationAlarm") { () -> Bool in
+      self.engine.safety.cancelEvacuation()
+      return true
+    }
+
     AsyncFunction("postMessageNotification") { (params: [String: Any], promise: Promise) in
       promise.resolve(Self.alert(params, self.engine.safety.postMessage))
     }

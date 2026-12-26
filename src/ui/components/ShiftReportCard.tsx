@@ -38,7 +38,7 @@ export function ShiftReportCard() {
     <View style={styles.card} testID="report-card">
       <Text style={styles.title}>Shift report</Text>
       <Text style={styles.text}>
-        Open dangers, who is still out, SOS and calls for help, for the next shift.
+        Open dangers, who is still out, SOS, evacuations and calls for help, for the next shift.
       </Text>
       <View style={styles.row}>
         {REPORT_HOURS.map((h) => (

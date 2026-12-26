@@ -19,6 +19,7 @@ import { useFieldProfile, useFieldStore } from '../../state/useFieldStore';
 import { useIdentityStore } from '../../state/useIdentityStore';
 import { CasualtyCard } from '../components/CasualtyCard';
 import { DangerCard } from '../components/DangerCard';
+import { EvacuateCard } from '../components/EvacuationCards';
 import { FieldTools } from '../components/FieldTools';
 import { HeadcountCard } from '../components/HeadcountCard';
 import { JobCard } from '../components/JobCard';
@@ -109,6 +110,7 @@ export function GuideScreen() {
             ) : null}
             <CasualtyCard onlyOpen />
             <HeadcountCard />
+            <EvacuateCard />
             <DangerCard />
             <JobCard />
             <TripBoardCard />

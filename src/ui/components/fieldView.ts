@@ -25,17 +25,40 @@ const STATE_TEXT: Record<HeadcountState, string> = {
   off: 'Off duty',
 };
 
-export function headcountRowText(row: HeadcountRow, nowSec: number): string {
-  const text = STATE_TEXT[row.state];
+export function headcountRowText(row: HeadcountRow, nowSec: number, out = false): string {
+  const text = [
+    out && row.state === 'ok' ? 'Out' : STATE_TEXT[row.state],
+    ...(row.place ? [row.place] : []),
+    ...((row.people ?? 1) > 1 ? [`${row.people} people`] : []),
+    ...(row.wasOff === true ? ['was off duty'] : []),
+  ].join(' · ');
   return row.at === null ? text : `${text} · ${formatAgo(row.at, nowSec)}`;
 }
 
-export function headcountTitle(h: Headcount, rollActive: boolean): string {
+export function headcountTitle(h: Headcount, rollActive: boolean, out = false): string {
   const total = h.rows.length;
   const help = h.help > 0 ? ` · ${h.help} ${h.help === 1 ? 'needs' : 'need'} help` : '';
+  if (out) return `${h.ok} of ${total} out${help}`;
   if (rollActive) return `${h.ok + h.help} of ${total} answered${help}`;
   const off = h.off > 0 ? ` · ${h.off} off duty` : '';
   return `${h.ok} of ${total} OK${h.open > 0 ? ` · ${h.open} late` : ''}${help}${off}`;
+}
+
+/** "Not out yet: Ravi (Shaft 2, 3 people), Mala". Those who were off duty are only counted. */
+export function notOutText(h: Headcount, max = 4): string {
+  const missing = h.rows.filter((r) => r.state === 'missing');
+  const here = missing.filter((r) => r.wasOff !== true);
+  const off = missing.length - here.length;
+  const names = here.slice(0, max).map((r) => {
+    const where = [
+      ...(r.place ? [r.place] : []),
+      ...((r.people ?? 1) > 1 ? [`${r.people} people`] : []),
+    ].join(', ');
+    return where === '' ? r.name : `${r.name} (${where})`;
+  });
+  if (here.length > max) names.push(`${here.length - max} more`);
+  if (off > 0) names.push(`${off} who ${off === 1 ? 'was' : 'were'} off duty`);
+  return names.length === 0 ? '' : `Not out yet: ${names.join(', ')}`;
 }
 
 /** What the talk screen asks this phone's user, if anything. */

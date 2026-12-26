@@ -2,14 +2,17 @@ import { MemberRole } from '../core/identity';
 import {
   casualtyText,
   dangerText,
+  canEndEvacuation,
   deriveFieldStatus,
   encodeFieldText,
+  evacuationAlarm,
   fieldReminders,
   jobText,
   parseFieldText,
   shiftReport,
   type CheckInState,
   type DangerLevel,
+  type EvacuationAlarm,
   type FieldMember,
   type FieldSignal,
   type FieldStatus,
@@ -46,6 +49,8 @@ export interface FieldWatcherDeps {
   online: () => boolean;
   /** Replaces the notifications the phone has planned (ADR-063, ADR-064). */
   onReminders: (reminders: Reminder[]) => void;
+  /** Everybody out (ADR-071): sounds until the person answers. Null stops it. */
+  onAlarm: (alarm: EvacuationAlarm | null) => void;
 }
 
 type TimelineFn = (
@@ -68,11 +73,14 @@ function stillNeeded(m: PublicTimelineMessage, status: FieldStatus): boolean {
   const s = parseFieldText(m.text);
   if (s === null) return false;
   if (s.kind === 'site') return m.claimedAt === status.site?.at;
+  const calls = status.roll?.out?.calls ?? [];
+  if (s.kind === 'out') return calls.some((c) => c.id === s.id);
   if (s.kind === 'roll') return s.id === status.roll?.id;
   if (s.kind === 'checkIn' || s.kind === 'tripEnd') {
     const last = status.lastCheckIn.get(m.authorPeerId.toLowerCase());
     if (last?.at === m.claimedAt) return true;
-    return s.kind === 'checkIn' && s.rollId !== null && s.rollId === status.roll?.id;
+    if (s.kind !== 'checkIn' || s.rollId === null) return false;
+    return s.rollId === status.roll?.id || calls.some((c) => c.id === s.rollId);
   }
   if (s.kind === 'danger') return status.dangers.some((d) => d.id === s.id);
   if (s.kind === 'job' || s.kind === 'jobMove') return status.jobs.some((j) => j.id === s.id);
@@ -92,6 +100,11 @@ export class FieldWatcher {
   /** What still counts from before the newest FIELD_WINDOW messages. */
   private older: { team: string; at: number; messages: PublicTimelineMessage[] } | null = null;
   private status: FieldStatus | null = null;
+  private members: FieldMember[] = [];
+  /** The evacuations this phone has sounded for. */
+  private readonly sounded = new Set<string>();
+  /** True at first: an alarm from before a restart may still sound. */
+  private sounding = true;
 
   public constructor(deps: FieldWatcherDeps) {
     this.deps = deps;
@@ -154,9 +167,33 @@ export class FieldWatcher {
     const now = this.deps.nowSec();
     const status = deriveFieldStatus(messages, members, now);
     this.status = status;
+    this.members = members;
     this.deps.onStatus(status, members);
     this.deps.onReminders(fieldReminders(status, members, now, this.deps.online()));
+    this.alarm(status, members);
     return status;
+  }
+
+  private alarm(status: FieldStatus, members: FieldMember[]): void {
+    const alarm = evacuationAlarm(status, members);
+    if (alarm === null) {
+      if (this.sounding) this.deps.onAlarm(null);
+      this.sounding = false;
+      return;
+    }
+    const calls = status.roll?.out?.calls ?? [];
+    // A second person who pressed it too is no new alarm.
+    const known = calls.some((c) => this.sounded.has(c.id));
+    for (const c of calls) this.sounded.add(c.id);
+    if (known) return;
+    this.sounding = true;
+    this.deps.onAlarm(alarm);
+  }
+
+  /** The person has seen it and is on the way: quiet, but the question stays open. */
+  public silence(): void {
+    if (this.sounding) this.deps.onAlarm(null);
+    this.sounding = false;
   }
 
   private async send(signal: FieldSignal): Promise<string | null> {
@@ -170,12 +207,36 @@ export class FieldWatcher {
 
   /** Each resolves null on success, else a message for the user. */
   public startRollCall(): Promise<string | null> {
+    if (this.status?.roll?.out)
+      return Promise.resolve('“Everybody out” is running. It counts everybody too.');
     return this.send({ kind: 'roll', id: this.deps.randomId() });
   }
 
   public endRollCall(): Promise<string | null> {
     const roll = this.status?.roll ?? null;
-    return roll === null ? Promise.resolve(null) : this.send({ kind: 'rollEnd', id: roll.id });
+    return roll === null || roll.out !== null
+      ? Promise.resolve(null)
+      : this.send({ kind: 'rollEnd', id: roll.id });
+  }
+
+  /** Sounds on every phone in reach, and later on the others while it runs. */
+  public startEvacuation(why: string, meet: string): Promise<string | null> {
+    if (this.status?.roll?.out) return Promise.resolve('It is already running.');
+    return this.send({ kind: 'out', id: this.deps.randomId(), why, meet });
+  }
+
+  /** Leaders end every call, others only their own. */
+  public async endEvacuation(): Promise<string | null> {
+    const roll = this.status?.roll ?? null;
+    if (roll === null || roll.out === null) return null;
+    if (!canEndEvacuation(roll, this.members)) return 'Only an admin or supervisor can end it.';
+    const self = this.members.find((m) => m.isSelf);
+    let error: string | null = null;
+    for (const c of roll.out.calls) {
+      if (self?.leads !== true && c.peer !== self?.peerIdHex.toLowerCase()) continue;
+      error = (await this.send({ kind: 'outEnd', id: c.id })) ?? error;
+    }
+    return error;
   }
 
   public checkIn(state: CheckInState): Promise<string | null> {

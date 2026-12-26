@@ -16,7 +16,9 @@ import {
   jobText,
   tripBoard,
   tripsAt,
+  canEndEvacuation,
   dangersAt,
+  evacuationText,
   keepOutAt,
   dangerText,
   type DangerLevel,
@@ -33,6 +35,7 @@ import {
   hurtStateText,
   jobBoardTitle,
   jobStateText,
+  notOutText,
   tripBoardTitle,
   tripRowText,
 } from '../ui/components/fieldView';
@@ -45,6 +48,8 @@ export interface ConsoleFieldSource {
     FieldWatcher,
     | 'startRollCall'
     | 'endRollCall'
+    | 'startEvacuation'
+    | 'endEvacuation'
     | 'checkIn'
     | 'reportDanger'
     | 'endDanger'
@@ -63,7 +68,10 @@ export interface ConsoleFieldState {
   canCheckIn: boolean;
   /** What somebody should look at now, the most urgent first. */
   attention: string[];
-  roll: { by: string; at: number } | null;
+  /** `out`: everybody must leave (ADR-071). */
+  roll: { by: string; at: number; out: { text: string; canEnd: boolean } | null } | null;
+  /** Where people meet, from the site info. */
+  meet: string;
   headcount: {
     title: string;
     rows: { name: string; isSelf: boolean; state: HeadcountState; text: string }[];
@@ -159,13 +167,21 @@ export function consoleFieldState(
   const named = (state: HeadcountState) =>
     people.filter((r) => r.state === state).map((r) => r.name);
   const attention: string[] = [];
+  const roll = status.roll;
+  if (roll?.out) {
+    const what = evacuationText(roll);
+    attention.push(`EVERYBODY OUT${what === '' ? '' : `: ${what}`}`);
+    const inside = notOutText({ ...count, rows: people });
+    if (inside !== '') attention.push(inside);
+  }
   const help = named('help');
   if (help.length > 0) attention.push(`Needs help: ${nameList(help)}`);
   if (status.hurt.length > 0) attention.push(`Hurt: ${nameList(status.hurt.map(casualtyText))}`);
   for (const t of board.trips.filter((x) => isLate(x, nowSec)))
     attention.push(`Not back yet: ${t.name}${t.place ? `, ${t.place}` : ''}`);
   const missing = named('missing');
-  if (missing.length > 0) attention.push(`No answer to the roll call: ${nameList(missing)}`);
+  if (missing.length > 0 && !roll?.out)
+    attention.push(`No answer to the roll call: ${nameList(missing)}`);
   const waiting = status.jobs.filter((j) => j.urgent && j.doers.length === 0);
   if (waiting.length > 0) attention.push(`Nobody does it yet: ${nameList(waiting.map(jobText))}`);
   const late = named('late');
@@ -185,14 +201,25 @@ export function consoleFieldState(
     canLead,
     canCheckIn: kind === 'laptop' && members.some((m) => m.isSelf),
     attention,
-    roll: status.roll === null ? null : { by: status.roll.startedBy, at: status.roll.startedAt },
+    roll:
+      roll === null
+        ? null
+        : {
+            by: roll.startedBy,
+            at: roll.startedAt,
+            out:
+              roll.out === null
+                ? null
+                : { text: evacuationText(roll), canEnd: canEndEvacuation(roll, members) },
+          },
+    meet: site?.meetingPoint ?? '',
     headcount: {
-      title: headcountTitle(count, status.roll !== null),
+      title: headcountTitle(count, roll !== null, roll?.out != null),
       rows: count.rows.map((r) => ({
         name: r.name,
         isSelf: r.isSelf,
         state: r.state,
-        text: headcountRowText(r, nowSec),
+        text: headcountRowText(r, nowSec, roll?.out != null),
       })),
     },
     trips: {
@@ -317,6 +344,10 @@ export async function consoleFieldAction(
       if (!canLead && !c.isSelf) return LEADERS_ONLY;
       return reply(await src.actions.closeHurt(c.id, body.do));
     }
+    case 'out':
+      return reply(await src.actions.startEvacuation(str('why'), str('meet')));
+    case 'outEnd':
+      return reply(await src.actions.endEvacuation());
     case 'roll':
       return canLead ? reply(await src.actions.startRollCall()) : LEADERS_ONLY;
     case 'rollEnd':

@@ -1,6 +1,7 @@
 export * from './casualties';
 export * from './checkIns';
 export * from './dangers';
+export * from './evacuation';
 export * from './fieldStatus';
 export * from './fieldText';
 export * from './firstAid';

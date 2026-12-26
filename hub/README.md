@@ -53,8 +53,11 @@ The **Site** tab (below the other parts on a wide screen) shows hurt people, ope
 is out, the headcount and the site info, as on the phones. A yellow bar on every tab names who is
 hurt, needs help, is not back or has not checked in, and which urgent job nobody does. Cards for hurt
 people are written on the phones; the laptop shows the handover text for the ambulance. Design notes:
-ADR-066, ADR-067, ADR-070.
+ADR-066, ADR-067, ADR-070, ADR-071.
 
+- **Everybody out** (press twice) sounds an alarm on every phone in reach until its person answers.
+  Anyone with the PIN can press it. The bar turns red and names who is not out yet, and where that
+  person went. The laptop itself makes no sound.
 - Anyone with the PIN can report a danger or ask for something. Choosing a person for a job, closing
   the jobs of others, roll calls, "Is back", closing the dangers of others,
   closing a card of a hurt person and the shift report need a hub that is an admin or supervisor in the team.

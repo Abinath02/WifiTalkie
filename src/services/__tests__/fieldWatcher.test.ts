@@ -1,4 +1,10 @@
-import { encodeFieldText, type FieldStatus, type Reminder, type SiteInfo } from '../../core/fields';
+import {
+  encodeFieldText,
+  type EvacuationAlarm,
+  type FieldStatus,
+  type Reminder,
+  type SiteInfo,
+} from '../../core/fields';
 import type { PublicMember, PublicTimelineMessage } from '../chat';
 import {
   FIELD_DEEP_EVERY_SEC,
@@ -13,6 +19,14 @@ const BOSS: PublicMember = {
   name: 'Boss',
   role: 2,
   isSelf: true,
+};
+const MATE: PublicMember = {
+  ...BOSS,
+  peerIdHex: 'bb'.repeat(32),
+  shortIdHex: 'bb'.repeat(8),
+  name: 'Mate',
+  role: 1,
+  isSelf: false,
 };
 const SITE: SiteInfo = {
   field: 'mine',
@@ -30,6 +44,7 @@ function setup() {
   let main: { roomId: number; teamId: string } | null | 'broken' = { roomId: 1, teamId: 't1' };
   let status: FieldStatus | null = null;
   let reminders: Reminder[] = [];
+  const alarms: (EvacuationAlarm | null)[] = [];
   const reads: number[] = [];
   let now = 1000;
   let online = true;
@@ -66,7 +81,7 @@ function setup() {
         },
       };
     },
-    members: async () => [BOSS],
+    members: async () => [BOSS, MATE],
     sendText: async (_room, text) =>
       text.includes('FAIL')
         ? { ok: false, error: { code: 'INVALID_TEXT', message: 'x' } }
@@ -80,6 +95,7 @@ function setup() {
     onReminders: (r) => {
       reminders = r;
     },
+    onAlarm: (a) => alarms.push(a),
   });
   return {
     watcher,
@@ -87,6 +103,12 @@ function setup() {
     reads,
     status: () => status as FieldStatus | null,
     reminders: () => reminders,
+    alarms,
+    /** A message of somebody else. */
+    addFrom: (peer: string, text: string) => {
+      const m = add(text);
+      log = [{ ...m, authorPeerId: peer, authorName: 'Mate', isSelf: false }, ...log.slice(1)];
+    },
     wait: (sec: number) => {
       now += sec;
     },
@@ -288,6 +310,45 @@ describe('FieldWatcher (ADR-061)', () => {
     expect(t.status()?.jobs).toEqual([]);
     expect(await t.watcher.moveJob(id, 'done')).toBe('That job is already closed.');
     expect(await t.watcher.report(8, '')).toContain('Job done: Fix pump · Shaft 2');
+  });
+
+  it('sounds once for an evacuation, until it is answered or over (ADR-071)', async () => {
+    const t = setup();
+    await t.watcher.refresh();
+    // What an earlier run of the app left behind goes at the start, once.
+    expect(t.alarms).toEqual([null]);
+    await t.watcher.refresh();
+    expect(t.alarms).toHaveLength(1);
+    const out = (id: string) => encodeFieldText({ kind: 'out', id, why: 'Gas', meet: '' });
+    t.addFrom(MATE.peerIdHex, out('0000000b'));
+    await t.watcher.refresh();
+    expect(t.alarms[1]?.title).toBe('EVERYBODY OUT: Gas');
+    t.addFrom(MATE.peerIdHex, out('0000000c'));
+    await t.watcher.refresh();
+    expect(t.alarms).toHaveLength(2);
+    t.watcher.silence();
+    await t.watcher.refresh();
+    expect(t.alarms.slice(2)).toEqual([null]);
+    expect(await t.watcher.startRollCall()).toMatch(/is running/);
+    expect(await t.watcher.startEvacuation('', '')).toBe('It is already running.');
+    expect(await t.watcher.endRollCall()).toBeNull();
+    for (let i = 0; i < FIELD_DEEP_WINDOW + 5; i += 1) t.add(`m${i}`);
+    await t.watcher.refresh();
+    t.wait(FIELD_DEEP_EVERY_SEC + 1);
+    await t.watcher.refresh();
+    expect(t.status()?.roll?.out?.calls).toHaveLength(2);
+    expect(await t.watcher.checkIn('ok')).toBeNull();
+    expect(t.status()?.roll?.answers.size).toBe(1);
+    expect(await t.watcher.endEvacuation()).toBeNull();
+    expect(t.status()?.roll).toBeNull();
+    expect(await t.watcher.endEvacuation()).toBeNull();
+  });
+
+  it('the caller hears no siren', async () => {
+    const t = setup();
+    expect(await t.watcher.startEvacuation('Fire', 'Gate')).toBeNull();
+    expect(t.status()?.roll?.out).toMatchObject({ why: 'Fire', meet: 'Gate' });
+    expect(t.alarms).toEqual([null]);
   });
 
   it('writes a casualty card, keeps it and its checks after many messages (ADR-070)', async () => {

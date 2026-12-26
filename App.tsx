@@ -9,6 +9,7 @@ import { startPhoneConsole } from './src/services/phoneConsoleInstance';
 import { startAccounts, useAccountStore } from './src/state/useAccountStore';
 import { startEngineEvents } from './src/state/useEngineStore';
 import { useFieldStore } from './src/state/useFieldStore';
+import { EvacuationAlert } from './src/ui/components/EvacuationCards';
 import { AppNavigator } from './src/ui/navigation/AppNavigator';
 import { AdminScreen } from './src/ui/screens/AdminScreen';
 import { LoginScreen } from './src/ui/screens/LoginScreen';
@@ -65,6 +66,8 @@ export default function App() {
           ) : null}
         </>
       )}
+      {/* Also over the login page, where SOS works too. */}
+      {loaded && gate !== 'loading' ? <EvacuationAlert /> : null}
     </SafeAreaProvider>
   );
 }

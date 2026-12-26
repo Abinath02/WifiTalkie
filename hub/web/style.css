@@ -623,6 +623,11 @@ h3 {
   margin: 0;
 }
 
+.danger-btn {
+  background: #b91c1c;
+  color: #fff;
+}
+
 .attention {
   display: block;
   width: 100%;
@@ -632,6 +637,12 @@ h3 {
   color: #221a00;
   text-align: left;
   white-space: normal;
+}
+
+.attention.alarm {
+  background: #b91c1c;
+  color: #fff;
+  font-weight: 700;
 }
 
 .site-panel {

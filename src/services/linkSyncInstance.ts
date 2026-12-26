@@ -13,12 +13,14 @@ import { useSosStore } from '../state/useSosStore';
 import { chatService } from './chat';
 import {
   cancelMessageNotifications,
+  cancelEvacuationAlarm,
   cancelSosAlarm,
   devEnginePttDown,
   devEnginePttUp,
   getEngineStatus,
   nativeBlobs,
   postMessageNotification,
+  postEvacuationAlarm,
   postSosAlarm,
   setReminders,
   safetyImOk,
@@ -218,6 +220,7 @@ export const fieldWatcher = new FieldWatcher({
   onStatus: (status, members) => useFieldStore.getState().setStatus(status, members),
   online: () => getEngineStatus().state === 'RUNNING',
   onReminders: (reminders) => void setReminders(reminders),
+  onAlarm: (alarm) => (alarm === null ? cancelEvacuationAlarm() : void postEvacuationAlarm(alarm)),
 });
 
 function startField(): void {

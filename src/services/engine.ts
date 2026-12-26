@@ -1089,6 +1089,31 @@ export async function postSosAlarm(params: {
   }
 }
 
+/** "Everybody out" (ADR-071): sounds again and again until it is cancelled. */
+export async function postEvacuationAlarm(params: {
+  title: string;
+  text: string;
+}): Promise<EngineNetActionResult> {
+  if (!WtEngineModule || typeof WtEngineModule.postEvacuationAlarm !== 'function') {
+    return { ok: false, reason: 'MODULE_UNAVAILABLE' };
+  }
+  try {
+    return await WtEngineModule.postEvacuationAlarm(params);
+  } catch {
+    log.error('postEvacuationAlarm threw');
+    return { ok: false, reason: 'NOTIFY_FAILED' };
+  }
+}
+
+export function cancelEvacuationAlarm(): void {
+  if (!WtEngineModule || typeof WtEngineModule.cancelEvacuationAlarm !== 'function') return;
+  try {
+    WtEngineModule.cancelEvacuationAlarm();
+  } catch {
+    log.error('cancelEvacuationAlarm threw');
+  }
+}
+
 export function cancelSosAlarm(key: number): void {
   if (!WtEngineModule || typeof WtEngineModule.cancelSosAlarm !== 'function') return;
   try {

@@ -43,6 +43,7 @@ The role is the one a person usually needs in the team. The answer to the job qu
 | Headcount and roll call: "I'm OK", "Need help", who has not answered                          | Guide → Today and the talk screen                          |
 | Check-in reminders: the person when it is due, leaders 10 minutes later, until "Off duty"     | the check-in time is part of the site info                 |
 | In/out board: who is below, at sea or on a path, how many people, back by when, who is late   | Guide → Today; reminders also with the app closed          |
+| "Everybody out": an alarm on every phone until its person answers, and who is not out yet     | Guide → Today; then over the whole app; Web console → Site |
 | Danger board: what is dangerous, where, "Keep out" or "Take care", and who is there now       | Guide → Today; also when a trip there is planned           |
 | Job board: what is needed, where, now or when possible, and who is on it                      | Guide → Today; your own on the talk screen too             |
 | Casualty card: what happened, reaction and breathing at each check, handover to the ambulance | Guide → First aid; while open on Today and the web console |

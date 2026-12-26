@@ -1,4 +1,4 @@
-import { fieldDisplayText } from '../core/fields';
+import { fieldDisplayText, parseFieldText } from '../core/fields';
 import { fileDisplayText } from '../core/files';
 import { pinDisplayText } from '../core/geo';
 import { parseSosText } from '../core/sos';
@@ -113,8 +113,12 @@ export class MessageNotifier {
     const gen = this.generation;
     for (const roomId of await this.deps.roomIds()) {
       const fresh = (await this.deps.latest(roomId)).filter(
-        // SOS has its own alarm (ADR-042).
-        (m) => !m.isSelf && !this.seen.has(m.entryHashPrefix) && parseSosText(m.text) === null
+        // SOS and "everybody out" have their own alarm (ADR-042, ADR-071).
+        (m) =>
+          !m.isSelf &&
+          !this.seen.has(m.entryHashPrefix) &&
+          parseSosText(m.text) === null &&
+          parseFieldText(m.text)?.kind !== 'out'
       );
       if (gen !== this.generation || !this.background) return;
       if (fresh.length === 0) continue;

@@ -185,6 +185,7 @@ export class Hub {
       online: () => !this.stopped,
       // The browser shows who is late; a laptop plans no notifications.
       onReminders: () => undefined,
+      onAlarm: () => undefined,
     });
     this.files = new FileStore(join(cfg.dataDir, 'files'));
     this.transfer = new FileTransferService({ link: this.link, store: this.files });

@@ -221,7 +221,9 @@ describe('shift report', () => {
     expect(text).toContain('Still out: 3 people\n- Ravi · Shaft 2, 3 people, back by 17:59 (LATE)');
     expect(text).toContain('- Need help: Kumar (08:01)');
     expect(text).toContain('- Never checked in: Ravi');
-    expect(text).toContain('SOS and calls for help: 2\n- 08:00 Ravi: 🆘 SOS: Fall detected\n');
+    expect(text).toContain(
+      'SOS, calls for help and evacuations: 2\n- 08:00 Ravi: 🆘 SOS: Fall detected\n'
+    );
     expect(text).toContain('Trips: 1. Roll calls: 1.');
     expect(text).toContain('Notes for the next shift\nPump 4 is off.\nCall the office.');
     expect(text).not.toContain('\u2063');

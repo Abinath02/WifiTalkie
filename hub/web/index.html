@@ -235,6 +235,28 @@
                 <p id="roll-status" class="warn hidden"></p>
                 <div id="people-actions" class="chips-row"></div>
                 <ul id="people-list" class="roster"></ul>
+                <form id="out-form" class="stack">
+                  <h3>Everybody out</h3>
+                  <input
+                    id="out-why"
+                    maxlength="80"
+                    placeholder="Why? May be empty"
+                    aria-label="Why"
+                  />
+                  <input
+                    id="out-meet"
+                    maxlength="60"
+                    placeholder="Where to meet"
+                    aria-label="Where to meet"
+                  />
+                  <div class="row">
+                    <button id="out-send" type="submit" class="danger-btn">Everybody out</button>
+                  </div>
+                  <p class="muted small">
+                    Sounds an alarm on every phone in reach. It does not replace the alarm of the
+                    site.
+                  </p>
+                </form>
               </div>
             </div>
             <div id="report-box" class="report hidden">

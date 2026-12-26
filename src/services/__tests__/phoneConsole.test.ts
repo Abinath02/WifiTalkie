@@ -94,6 +94,8 @@ function source(over: Partial<ConsoleSource> = {}) {
       actions: {
         startRollCall: async () => null,
         endRollCall: async () => null,
+        startEvacuation: async () => null,
+        endEvacuation: async () => null,
         checkIn: async () => null,
         reportDanger: async (what) => (what === '' ? 'Say what is dangerous.' : null),
         endDanger: async () => null,

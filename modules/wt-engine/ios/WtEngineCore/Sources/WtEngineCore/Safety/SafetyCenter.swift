@@ -36,6 +36,9 @@ public final class SafetyCenter: @unchecked Sendable {
   private static let prealarmId = "wt.prealarm"
   private static let sosIds: Int64 = 100
   private static let messageIds: Int64 = 1_000
+  /// "Everybody out" comes again this often: iOS has no sound that repeats by itself.
+  private static let evacuationEveryMs: Int64 = 30_000
+  private static let evacuationTimes: Int64 = 20
   private static let remindersKey = "wt.reminders"
   private static let remindersMax = 32
   private static let remindersShownKey = "wt.reminders.shown"
@@ -165,6 +168,26 @@ public final class SafetyCenter: @unchecked Sendable {
   }
 
   public func cancelSos(key: Int64) { alerts.remove([Self.id("sos", key, Self.sosIds)]) }
+
+  /// "Everybody out" (ADR-071): now, then again until cancelled, ten minutes at most. iOS shows the
+  /// planned ones also while the app sleeps.
+  public func postEvacuation(title: String, text: String) -> JsMap {
+    cancelEvacuation()
+    queue.post { [self] in siren() }
+    let title = String(title.prefix(100))
+    let text = String(text.prefix(300))
+    guard alerts.post(id: Self.evacuationId(0), kind: .alarm, title: title, text: text) else {
+      return JsValue.err("NOTIFICATIONS_OFF")
+    }
+    for n in 1...Self.evacuationTimes {
+      _ = alerts.schedule(id: Self.evacuationId(n), inMs: n * Self.evacuationEveryMs, title: title, text: text)
+    }
+    return JsValue.ok
+  }
+
+  public func cancelEvacuation() { alerts.remove((0...Self.evacuationTimes).map(Self.evacuationId)) }
+
+  private static func evacuationId(_ n: Int64) -> String { "wt.out.\(n)" }
 
   public func postMessage(key: Int64, title: String, text: String) -> JsMap {
     let ok = alerts.post(

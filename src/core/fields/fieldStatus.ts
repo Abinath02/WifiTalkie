@@ -28,8 +28,18 @@ export interface CheckIn {
   at: number;
 }
 
+/** "Everybody out" (ADR-071). Two people may have pressed at the same time. */
+export interface Evacuation {
+  why: string;
+  meet: string;
+  /** Who called it, lower-case peer ids, the first call first. */
+  calls: readonly { id: string; peer: string }[];
+}
+
 export interface RollCall {
   id: string;
+  /** Not null: this is no drill of names, everybody leaves now. */
+  out: Evacuation | null;
   startedBy: string;
   startedAt: number;
   answers: ReadonlyMap<string, CheckIn>;
@@ -79,7 +89,10 @@ export function deriveFieldStatus(
   nowSec: number
 ): FieldStatus {
   const leaders = new Set(members.filter((m) => m.leads).map((m) => m.peerIdHex.toLowerCase()));
+  const team = new Set(members.map((m) => m.peerIdHex.toLowerCase()));
   const ended = new Set<string>();
+  const outs: { m: FieldMessageLike; s: Extract<FieldSignal, { kind: 'out' }> }[] = [];
+  const outEnds: { id: string; by: string }[] = [];
   const checkIns: { m: FieldMessageLike; s: Extract<FieldSignal, { kind: 'checkIn' }> }[] = [];
   const backs: FieldMessageLike[] = [];
   let roll: { m: FieldMessageLike; id: string } | null = null;
@@ -90,6 +103,15 @@ export function deriveFieldStatus(
     if (s === null) continue;
     if (s.kind === 'checkIn') {
       checkIns.push({ m, s });
+      continue;
+    }
+    if (s.kind === 'out') {
+      // Like a fire alarm: anybody in the team may press it.
+      if (team.has(m.authorPeerId.toLowerCase())) outs.push({ m, s });
+      continue;
+    }
+    if (s.kind === 'outEnd') {
+      outEnds.push({ id: s.id, by: m.authorPeerId.toLowerCase() });
       continue;
     }
     if (s.kind === 'tripEnd') {
@@ -110,6 +132,18 @@ export function deriveFieldStatus(
     roll !== null && !ended.has(roll.id) && nowSec - roll.m.claimedAt <= ROLL_MAX_AGE_SEC
       ? roll
       : null;
+  const calls = outs
+    .filter(({ m, s }) => {
+      if (nowSec - m.claimedAt > ROLL_MAX_AGE_SEC) return false;
+      const caller = m.authorPeerId.toLowerCase();
+      return !outEnds.some((e) => e.id === s.id && (e.by === caller || leaders.has(e.by)));
+    })
+    .sort((a, b) => a.m.claimedAt - b.m.claimedAt || a.s.id.localeCompare(b.s.id));
+  // It goes before a roll call, whichever is newer.
+  const out = calls.length === 0 ? null : calls[0];
+  const rollIds = new Set(
+    out !== null ? calls.map((c) => c.s.id) : active !== null ? [active.id] : []
+  );
   const last = new Map<string, FieldMessageLike & { state: CheckInState }>();
   const answers = new Map<string, FieldMessageLike & { state: CheckInState }>();
   const keepNewest = (
@@ -121,31 +155,46 @@ export function deriveFieldStatus(
     const prev = map.get(key);
     if (prev === undefined || newerThan(m, prev)) map.set(key, { ...m, state });
   };
-  // Whoever starts a roll call is clearly there.
+  // Whoever starts a roll call is clearly there. Whoever says "everybody out" may still be inside.
   if (active !== null) {
     keepNewest(last, active.m, 'ok');
-    keepNewest(answers, active.m, 'ok');
+    if (out === null) keepNewest(answers, active.m, 'ok');
   }
   for (const m of backs) keepNewest(last, m, 'ok');
   for (const { m, s } of checkIns) {
     keepNewest(last, m, s.state);
     // Leaving is no answer to "is everybody safe?".
-    if (active !== null && s.rollId === active.id && s.state !== 'off')
+    if (s.rollId !== null && rollIds.has(s.rollId) && s.state !== 'off')
       keepNewest(answers, m, s.state);
   }
   const toCheckIns = (map: Map<string, FieldMessageLike & { state: CheckInState }>) =>
     new Map(Array.from(map, ([k, v]) => [k, { state: v.state, at: v.claimedAt }] as const));
 
+  const by = (m: FieldMessageLike) => m.authorName ?? m.authorPeerId.slice(0, 8);
   return {
     roll:
-      active === null
-        ? null
-        : {
-            id: active.id,
-            startedBy: active.m.authorName ?? active.m.authorPeerId.slice(0, 8),
-            startedAt: active.m.claimedAt,
+      out !== null
+        ? {
+            id: out.s.id,
+            out: {
+              // The later call may know more.
+              why: calls.find((c) => c.s.why !== '')?.s.why ?? '',
+              meet: calls.find((c) => c.s.meet !== '')?.s.meet ?? '',
+              calls: calls.map((c) => ({ id: c.s.id, peer: c.m.authorPeerId.toLowerCase() })),
+            },
+            startedBy: by(out.m),
+            startedAt: out.m.claimedAt,
             answers: toCheckIns(answers),
-          },
+          }
+        : active === null
+          ? null
+          : {
+              id: active.id,
+              out: null,
+              startedBy: active.m.authorName ?? active.m.authorPeerId.slice(0, 8),
+              startedAt: active.m.claimedAt,
+              answers: toCheckIns(answers),
+            },
     lastCheckIn: toCheckIns(last),
     site:
       site === null
@@ -170,6 +219,11 @@ export interface HeadcountRow {
   isSelf: boolean;
   state: HeadcountState;
   at: number | null;
+  /** While everybody must get out: where a person without an answer went, from the in/out board. */
+  place?: string;
+  people?: number;
+  /** Without an answer, but was off duty: probably not here. */
+  wasOff?: boolean;
 }
 
 export interface Headcount {
@@ -211,9 +265,31 @@ export function deriveHeadcount(
     else if (status.roll === null && checkInMin > 0 && nowSec - c.at > checkInMin * 60)
       state = 'late';
     else state = 'ok';
-    return { peerIdHex: m.peerIdHex, name: m.name, isSelf: m.isSelf, state, at: c?.at ?? null };
+    const row = {
+      peerIdHex: m.peerIdHex,
+      name: m.name,
+      isSelf: m.isSelf,
+      state,
+      at: c?.at ?? null,
+    };
+    const calls = status.roll?.out?.calls;
+    if (state !== 'missing' || calls === undefined) return row;
+    const trip = status.trips.find((t) => t.peerIdHex.toLowerCase() === key);
+    return trip === undefined
+      ? {
+          ...row,
+          // Whoever called it is here, whatever they said before.
+          wasOff:
+            status.lastCheckIn.get(key)?.state === 'off' && !calls.some((x) => x.peer === key),
+        }
+      : { ...row, place: trip.place, people: trip.people };
   });
-  rows.sort((a, b) => ORDER[a.state] - ORDER[b.state] || a.name.localeCompare(b.name));
+  rows.sort(
+    (a, b) =>
+      ORDER[a.state] - ORDER[b.state] ||
+      Number(a.wasOff === true) - Number(b.wasOff === true) ||
+      a.name.localeCompare(b.name)
+  );
   return {
     rows,
     ok: rows.filter((r) => r.state === 'ok').length,

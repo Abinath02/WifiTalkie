@@ -67,7 +67,10 @@ export function shiftReport(input: ShiftReportInput): string {
       continue;
     }
     const s = parseFieldText(m.text);
-    if (s?.kind === 'checkIn' && s.state === 'help')
+    if (
+      (s?.kind === 'checkIn' && s.state === 'help') ||
+      (s?.kind === 'out' && names.has(m.authorPeerId.toLowerCase()))
+    )
       alarms.push(`${clock(m.claimedAt)} ${nameOf(m)}: ${fieldDisplayText(m.text)}`);
     else if (s?.kind === 'trip') trips.add(`${m.authorPeerId.toLowerCase()}:${s.id}`);
     else if (s?.kind === 'roll' && leaders.has(m.authorPeerId.toLowerCase())) rolls += 1;
@@ -192,7 +195,7 @@ export function shiftReport(input: ShiftReportInput): string {
       ...group('Never checked in', never),
       ...group('Off duty', named('off')),
     ]),
-    ...section(`SOS and calls for help: ${alarms.length}`, alarms),
+    ...section(`SOS, calls for help and evacuations: ${alarms.length}`, alarms),
     '',
     `Trips: ${trips.size}. Roll calls: ${rolls}.`,
     ...(note === '' ? [] : ['', 'Notes for the next shift', note]),
