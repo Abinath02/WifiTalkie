@@ -27,6 +27,7 @@ import { KeyboardSpace } from '../components/KeyboardSpace';
 import { ShiftReportCard } from '../components/ShiftReportCard';
 import { SiteInfoCard } from '../components/SiteInfoCard';
 import { SosLight } from '../components/SosLight';
+import { SupplyCard } from '../components/SupplyCard';
 import { TripBoardCard } from '../components/TripBoardCard';
 import { theme } from '../theme';
 
@@ -113,6 +114,7 @@ export function GuideScreen() {
             <EvacuateCard />
             <DangerCard />
             <JobCard />
+            <SupplyCard />
             <TripBoardCard />
             <SiteInfoCard />
             <Checklist profile={profile} />

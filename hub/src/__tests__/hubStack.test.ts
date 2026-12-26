@@ -170,6 +170,16 @@ describe('hub stack', () => {
     expect(await admin.fieldAction({ do: 'jobDone', id: water.id })).toEqual({ ok: true });
     await waitFor(() => member.fieldState().jobs.rows.length === 1);
 
+    // Supplies (ADR-074): written by one side, changed by the other.
+    const fuel = { do: 'supply', id: '', what: 'Fuel', place: 'Gate', amount: '20 l', level: 'ok' };
+    expect(await member.fieldAction(fuel)).toEqual({ ok: true });
+    const seen = await waitFor(() => admin.fieldState().supplies.rows[0]);
+    expect(await admin.fieldAction({ ...fuel, id: seen.id, level: 'out' })).toEqual({ ok: true });
+    const empty = await waitFor(() =>
+      member.fieldState().supplies.rows.find((s) => s.level === 'out')
+    );
+    expect(empty).toMatchObject({ id: seen.id, what: 'Fuel', amount: '' });
+
     const st = await member.consoleState();
     expect(st.hub.status).toBe('member');
     expect(st.hub.teamName).toBe('Test Team');

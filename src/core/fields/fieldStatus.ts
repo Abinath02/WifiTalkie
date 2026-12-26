@@ -1,6 +1,7 @@
 import { EMPTY_CASUALTIES, deriveCasualties, openCasualties, type Casualty } from './casualties';
 import { EMPTY_DANGERS, deriveDangers, openDangers, type Danger } from './dangers';
 import { EMPTY_JOBS, deriveJobs, openJobs, type Job } from './jobs';
+import { EMPTY_SUPPLIES, deriveSupplies, type Supply } from './supplies';
 import { EMPTY_TRIPS, deriveTrips, type Trip } from './trips';
 import { parseFieldText, type CheckInState, type FieldSignal, type SiteInfo } from './fieldText';
 
@@ -63,6 +64,8 @@ export interface FieldStatus {
   jobs: readonly Job[];
   /** Who is hurt and not handed over yet (ADR-070). */
   hurt: readonly Casualty[];
+  /** What the team has and what runs low (ADR-074). */
+  supplies: readonly Supply[];
 }
 
 export const EMPTY_FIELD_STATUS: FieldStatus = {
@@ -73,6 +76,7 @@ export const EMPTY_FIELD_STATUS: FieldStatus = {
   dangers: EMPTY_DANGERS,
   jobs: EMPTY_JOBS,
   hurt: EMPTY_CASUALTIES,
+  supplies: EMPTY_SUPPLIES,
 };
 
 function newerThan(a: FieldMessageLike, b: FieldMessageLike): boolean {
@@ -208,6 +212,7 @@ export function deriveFieldStatus(
     dangers: openDangers(deriveDangers(messages, members)),
     jobs: openJobs(deriveJobs(messages, members)),
     hurt: openCasualties(deriveCasualties(messages, members)),
+    supplies: deriveSupplies(messages, members),
   };
 }
 

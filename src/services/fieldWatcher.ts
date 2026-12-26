@@ -8,7 +8,10 @@ import {
   evacuationAlarm,
   fieldReminders,
   jobText,
+  moreJob,
+  moreJobText,
   parseFieldText,
+  sameSupply,
   shiftReport,
   type CheckInState,
   type DangerLevel,
@@ -21,6 +24,7 @@ import {
   type JobMove,
   type Reminder,
   type SiteInfo,
+  type SupplyLevel,
 } from '../core/fields';
 
 import type { ChatResult, PublicMember, PublicTimelineMessage, PublicTimelinePage } from './chat';
@@ -85,12 +89,13 @@ function stillNeeded(m: PublicTimelineMessage, status: FieldStatus): boolean {
   if (s.kind === 'danger') return status.dangers.some((d) => d.id === s.id);
   if (s.kind === 'job' || s.kind === 'jobMove') return status.jobs.some((j) => j.id === s.id);
   if (s.kind === 'hurt' || s.kind === 'hurtCheck') return status.hurt.some((c) => c.id === s.id);
+  if (s.kind === 'stock') return status.supplies.some((x) => x.id === s.id && x.at === m.claimedAt);
   return s.kind === 'trip' && status.trips.some((t) => t.id === s.id);
 }
 
 /**
- * Reads roll calls, check-ins, trips, dangers, jobs, hurt people and site info from the main channel's log
- * (ADR-061) and sends them.
+ * Reads roll calls, check-ins, trips, dangers, jobs, hurt people, supplies and site info from the main
+ * channel's log (ADR-061) and sends them.
  * Checks are coalesced, one at a time.
  */
 export class FieldWatcher {
@@ -355,6 +360,45 @@ export class FieldWatcher {
     const c = this.status?.hurt.find((x) => x.id === id);
     if (c === undefined) return Promise.resolve('That card is already closed.');
     return this.send({ kind: 'hurtEnd', id, how, text: casualtyText(c) });
+  }
+
+  /**
+   * Says how much is left of something (ADR-074). Without an id it is new, unless somebody already
+   * wrote it down for that place.
+   */
+  public saveSupply(
+    id: string | null,
+    item: { what: string; place: string; amount: string; level: SupplyLevel }
+  ): Promise<string | null> {
+    if (item.what.trim() === '') return Promise.resolve('Say what it is.');
+    const supplies = this.status?.supplies ?? [];
+    const known =
+      id === null ? sameSupply(supplies, item.what, item.place) : supplies.find((s) => s.id === id);
+    if (id !== null && known === undefined)
+      return Promise.resolve('Somebody took that off the list.');
+    return this.send({
+      kind: 'stock',
+      id: known?.id ?? this.deps.randomId(),
+      ...item,
+      after: known?.order ?? 0,
+    });
+  }
+
+  /** The team does not have or need it any more. */
+  public removeSupply(id: string): Promise<string | null> {
+    const s = this.status?.supplies.find((x) => x.id === id);
+    if (s === undefined) return Promise.resolve(null);
+    const { what, place, amount, order } = s;
+    return this.send({ kind: 'stock', id, level: 'gone', what, place, amount, after: order });
+  }
+
+  /** Puts "Bring more" on the job board, once. */
+  public askForSupply(id: string): Promise<string | null> {
+    const s = this.status?.supplies.find((x) => x.id === id);
+    if (s === undefined) return Promise.resolve('Somebody took that off the list.');
+    if (moreJob(this.status?.jobs ?? [], s) !== undefined)
+      return Promise.resolve('Somebody asked for that already.');
+    return this.askJob(moreJobText(s), s.place, s.level === 'out', null);
   }
 
   /** What happened in the last hours, as plain text (ADR-065). Null without a team. */

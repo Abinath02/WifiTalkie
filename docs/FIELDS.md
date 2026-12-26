@@ -46,8 +46,9 @@ The role is the one a person usually needs in the team. The answer to the job qu
 | "Everybody out": an alarm on every phone until its person answers, and who is not out yet     | Guide → Today; then over the whole app; Web console → Site |
 | Danger board: what is dangerous, where, "Keep out" or "Take care", and who is there now       | Guide → Today; also when a trip there is planned           |
 | Job board: what is needed, where, now or when possible, and who is on it                      | Guide → Today; your own on the talk screen too             |
+| Supplies: what there is, where, how much is left, and "Ask for more"                          | Guide → Today; Web console → Site                          |
 | Casualty card: what happened, reaction and breathing at each check, handover to the ambulance | Guide → First aid; while open on Today and the web console |
-| Shift report for leaders: dangers, jobs, who is out, SOS, notes for the next shift            | Guide → Today, share or copy                               |
+| Shift report for leaders: dangers, jobs, supplies, who is out, SOS, notes for the next shift  | Guide → Today, share or copy                               |
 | All of this on a laptop at the base, with a bar for who needs help or is late                 | Web console → Site                                         |
 | Tools: lightning, daylight, heat, cold and wind; the field's own first                        | Guide → Tools                                              |
 | Checklist before the work, can be sent to the team                                            | Guide → Today                                              |
@@ -87,7 +88,7 @@ First aid cards name their source and link to it.
 - **Cold water**: the "1-10-1" rule is common but disputed, so the app does not use it.
 - **Snake bites**: no tight tourniquet (WHO), although many people still learn it.
 
-**General knowledge, not taken from a page that was read**: the checklists, the quick messages, the usual dangers of the danger board, the usual requests of the job board, the usual accidents of the casualty card, the list of actors and what they do, most of the "main dangers" notes, the Wi-Fi reach figures, and the warning that normal phones are not explosion-proof.
+**General knowledge, not taken from a page that was read**: the checklists, the quick messages, the usual dangers of the danger board, the usual requests of the job board, the usual items of the supplies board, the usual accidents of the casualty card, the list of actors and what they do, most of the "main dangers" notes, the Wi-Fi reach figures, and the warning that normal phones are not explosion-proof.
 
 ## 5. Before real use
 

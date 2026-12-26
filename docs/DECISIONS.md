@@ -1667,3 +1667,28 @@ Running record of significant architectural, tooling, and platform decisions.
   - A new test in Kotlin (171/171) and Swift (160/160 on Windows): marks before discovery, a link closed before it, and a network change.
   - Galaxy A21s and A16, release build, both apps started fresh and the A21s online first. Before: "0 linked" on the A21s three times out of three. After: "1 linked" three times out of three. It went to 0 when the A16 went offline and back to 1 afterwards.
 - **Not verified**: an iPhone, more than two phones, and the loss of voice described above. That one comes from reading the code and was not seen.
+
+## ADR-074: Supplies Board (`ios-supplies`)
+
+- **Context**: Water, lamps, fuel and first aid material run out without anybody saying so, and the next group finds the empty box. The job board can ask for something, but nobody saw what was there in the first place.
+- **Decision**: a list of supplies for the whole team in Guide → Today and on the web console.
+  - **An item is what, where, how much, and "Enough", "Low" or "Nothing left".** The amount is free text ("20 l", "3 boxes"), so the app does not count or add. Empty items come first, then low ones.
+  - **Anyone in the team can add, change or remove an item**, also a hub's console. Whoever takes the last bottle must be able to say so. The row shows who said it last, and when.
+  - **"Ask for more"** puts the job "Bring more: Water" with its place on the job board (ADR-067), urgent when nothing is left. The row then shows who is on it, and nobody can ask a second time while that job is open.
+  - **It never rings.** The yellow bar of the console names what has run out, and the shift report lists what is low or empty.
+  - **On the wire** it is one more chat entry with a readable text, `stock`. Each entry holds the whole item and the newest wins on every phone in the same way. It also names the order of the entry it replaces, so a change counts as newer although the clock of the other phone was ahead. The same name at the same place becomes the same item, not a second one.
+- **Limits**:
+  - The board shows what people wrote, not what is in the box. The card says so.
+  - Two people who change one item while they cannot reach each other: one of the changes wins, and nothing says so.
+  - Two phones that write down the same new thing before they hear of each other make two items.
+  - No expiry dates. An amount in the text can name one.
+  - A phone with an older version shows only the chat text.
+  - The limits of ADR-065 (main channel, look-back of 2000 messages) are the same here.
+- **Tests**:
+  - jest 654/654: broken markers, long Tamil texts, the newest word in any order of arrival, a clock that was ahead, taking an item off, the same thing written down twice, newer messages that push an item out of the first 200, asking for more only once, the shift report, the screen, the console, and two hubs that change one item.
+  - Galaxy A21s and A16, release build, with a laptop hub on one Wi-Fi. An item was written down on the laptop and on the A16, and changed on the A21s. "Ask for more" from the laptop was on both talk screens as an urgent job, and the row named who took it. The A16 was offline during two changes and had both after it came back. Items were taken off on the A16 and on the laptop with two presses.
+  - The laptop's console at 1211 and 375 px, with markup in a name shown as text.
+  - The phone test found that "Update" opened its form below the whole list, out of sight. It now opens below its item.
+- **Not verified**:
+  - An iPhone, and the web console of a phone. The phone build holds the same page files as the laptop.
+  - A long list on a phone, and a real store with many people.

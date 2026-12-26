@@ -1,5 +1,5 @@
 // Site board of the web console (ADR-066): people, trips, dangers, jobs (ADR-067),
-// hurt people (ADR-070), everybody out (ADR-071), shift report. All text is set with textContent
+// hurt people (ADR-070), everybody out (ADR-071), supplies (ADR-074), shift report. All text is set with textContent
 // (never innerHTML) because names and places come from teammates.
 (function () {
   'use strict';
@@ -11,6 +11,9 @@
   let data = null;
   let level = 'care';
   let when = 'later';
+  let left = 'ok';
+  // The supply that the form changes, '' for a new one.
+  let supplyId = '';
   let hours = 12;
   let busy = false;
   // The button that was pressed once and waits for the second press. Kept here because a new
@@ -210,6 +213,42 @@
     show('job-for', data.jobs.people.length > 0);
   }
 
+  let LEFT = { ok: 'Enough', low: 'Low', out: 'Nothing left' };
+
+  function renderSupplies() {
+    $('supply-title').textContent = data.supplies.title;
+    let list = $('supply-list');
+    clear(list);
+    data.supplies.rows.forEach(function (s) {
+      let edit = el('button', 'ghost small-btn', 'Update');
+      edit.type = 'button';
+      edit.disabled = busy;
+      edit.addEventListener('click', function () {
+        fillSupplyForm(s);
+        $('supply-amount').focus();
+      });
+      let buttons = [edit];
+      if (s.level !== 'ok' && !s.asked) {
+        let ask = el('button', 'ghost small-btn', 'Ask for more');
+        ask.type = 'button';
+        ask.disabled = busy;
+        ask.addEventListener('click', function () {
+          act({ do: 'supplyAsk', id: s.id });
+        });
+        buttons.push(ask);
+      }
+      buttons.push(confirmButton('gone' + s.id, 'Take off', { do: 'supplyGone', id: s.id }));
+      list.appendChild(
+        row(
+          s.level === 'out' ? 'd-stop' : s.level === 'low' ? 'd-care' : '',
+          LEFT[s.level] + ': ' + s.what + (s.amount ? ', ' + s.amount : ''),
+          [{ text: s.text }, { text: s.asked ? 'Asked for more. ' + s.asked : '' }],
+          buttons
+        )
+      );
+    });
+  }
+
   /** Usual words to tap; then the place comes next. */
   function renderWords(name, list) {
     let words = $(name + '-words');
@@ -354,6 +393,10 @@
     draw('jobWords', data.jobs.words, function () {
       renderWords('job', data.jobs.words);
     });
+    draw('supplies', [data.supplies.title, data.supplies.rows], renderSupplies);
+    draw('supplyWords', data.supplies.words, function () {
+      renderWords('supply', data.supplies.words);
+    });
     draw('jobPeople', data.jobs.people, renderJobPeople);
     draw('trips', data.trips, renderTrips);
     draw('people', data.headcount, renderPeople);
@@ -383,6 +426,50 @@
       return b.dataset.when === when;
     });
   }
+
+  function setLeft(next) {
+    left = next;
+    press('#supply-level button', function (b) {
+      return b.dataset.level === left;
+    });
+    show('supply-amount', left !== 'out');
+  }
+
+  /** Null: an empty form for a new item. */
+  function fillSupplyForm(s) {
+    supplyId = s ? s.id : '';
+    $('supply-form-title').textContent = s ? 'Update ' + s.what : 'Add something';
+    $('supply-what').value = s ? s.what : '';
+    $('supply-place').value = s ? s.place : '';
+    $('supply-amount').value = s ? s.amount : '';
+    setLeft(s ? s.level : 'ok');
+    show('supply-words', !s);
+    show('supply-cancel', !!s);
+  }
+
+  document.querySelectorAll('#supply-level button').forEach(function (b) {
+    b.addEventListener('click', function () {
+      setLeft(b.dataset.level);
+    });
+  });
+
+  $('supply-cancel').addEventListener('click', function () {
+    fillSupplyForm(null);
+  });
+
+  $('supply-form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    act({
+      do: 'supply',
+      id: supplyId,
+      what: $('supply-what').value,
+      place: $('supply-place').value,
+      amount: $('supply-amount').value,
+      level: left,
+    }).then(function (r) {
+      if (r) fillSupplyForm(null);
+    });
+  });
 
   function clearJobForm() {
     $('job-what').value = '';
@@ -524,6 +611,7 @@
       'danger-list',
       'job-list',
       'job-for',
+      'supply-list',
       'trip-list',
       'people-list',
       'site-info',
@@ -532,6 +620,7 @@
       clear($(id));
     });
     clearJobForm();
+    fillSupplyForm(null);
     $('report-text').textContent = '';
     $('report-note').value = '';
     $('danger-what').value = '';

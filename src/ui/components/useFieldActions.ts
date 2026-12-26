@@ -12,6 +12,7 @@ import {
   type Headcount,
   type Job,
   type RollCall,
+  type Supply,
   type Trip,
   type TripBoard,
 } from '../../core/fields';
@@ -32,6 +33,7 @@ export interface FieldActions {
   ownTrip: Trip | null;
   dangers: readonly Danger[];
   jobs: readonly Job[];
+  supplies: readonly Supply[];
   /** Hurt people the team looks after (ADR-070). */
   hurt: readonly Casualty[];
   /** A job this person should answer now (ADR-067). */
@@ -115,6 +117,7 @@ export function useFieldActions(): FieldActions {
     ownTrip,
     dangers: status.dangers,
     jobs: status.jobs,
+    supplies: status.supplies,
     hurt: status.hurt,
     askedJob: !hasTeam || last?.state === 'off' ? null : jobForSelf(status.jobs, selfKey),
     members,

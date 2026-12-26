@@ -54,6 +54,9 @@ function make(messages: ReturnType<typeof say>[], hubRole: number = MemberRole.M
       askJob: log('job'),
       moveJob: log('move'),
       closeHurt: log('hurt'),
+      saveSupply: log('supply'),
+      removeSupply: log('gone'),
+      askForSupply: log('ask'),
       report: async (hours, note) => {
         calls.push(['report', hours, note]);
         return 'the report';
@@ -139,6 +142,52 @@ describe('consoleFieldState', () => {
     };
     const s = consoleFieldState(src, 'laptop', NOW);
     expect(s).toMatchObject({ canLead: false, canCheckIn: false, attention: [], site: null });
+  });
+});
+
+describe('supplies on the console (ADR-074)', () => {
+  const stock = (by: string, id: string, level: 'ok' | 'low' | 'out', what: string) =>
+    say(by, 20, { kind: 'stock', id, level, what, place: 'Gate', amount: '5 l', after: 0 });
+
+  it('shows what is left, and an empty one in the attention list', () => {
+    const messages = [
+      ...DAY(),
+      stock(RAVI, '000000b1', 'low', 'Fuel'),
+      stock(HUB, '000000b2', 'out', 'Water'),
+      say(MALA, 5, {
+        kind: 'job',
+        id: '000000a9',
+        urgent: true,
+        what: 'Bring more: Water',
+        place: 'Gate',
+        forPeer: null,
+      }),
+    ];
+    const s = consoleFieldState(make(messages).src, 'laptop', NOW);
+    expect(s.attention).toContain('Nothing left: Water · Gate');
+    expect(s.supplies.title).toBe('2 items · 1 empty · 1 low');
+    expect(s.supplies.rows).toMatchObject([
+      { what: 'Water', level: 'out', amount: '', asked: 'Nobody yet' },
+      { what: 'Fuel', level: 'low', amount: '5 l', asked: '', text: 'Gate · Ravi, 20 min ago' },
+    ]);
+    expect(s.supplies.words).toContain('Self-rescuers');
+  });
+
+  it('lets anyone at the browser change it, but trusts nothing', async () => {
+    const m = make([]);
+    const act = (body: Record<string, unknown>) => consoleFieldAction(m.src, 'phone', body);
+    const item = { what: 'Water', place: 'Gate', amount: '5 l', level: 'low' };
+    expect(await act({ do: 'supply', id: '', ...item })).toEqual({ ok: true });
+    expect(await act({ do: 'supply', id: '000000b1', ...item })).toEqual({ ok: true });
+    expect(await act({ do: 'supplyGone', id: '000000b1' })).toEqual({ ok: true });
+    expect(await act({ do: 'supplyAsk', id: '000000b1' })).toEqual({ ok: true });
+    expect(await act({ do: 'supply', ...item, level: 'gone' })).toMatchObject({ ok: false });
+    expect(m.calls).toEqual([
+      ['supply', null, item],
+      ['supply', '000000b1', item],
+      ['gone', '000000b1'],
+      ['ask', '000000b1'],
+    ]);
   });
 });
 

@@ -10,6 +10,7 @@ export * from './profiles';
 export * from './setup';
 export * from './shiftReport';
 export * from './sosLight';
+export * from './supplies';
 export * from './trips';
 export * from './types';
 export * from './weather';

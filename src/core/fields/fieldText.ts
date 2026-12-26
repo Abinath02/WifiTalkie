@@ -1,6 +1,6 @@
 /**
- * Field messages (ADR-061, ADR-063, ADR-065, ADR-067, ADR-070, ADR-071): roll call, check-in, site info,
- * trips, dangers, jobs, hurt people and "everybody out". Like SOS, files and pins they ride in the signed chat log as CHAT_TEXT: readable
+ * Field messages (ADR-061, ADR-063, ADR-065, ADR-067, ADR-070, ADR-071, ADR-074): roll call, check-in,
+ * site info, trips, dangers, jobs, hurt people, "everybody out" and supplies. Like SOS, files and pins they ride in the signed chat log as CHAT_TEXT: readable
  * lines first, then a marker line that starts with U+2063, which the composer strips. An older app
  * shows the readable part.
  */
@@ -48,6 +48,16 @@ const JOB_MOVE_TEXT: Record<JobMove, string> = {
   drop: '↩️ I cannot do it',
   done: '✅ Job done',
   cancel: '✖️ Not needed any more',
+};
+
+/** How much is left: enough, running low, nothing. */
+export type SupplyLevel = 'ok' | 'low' | 'out';
+
+const SUPPLY_TEXT: Record<SupplyLevel | 'gone', string> = {
+  ok: 'Enough',
+  low: 'Running low',
+  out: 'Nothing left',
+  gone: 'Not on the list any more',
 };
 
 /** One look at a hurt person (ADR-070). Null and '' mean: not looked at, not written down. */
@@ -104,7 +114,20 @@ export type FieldSignal =
     }
   /** `text` names the casualty for people who read the chat. */
   | { kind: 'hurtCheck'; id: string; check: HurtCheck; text?: string }
-  | { kind: 'hurtEnd'; id: string; how: HurtEnd; text?: string };
+  | { kind: 'hurtEnd'; id: string; how: HurtEnd; text?: string }
+  /**
+   * The whole item every time. `gone`: taken off the board. `after`: the order of the entry it
+   * replaces, so that it counts as newer even when that phone's clock was ahead. 0 = a new item.
+   */
+  | {
+      kind: 'stock';
+      id: string;
+      level: SupplyLevel | 'gone';
+      what: string;
+      place: string;
+      amount: string;
+      after: number;
+    };
 
 export const SITE_LIMITS = {
   emergencyPhone: 30,
@@ -117,6 +140,8 @@ export const TRIP_PLACE_MAX = 60;
 export const TRIP_PEOPLE_MAX = 99;
 export const DANGER_WHAT_MAX = 80;
 export const JOB_WHAT_MAX = 80;
+/** "Bring more: " and this still fit into a job. */
+export const SUPPLY_LIMITS = { what: 60, amount: 24 } as const;
 export const HURT_LIMITS = { what: 80, who: 40, injuries: 100, seen: 100, did: 100 } as const;
 
 const ROLL_ID_RE = /^[0-9a-f]{8}$/;
@@ -317,6 +342,20 @@ export function encodeFieldText(sig: FieldSignal, nowSec?: number): string {
     const data = base64UrlEncode(utf8ToBytes(JSON.stringify(checkArray(check))));
     return `${[`🩹 Checked${text ? `: ${text}` : ''}`, ...lines].join('\n')}\n${MARKER_PREFIX}check:${sig.id}:${data}`;
   }
+  if (sig.kind === 'stock') {
+    const what = cleanField(sig.what, SUPPLY_LIMITS.what);
+    const place = cleanField(sig.place, TRIP_PLACE_MAX);
+    if (!ROLL_ID_RE.test(sig.id) || what === '') throw new RangeError('bad supply');
+    const counted = sig.level === 'ok' || sig.level === 'low';
+    const amount = counted ? cleanField(sig.amount, SUPPLY_LIMITS.amount) : '';
+    const human = [
+      `📦 ${SUPPLY_TEXT[sig.level]}: ${what}`,
+      ...(place ? [place] : []),
+      ...(amount ? [amount] : []),
+    ].join(' · ');
+    const data = base64UrlEncode(utf8ToBytes(JSON.stringify([what, place, amount, sig.after])));
+    return `${human}\n${MARKER_PREFIX}stock:${sig.id}:${sig.level}:${data}`;
+  }
   const site = cleanSiteInfo(sig.site);
   const json = JSON.stringify([
     site.field,
@@ -488,6 +527,30 @@ export function parseFieldText(text: string): FieldSignal | null {
       who: cleanField(who, HURT_LIMITS.who),
       injuries: cleanField(injuries, HURT_LIMITS.injuries),
       check,
+    };
+  }
+  if (
+    parts.length === 4 &&
+    kind === 'stock' &&
+    ROLL_ID_RE.test(a) &&
+    (b === 'ok' || b === 'low' || b === 'out' || b === 'gone')
+  ) {
+    const v = parseArray(c, 4);
+    if (v === null) return null;
+    const [w, place, amount, after] = v;
+    if (typeof w !== 'string' || typeof place !== 'string' || typeof amount !== 'string')
+      return null;
+    if (typeof after !== 'number' || (after !== 0 && !SECONDS_RE.test(String(after)))) return null;
+    const what = cleanField(w, SUPPLY_LIMITS.what);
+    if (what === '') return null;
+    return {
+      kind: 'stock',
+      id: a,
+      level: b,
+      what,
+      place: cleanField(place, TRIP_PLACE_MAX),
+      amount: cleanField(amount, SUPPLY_LIMITS.amount),
+      after,
     };
   }
   if (parts.length === 4 && kind === 'trip' && ROLL_ID_RE.test(a) && SECONDS_RE.test(b)) {

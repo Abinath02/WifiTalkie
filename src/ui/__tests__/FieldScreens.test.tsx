@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, render, waitFor, within } from '@testing-library/react-native';
 
 import {
   defaultSetup,
@@ -8,6 +8,7 @@ import {
   type Danger,
   type Job,
   type RollCall,
+  type Supply,
   type Trip,
 } from '../../core/fields';
 import { useFieldStore } from '../../state/useFieldStore';
@@ -75,6 +76,9 @@ const mockWatcher = {
   endDanger: jest.fn(async () => null),
   askJob: jest.fn(async () => null),
   moveJob: jest.fn(async () => null),
+  saveSupply: jest.fn(async () => null),
+  removeSupply: jest.fn(async () => null),
+  askForSupply: jest.fn(async () => null),
   reportHurt: jest.fn(async () => null),
   checkHurt: jest.fn(async () => null),
   closeHurt: jest.fn(async () => null),
@@ -579,6 +583,128 @@ describe('job board (ADR-067)', () => {
       expect(ui.queryByTestId('job-cannot-0000000a')).toBeNull();
       await ui.unmount();
     }
+  });
+});
+
+describe('supplies board (ADR-074)', () => {
+  const at = Math.floor(Date.now() / 1000) - 300;
+  const supply = (over: Partial<Supply>): Supply => ({
+    id: '0000000a',
+    what: 'Water',
+    place: 'Gate',
+    amount: '5 l',
+    level: 'low',
+    name: 'Ravi',
+    isSelf: false,
+    at,
+    order: at,
+    ...over,
+  });
+  const withSupplies = (supplies: Supply[], more: object = {}) => {
+    useIdentityStore.setState({ publicState: { status: 'member' } as never });
+    useFieldStore.setState({
+      setup: defaultSetup('mine'),
+      members: [{ peerIdHex: 'aa', name: 'Kumar', isSelf: true, leads: false }],
+      status: { ...EMPTY_FIELD_STATUS, supplies, ...more },
+    });
+  };
+
+  it('writes something down', async () => {
+    withSupplies([]);
+    const ui = await render(<GuideScreen />);
+    expect(ui.getByTestId('supply-summary').props.children).toBe('Nothing written down yet');
+    await fireEvent.press(ui.getByTestId('supply-open'));
+    await fireEvent.press(ui.getByTestId('supply-send'));
+    expect(mockWatcher.saveSupply).not.toHaveBeenCalled();
+    await fireEvent.press(ui.getByTestId('supply-word-Water'));
+    await fireEvent.changeText(ui.getByTestId('supply-place'), 'Gate');
+    await fireEvent.changeText(ui.getByTestId('supply-amount'), '20 l');
+    await fireEvent.press(ui.getByTestId('supply-level-low'));
+    expect(ui.queryByTestId('supply-remove')).toBeNull();
+    await fireEvent.press(ui.getByTestId('supply-send'));
+    expect(mockWatcher.saveSupply).toHaveBeenCalledWith(null, {
+      what: 'Water',
+      place: 'Gate',
+      amount: '20 l',
+      level: 'low',
+    });
+    await waitFor(() => expect(ui.queryByTestId('supply-send')).toBeNull());
+  });
+
+  it('changes an item, and takes it off with two taps', async () => {
+    withSupplies([supply({})]);
+    const ui = await render(<GuideScreen />);
+    expect(ui.getByText('Gate · Ravi, 5 min ago')).toBeTruthy();
+    await fireEvent.press(ui.getByTestId('supply-edit-0000000a'));
+    expect(ui.getByTestId('supply-amount').props.value).toBe('5 l');
+    await fireEvent.press(ui.getByTestId('supply-level-out'));
+    expect(ui.queryByTestId('supply-amount')).toBeNull();
+    await fireEvent.press(ui.getByTestId('supply-send'));
+    expect(mockWatcher.saveSupply).toHaveBeenCalledWith(
+      '0000000a',
+      expect.objectContaining({ what: 'Water', level: 'out' })
+    );
+    await waitFor(() => expect(ui.queryByTestId('supply-send')).toBeNull());
+    await fireEvent.press(ui.getByTestId('supply-edit-0000000a'));
+    await fireEvent.press(ui.getByTestId('supply-remove'));
+    expect(mockWatcher.removeSupply).not.toHaveBeenCalled();
+    await fireEvent.press(ui.getByTestId('supply-remove'));
+    expect(mockWatcher.removeSupply).toHaveBeenCalledWith('0000000a');
+  });
+
+  it('opens the form below its item, and at the end when somebody took that off', async () => {
+    const items = [supply({}), supply({ id: '0000000b', what: 'Rope' })];
+    withSupplies(items);
+    const ui = await render(<GuideScreen />);
+    await fireEvent.press(ui.getByTestId('supply-edit-0000000a'));
+    const row = ui.getByTestId('supply-row-0000000a');
+    expect(within(row).getByTestId('supply-amount').props.value).toBe('5 l');
+    expect(ui.queryByTestId('supply-open')).toBeNull();
+    await act(async () => withSupplies(items.slice(1)));
+    expect(ui.getByTestId('supply-amount').props.value).toBe('5 l');
+    expect(ui.queryByTestId('supply-row-0000000a')).toBeNull();
+  });
+
+  it('asks for more only once, and not while there is enough', async () => {
+    const asked: Job = {
+      id: '0000000d',
+      peerIdHex: 'bb',
+      name: 'Ravi',
+      isSelf: false,
+      what: 'Bring more: Fuel',
+      place: 'Gate',
+      urgent: true,
+      forPerson: null,
+      at,
+      doers: [],
+      cannot: [],
+      closed: null,
+    };
+    withSupplies(
+      [
+        supply({ id: '0000000b', what: 'Fuel', level: 'out' }),
+        supply({}),
+        supply({ id: '0000000c', what: 'Rope', level: 'ok' }),
+      ],
+      { jobs: [asked] }
+    );
+    const ui = await render(<GuideScreen />);
+    expect(ui.getByTestId('supply-summary').props.children).toBe('3 items · 1 empty · 1 low');
+    expect(ui.getByTestId('supply-job-0000000b').props.children).toBe('Asked for more. Nobody yet');
+    expect(ui.queryByTestId('supply-ask-0000000b')).toBeNull();
+    expect(ui.queryByTestId('supply-ask-0000000c')).toBeNull();
+    await fireEvent.press(ui.getByTestId('supply-ask-0000000a'));
+    expect(mockWatcher.askForSupply).toHaveBeenCalledWith('0000000a');
+  });
+
+  it('keeps a long list short until asked', async () => {
+    withSupplies(
+      Array.from({ length: 9 }, (_, n) => supply({ id: `0000000${n}`, what: `Item ${n}` }))
+    );
+    const ui = await render(<GuideScreen />);
+    expect(ui.queryByTestId('supply-row-00000008')).toBeNull();
+    await fireEvent.press(ui.getByTestId('supply-all'));
+    expect(ui.getByTestId('supply-row-00000008')).toBeTruthy();
   });
 });
 

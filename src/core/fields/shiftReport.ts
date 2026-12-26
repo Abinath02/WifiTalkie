@@ -27,6 +27,7 @@ import {
   parseFieldText,
 } from './fieldText';
 import { deriveJobs, jobText, openJobs, type Job } from './jobs';
+import { supplyText } from './supplies';
 import { isLate } from './trips';
 
 export const REPORT_HOURS: readonly number[] = [8, 12, 24];
@@ -153,6 +154,7 @@ export function shiftReport(input: ShiftReportInput): string {
     cardIds.add(s.id);
     hurtBefore.push(`${fieldDisplayText(m.text)} (${nameOf(m)}, ${clock(m.claimedAt)})`);
   }
+  const short = status.supplies.filter((s) => s.level !== 'ok');
   const people = status.trips.reduce((n, t) => n + t.people, 0);
   // A finished roll call says nothing now, so count the last check-ins.
   const count = deriveHeadcount(
@@ -181,6 +183,16 @@ export function shiftReport(input: ShiftReportInput): string {
     ...section(`Dangers that are over: ${fixed.length}`, fixed),
     ...section(`Open jobs: ${todo.length}`, todo.map(jobLine)),
     ...section(`Jobs done: ${done.length}`, done),
+    ...(status.supplies.length === 0
+      ? []
+      : section(
+          `Supplies that run low: ${short.length} of ${status.supplies.length}`,
+          short.map((s) => {
+            const left =
+              s.level === 'out' ? 'NOTHING LEFT' : `low${s.amount ? `, ${s.amount}` : ''}`;
+            return `${supplyText(s)}: ${left} (${s.name}, ${clock(s.at)})`;
+          })
+        )),
     ...section(
       `Still out: ${people} ${people === 1 ? 'person' : 'people'}`,
       status.trips.map(

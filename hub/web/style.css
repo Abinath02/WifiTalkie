@@ -670,6 +670,15 @@ h3 {
   margin-bottom: 14px;
 }
 
+/* Three buttons: below the text, or a name has no room. */
+#supply-list li {
+  flex-wrap: wrap;
+}
+
+#supply-list .who {
+  flex: 1 0 100%;
+}
+
 .site-grid .roster .name,
 .hurt .roster .name {
   overflow-wrap: anywhere;

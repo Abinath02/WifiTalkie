@@ -223,6 +223,46 @@
                 <p class="muted small">For work, not for emergencies.</p>
               </div>
               <div>
+                <h2>Supplies <span id="supply-title" class="muted small"></span></h2>
+                <ul id="supply-list" class="roster"></ul>
+                <form id="supply-form" class="stack">
+                  <h3 id="supply-form-title">Add something</h3>
+                  <div id="supply-words" class="chips"></div>
+                  <input
+                    id="supply-what"
+                    maxlength="60"
+                    placeholder="What is it?"
+                    aria-label="What is it"
+                  />
+                  <input
+                    id="supply-place"
+                    maxlength="60"
+                    placeholder="Where? May be empty"
+                    aria-label="Where"
+                  />
+                  <input
+                    id="supply-amount"
+                    maxlength="24"
+                    placeholder="Amount, like 20 l. May be empty"
+                    aria-label="Amount"
+                  />
+                  <div class="row">
+                    <div id="supply-level" class="chips">
+                      <button type="button" data-level="ok" class="active" aria-pressed="true">
+                        Enough
+                      </button>
+                      <button type="button" data-level="low" aria-pressed="false">Low</button>
+                      <button type="button" data-level="out" aria-pressed="false">
+                        Nothing left
+                      </button>
+                    </div>
+                    <button id="supply-cancel" type="button" class="ghost hidden">Cancel</button>
+                    <button type="submit">Tell the team</button>
+                  </div>
+                </form>
+                <p class="muted small">Only what teammates wrote down.</p>
+              </div>
+              <div>
                 <h2>Out now <span id="trip-title" class="muted small"></span></h2>
                 <ul id="trip-list" class="roster"></ul>
                 <div id="site-info-box" class="hidden">
